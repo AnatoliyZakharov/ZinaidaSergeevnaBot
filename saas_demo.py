@@ -1,0 +1,224 @@
+"""Loopback-only HTTPS prototype and offline Telegram command harness."""
+import argparse
+import asyncio
+import hmac
+import json
+import re
+import ssl
+import time
+from collections import defaultdict, deque
+from pathlib import Path
+from types import SimpleNamespace
+
+from aiohttp import web
+from telegram.ext import CommandHandler
+
+from demo_core import Rejected, SESSION_SECONDS, Workspace
+
+ASSETS = Path(__file__).with_name("demo_web")
+COOKIE = "__Host-zina_session"
+ID_RE = r"[1-9][0-9]{0,17}"
+
+
+def telegram_handlers(workspace):
+    """Only registered by the offline harness, never by the production bot."""
+    async def link(update, context):
+        if len(context.args) != 1:
+            raise Rejected(400, "Команда: /web_link КОД")
+        workspace.confirm_link(update.effective_user.id, context.args[0])
+        await update.effective_message.reply_text("Код подтверждён. Вернитесь в браузер.")
+
+    async def edit(update, context):
+        if len(context.args) < 3 or any(not re.fullmatch(ID_RE, arg) for arg in context.args[:2]):
+            raise Rejected(400, "Команда: /task_status ID ВЕРСИЯ СТАТУС")
+        item_id, version = map(int, context.args[:2])
+        status = " ".join(context.args[2:])
+        item = workspace.edit(update.effective_user.id, "tasks", item_id,
+                              {"status": status, "version": version})
+        await update.effective_message.reply_text(json.dumps(item, ensure_ascii=False))
+
+    return {"web_link": CommandHandler("web_link", link), "task_status": CommandHandler("task_status", edit)}
+
+
+async def demo_telegram(workspace, actor, text):
+    """Local operator harness. Actor IDs are synthetic fixture identities."""
+    command, *args = text.split() or [""]
+    handler = telegram_handlers(workspace).get(command.removeprefix("/"))
+    if not command.startswith("/") or handler is None:
+        raise Rejected(400, "Неизвестная команда.")
+    replies = []
+
+    async def reply_text(message):
+        replies.append(message)
+
+    update = SimpleNamespace(effective_user=SimpleNamespace(id=actor),
+                             effective_message=SimpleNamespace(reply_text=reply_text))
+    await handler.callback(update, SimpleNamespace(args=args))
+    return replies[0]
+
+
+def create_app(workspace, origin):
+    host = origin.removeprefix("https://")
+    windows = defaultdict(deque)
+
+    @web.middleware
+    async def boundary(request, handler):
+        try:
+            if request.host != host:
+                raise Rejected(400, "Недопустимый адрес.")
+            request_origin = request.headers.get("Origin")
+            if request_origin is not None and request_origin != origin:
+                raise Rejected(403, "Недопустимый источник.")
+            if request.method not in {"GET", "HEAD"} and request_origin != origin:
+                raise Rejected(403, "Недопустимый источник.")
+            now = time.monotonic()
+            key = "link" if request.path.startswith("/api/link/") else "api"
+            if request.path.startswith("/api/"):
+                recent = windows[key]
+                while recent and recent[0] <= now - 60:
+                    recent.popleft()
+                if len(recent) >= (20 if key == "link" else 180):
+                    raise Rejected(429, "Слишком много запросов. Повторите через минуту.")
+                recent.append(now)
+            response = await handler(request)
+        except Rejected as exc:
+            response = web.json_response({"error": str(exc)}, status=exc.status)
+        except web.HTTPException as exc:
+            response = web.json_response({"error": exc.reason}, status=exc.status)
+        for key, value in {
+            "Cache-Control": "no-store",
+            "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; "
+                                       "connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; "
+                                       "form-action 'self'; img-src 'self'",
+            "X-Content-Type-Options": "nosniff",
+            "Referrer-Policy": "no-referrer",
+        }.items():
+            response.headers[key] = value
+        return response
+
+    app = web.Application(middlewares=[boundary], client_max_size=8192)
+
+    async def body(request):
+        try:
+            if request.content_type != "application/json":
+                raise ValueError
+            data = await request.json()
+            if not isinstance(data, dict):
+                raise ValueError
+            return data
+        except ValueError:
+            raise Rejected(400, "Ожидается JSON-объект.") from None
+
+    def authenticate(request, mutation=False):
+        account, csrf, name = workspace.session(request.cookies.get(COOKIE))
+        if mutation and not hmac.compare_digest(
+            csrf.encode(), request.headers.get("X-CSRF-Token", "").encode()
+        ):
+            raise Rejected(403, "Проверка CSRF не пройдена.")
+        return account, csrf, name
+
+    async def session(request):
+        try:
+            _, csrf, name = authenticate(request)
+        except Rejected as exc:
+            if exc.status != 401:
+                raise
+            return web.json_response({"linked": False})
+        return web.json_response({"linked": True, "csrf": csrf, "name": name})
+
+    async def start(request):
+        data = await body(request)
+        return web.json_response(workspace.start_link(data.get("actor")))
+
+    async def finish(request):
+        data = await body(request)
+        token = workspace.finish_link(data.get("code"), data.get("browser_secret"),
+                                      request.cookies.get(COOKIE))
+        response = web.json_response({"linked": True})
+        response.set_cookie(COOKIE, token, max_age=SESSION_SECONDS, secure=True,
+                            httponly=True, samesite="Strict", path="/")
+        return response
+
+    async def items(request):
+        account, _, _ = authenticate(request)
+        if request.query.keys() - {"q", "status"}:
+            raise Rejected(400, "Недопустимые параметры.")
+        return web.json_response({"items": workspace.items(
+            account, request.match_info["table"], query=request.query.get("q", ""),
+            status=request.query.get("status", ""))})
+
+    async def edit(request):
+        data = await body(request)
+        account, _, _ = authenticate(request, mutation=True)
+        if request.query:
+            raise Rejected(400, "Недопустимые параметры.")
+        item = workspace.edit(account, request.match_info["table"], int(request.match_info["id"]),
+                              data)
+        return web.json_response({"item": item})
+
+    async def export(request):
+        account, _, _ = authenticate(request)
+        if request.query:
+            raise Rejected(400, "Недопустимые параметры.")
+        return web.json_response(workspace.export(account),
+                                 headers={"Content-Disposition": 'attachment; filename="zina.json"'})
+
+    async def logout(request):
+        authenticate(request, mutation=True)
+        workspace.logout(request.cookies[COOKIE])
+        response = web.json_response({"linked": False})
+        response.set_cookie(COOKIE, "", max_age=0, secure=True, httponly=True,
+                            samesite="Strict", path="/")
+        return response
+
+    def asset(name):
+        async def handler(_):
+            return web.FileResponse(ASSETS / name)
+        return handler
+
+    app.router.add_get("/", asset("index.html"))
+    app.router.add_get("/app.css", asset("app.css"))
+    app.router.add_get("/app.js", asset("app.js"))
+    app.router.add_get("/api/session", session)
+    app.router.add_post("/api/link/start", start)
+    app.router.add_post("/api/link/finish", finish)
+    app.router.add_get("/api/{table:tasks|schedule}", items)
+    app.router.add_patch(f"/api/{{table:tasks|schedule}}/{{id:{ID_RE}}}", edit)
+    app.router.add_get("/api/export", export)
+    app.router.add_post("/api/logout", logout)
+    return app
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    for name in ("init", "serve", "telegram"):
+        command = commands.add_parser(name)
+        command.add_argument("--db", required=True)
+        if name == "serve":
+            command.add_argument("--cert", required=True)
+            command.add_argument("--key", required=True)
+            command.add_argument("--port", type=int, default=8443)
+        if name == "telegram":
+            command.add_argument("--actor", type=int, required=True, choices=[1, 2])
+            command.add_argument("--text", required=True)
+    args = parser.parse_args()
+    workspace = Workspace(args.db)
+    if args.command == "init":
+        workspace.initialize()
+    elif args.command == "telegram":
+        try:
+            print(asyncio.run(demo_telegram(workspace, args.actor, args.text)))
+        except Rejected as exc:
+            parser.exit(1, str(exc) + "\n")
+    else:
+        with workspace.connect():
+            pass
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(args.cert, args.key)
+        web.run_app(create_app(workspace, f"https://127.0.0.1:{args.port}"),
+                    host="127.0.0.1", port=args.port, ssl_context=context, access_log=None)
+
+
+if __name__ == "__main__":
+    main()

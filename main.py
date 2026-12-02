@@ -340,7 +340,7 @@ def transcribe(audio_bytes: bytes) -> str:
     )
     if resp.status_code == 200:
         return resp.json().get("result", "")
-    logger.error("SpeechKit %s: %s", resp.status_code, resp.text)
+    logger.error("SpeechKit request failed with HTTP %s", resp.status_code)
     return ""
 
 
@@ -1228,9 +1228,9 @@ async def cmd_setup_mymeet(update: Update, context: ContextTypes.DEFAULT_TYPE):
             parse_mode="HTML",
         )
     except Exception as fatal:
-        logger.error("cmd_setup_mymeet fatal: %s", fatal, exc_info=True)
+        logger.error("MYmeet setup failed: %s", type(fatal).__name__)
         try:
-            await update.message.reply_text(f"❌ Ошибка запуска настройки:\n{fatal}")
+            await update.message.reply_text("❌ Не удалось запустить настройку MYmeet.")
         except Exception:
             pass
 
@@ -1304,7 +1304,7 @@ async def _handle_mymeet_setup(
         try:
             await update.message.delete()
         except Exception as del_exc:
-            logger.warning("Не удалось удалить сообщение с токеном: %s", del_exc)
+            logger.warning("Не удалось удалить сообщение с токеном: %s", type(del_exc).__name__)
             # Предупреждаем пользователя, но не блокируем процесс
             await update.message.reply_text(
                 "⚠️ Не удалось автоматически удалить сообщение с токеном.\n"
@@ -1336,7 +1336,7 @@ async def _handle_mymeet_setup(
             db.set_mymeet_setup_in_progress(telegram_id, False)
             return True
         except Exception as net_exc:
-            logger.warning("MYmeet API недоступен при проверке токена: %s", net_exc)
+            logger.warning("MYmeet API недоступен при проверке токена: %s", type(net_exc).__name__)
             await msg.edit_text(
                 "❌ <b>MYmeet API недоступен.</b>\n\n"
                 "Возможно, временные проблемы на стороне сервера. "
@@ -1348,20 +1348,13 @@ async def _handle_mymeet_setup(
         # Токен верный — рабочее пространство определяется API-ключом автоматически
         ws_id = ws.get("id", "active")
         ws_name = ws.get("name", "Ваше пространство")
-        logger.error(
-            "DIAG _handle_mymeet_setup: before save_mymeet_pending telegram_id=%s type=%s bool_ws_id=%s",
-            telegram_id, type(telegram_id).__name__, bool(ws_id),
-        )
         # Сохраняем pending-данные в БД, чтобы wizard пережил перезапуск бота
         # между шагом 1 (токен) и шагом 2 (ID таблицы).
         try:
             db.save_mymeet_pending(telegram_id, text, ws_id)
         except Exception as _pend_exc:
             # Логируем только тип исключения — не строку, которая может содержать данные
-            logger.error(
-                "save_mymeet_pending: ошибка записи для telegram_id=%s (тип: %s)",
-                telegram_id, type(_pend_exc).__name__,
-            )
+            logger.error("MYmeet setup pending save failed: %s", type(_pend_exc).__name__)
             # Нельзя продолжать: данные не сохранены, wizard не переживёт рестарт
             context.user_data.pop("mymeet_setup", None)
             await msg.edit_text(
@@ -1418,13 +1411,7 @@ async def _handle_mymeet_setup(
                 organizer_email=None,  # определяется через organizer.self в Google Calendar
             )
         except Exception as _save_exc:
-            # exc_info=True безопасен: Python-трейсбэки не раскрывают значения локальных
-            # переменных. Текст исключений из crypto/sqlite также не содержит токена:
-            # CryptoError — "Нечего шифровать", sqlite3 ошибки — "disk full" и т.п.
-            logger.error(
-                "save_mymeet_config failed for telegram_id=%s: %s",
-                telegram_id, _save_exc, exc_info=True,
-            )
+            logger.error("MYmeet setup config save failed: %s", type(_save_exc).__name__)
             await update.message.reply_text(
                 "❌ Не удалось сохранить настройки MYmeet.\n\n"
                 "Попробуй ещё раз: /setup_mymeet\n"

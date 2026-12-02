@@ -666,6 +666,22 @@ def apply_sheet_edit(rec: dict, sheet_val: str | None) -> bool:
     return True
 
 
+class DeferredMymeetModeError(RuntimeError):
+    """The requested integration is excluded from this release."""
+
+
+def reject_deferred_mymeet_mode(requested) -> None:
+    if requested:
+        raise DeferredMymeetModeError(
+            "Импорт чужих поручений MYmeet и группировка Sheets отключены в этой поставке."
+        )
+
+
+def _has_assigned_candidates(candidates: list) -> bool:
+    return any(str(key).strip().startswith(KEY_MYMEET_ASSIGNED)
+               for row in candidates for key in row[7:9])
+
+
 def reconcile_protocol(records: dict, candidates: list, sheet_vals: dict,
                        stats: dict, *, assigned_only: bool = False) -> list:
     """Строки протоколов (формат mymeet_sync._build_my_tasks_rows) → записи.
@@ -678,13 +694,10 @@ def reconcile_protocol(records: dict, candidates: list, sheet_vals: dict,
     ручные правки этих ячеек хранятся отдельно (overrides) и важнее.
     Возвращает ключи активных протокольных задач.
     """
+    reject_deferred_mymeet_mode(assigned_only or _has_assigned_candidates(candidates))
     active, seen = [], set()
     for row in candidates:
-        candidate_key = row[8] if len(row) > 8 else None
-        assigned = _is_assigned_key(candidate_key)
-        if assigned != assigned_only:
-            continue
-        key = candidate_key if assigned else row_key(row)
+        key = row_key(row)
         if not key or key in seen:
             continue
         seen.add(key)
@@ -694,7 +707,7 @@ def reconcile_protocol(records: dict, candidates: list, sheet_vals: dict,
         rec = records.get(key)
         if rec is None:
             rec = {
-                "source": SRC_MYMEET_ASSIGNED if assigned else SRC_PROTOCOL, "source_key": key,
+                "source": SRC_PROTOCOL, "source_key": key,
                 "status": ST_UNVERIFIED, "verified": 0,
                 "ext_status": pstatus, "sheet_status": None, "_dirty": True,
             }
@@ -1064,7 +1077,8 @@ class MyTasksBuilder:
         self.gt_ops = gt_ops
         self.dbm = dbm
         self.tz_name = tz_name
-        self.assigned_mymeet_only = assigned_mymeet_only
+        reject_deferred_mymeet_mode(assigned_mymeet_only)
+        self.assigned_mymeet_only = False
         self.built = False
         self.committed = False
         self.block_reason = None
@@ -1091,18 +1105,19 @@ class MyTasksBuilder:
         name = self.full_name
 
         def _m(assignee, _mid) -> bool:
-            if self.assigned_mymeet_only and is_speaker_label(assignee):
-                return False
             return match_assignee(assignee, name) is not None
         return _m
 
     def build(self, protocol_candidates: list | None, my_rows: list | None,
               sheet_available: bool = True) -> list | None:
         """Возвращает строки листа или None (аномалия — лист не писать)."""
+        reject_deferred_mymeet_mode(
+            self.assigned_mymeet_only or _has_assigned_candidates(protocol_candidates or [])
+        )
         self.built = True
         sheet_read = bool(sheet_available and my_rows)
         sheet_cells = sheet_rows_by_key(my_rows) if sheet_read else {}
-        if not self.assigned_mymeet_only and any(map(_is_assigned_key, sheet_cells)):
+        if any(map(_is_assigned_key, sheet_cells)):
             self.blocked("unverified_mymeet_destination")
             self.warnings.append(
                 "В листе найдены личные поручения MYmeet. Лист сохранён без изменений "
@@ -1110,9 +1125,8 @@ class MyTasksBuilder:
             )
             return None
         loaded = self._store().my_tasks_load(self.telegram_id)
-        if not self.assigned_mymeet_only:
-            loaded = [r for r in loaded if r.get("source") != SRC_MYMEET_ASSIGNED
-                      and not _is_assigned_key(r["source_key"])]
+        loaded = [r for r in loaded if r.get("source") != SRC_MYMEET_ASSIGNED
+                  and not _is_assigned_key(r["source_key"])]
         bad = [r for r in loaded if r.get("_decrypt_error")]
         if bad:
             self.anomaly = "decrypt"
@@ -1137,7 +1151,7 @@ class MyTasksBuilder:
         gt_total = sum(1 for r in records.values() if r.get("source") == SRC_GTASKS)
         new_cancels = []
         for key, rec in records.items():
-            if rec.get("source") == SRC_PROTOCOL and not self.assigned_mymeet_only:
+            if rec.get("source") == SRC_PROTOCOL:
                 continue
             was = rec.get("status")
             if apply_sheet_edit(rec, sheet_vals.get(key)):
@@ -1157,12 +1171,8 @@ class MyTasksBuilder:
         migrate_legacy_gt_keys(records)
 
         # 2. Протоколы
-        active = (reconcile_protocol(records, protocol_candidates or [], sheet_vals, self.stats,
-                                     assigned_only=self.assigned_mymeet_only)
+        active = (reconcile_protocol(records, protocol_candidates or [], sheet_vals, self.stats)
                   if sheet_available else [])
-        if self.assigned_mymeet_only:
-            active.extend(key for key in sheet_cells
-                          if records.get(key, {}).get("source") == SRC_PROTOCOL)
 
         # 3. Google Tasks
         if self.gtasks is not None:
@@ -1235,14 +1245,7 @@ class MyTasksBuilder:
             span = email_link_span(r[3], rec["link"])
             if span:
                 self.link_spans[r[8]] = span
-        output = [r[:8] for r in rows]
-        if self.assigned_mymeet_only:
-            # Old sheet-only rows have no DB record to update. Keep them visible
-            # without treating them as evidence for importing new personal tasks.
-            for key, cells in sheet_cells.items():
-                if key not in records and (key.startswith(KEY_PROTOCOL) or _is_assigned_key(key)):
-                    output.append([len(output) + 1, *cells[1:7], key])
-        return output
+        return [r[:8] for r in rows]
 
     def sheet_unchanged(self, before_rows, fresh_rows) -> bool:
         """Лист (A:H целиком) не менялся между первым и повторным чтением."""
@@ -1401,12 +1404,18 @@ def run_sync(telegram_id: int, with_gtasks: bool = True, *, dbm=None, gt=None,
         try:
             w, sheet_count, sheet_title = ms.refresh_my_tasks_sheet(sheet_id, full_name, builder)
             warnings.extend(w)
+        except DeferredMymeetModeError:
+            builder.blocked("deferred_mymeet_mode")
+            warnings.append("Запрошенный режим MYmeet или Sheets отключён.")
+            sheet_error = True
         except Exception as e:
             logger.warning("my_tasks sheet refresh failed for %s: %s", telegram_id,
                            type(e).__name__)
             warnings.append(f"Лист «Мои задачи»: ошибка ({type(e).__name__})")
             sheet_error = True
-    if not builder.built:
+    if not builder.built and builder.block_reason not in {
+        "deferred_mymeet_mode", "grouped_destination_unverified", "unverified_mymeet_destination",
+    }:
         # Лист не прочитан — сверяем только БД; удаления в GT не планируются
         builder.build(None, None, sheet_available=False)
         builder.execute_external()

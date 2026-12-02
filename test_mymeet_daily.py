@@ -291,7 +291,8 @@ def _load_main(names, extra_ns, assigns):
 class Env:
     """Реальные функции main.py + реальный mymeet_sync + временная БД."""
 
-    def __init__(self, tmp, users=((1, "Europe/Moscow"),), gcal_reason=None):
+    def __init__(self, tmp, users=((1, "Europe/Moscow"),), gcal_reason=None, *,
+                 assigned_only=False):
         import test_my_tasks as tmt
         self.db = _tmp_db(tmp)
         self.ms = _ms()
@@ -302,6 +303,7 @@ class Env:
         self.gcal_reason = dict(gcal_reason or {})
         self.gcal_calls = []
         enc = _crypto.encrypt_token("tok-plain")
+        self.grouped_provider = None
         for tid, tzname in users:
             self.db.upsert_user(tid, f"u{tid}")
             conn = __import__("sqlite3").connect(self.db.DB_PATH)
@@ -311,12 +313,14 @@ class Env:
             conn.commit()
             conn.close()
             self.books[f"sheet-{tid}"] = Book()
+            self.books[f"sheet-{tid}"].ss.id = f"sheet-{tid}"
         gc = NS(open_by_key=lambda key: self.books[key].ss)
         self.ms._gs_client = lambda: gc
         mt = self.mt
         dbm = self.db
-        my_tasks_ns = NS(MyTasksBuilder=lambda tid, name, tz_name=None:
-                         mt.MyTasksBuilder(tid, name, tz_name=tz_name, dbm=dbm))
+        my_tasks_ns = NS(MyTasksBuilder=lambda tid, name, tz_name=None, **kwargs:
+                         mt.MyTasksBuilder(tid, name, tz_name=tz_name, dbm=dbm,
+                                           assigned_mymeet_only=assigned_only))
 
         def _gcal_checked(tid, days):
             self.gcal_calls.append((tid, days))
@@ -325,7 +329,8 @@ class Env:
 
         async def _sync_async(days=30, append=False, user_config=None, stats=None):
             return self.ms.sync_to_sheets(days=days, append=append,
-                                          user_config=user_config, stats=stats)
+                                          user_config=user_config, stats=stats,
+                                          grouped_provider=self.grouped_provider)
         self.ns = _load_main(_MAIN_FUNCS, extra_ns={
             "asyncio": asyncio, "db": self.db, "mymeet_sync": self.ms,
             "my_tasks": my_tasks_ns, "_crypto": _crypto,
@@ -924,7 +929,122 @@ def test_logs_have_no_sheet_title_or_names():
             assert secret not in text, (secret, text)
 
 
+def test_assigned_task_requires_unique_provider_id():
+    ms = _ms()
+    tasks = [
+        {"id": "", "name": "Без ID", "assignee_email": "participant@example.test"},
+        {"id": "duplicate", "name": "Первое", "assignee_email": "participant@example.test"},
+        {"id": "duplicate", "name": "Второе", "assignee_email": "other@example.test"},
+    ]
+    assert not ms._assigned_mymeet_rows([{"tasks": tasks}], "participant@example.test")
+
+
+def test_foreign_import_is_disabled_in_default_runtime():
+    with tempfile.TemporaryDirectory() as tmp:
+        env = Env(tmp)
+        env.mm.add("other", "Чужая", _now() - timedelta(hours=3), [("Личное", ME, False)])
+        env.mm.gcal = lambda: {"ids": set(), "times": set(), "other_ids": {"ev-other"}}
+        fetched = []
+        env.ms._fetch_protocol = lambda mid, **kwargs: fetched.append(mid)
+        env.force_due()
+        env.tick()
+        assert not fetched
+        assert env.db.mymeet_sync_get(1)["last_outcome"] == "ok"
+        assert not env.db.my_tasks_load(1)
+        assert not env.my_tasks_sheet()[1:]
+
+
+def test_grouped_and_assigned_paths_refuse_before_io():
+    from pathlib import Path
+    from unittest.mock import Mock, patch
+
+    with tempfile.TemporaryDirectory() as tmp:
+        env = Env(tmp)
+        ms = env.ms
+        builder = env.mt.MyTasksBuilder(1, ME, dbm=env.db)
+        assigned_builder = NS(assigned_mymeet_only=True)
+        provider = Mock()
+        workbook = Mock()
+        config = {"mymeet_token": "fixture", "mymeet_spreadsheet_id": "sheet-1",
+                  "my_tasks_builder": builder}
+        before = Path(env.db.DB_PATH).read_bytes()
+        calls = [
+            lambda: ms.sync_to_sheets(user_config=config, grouped_provider=provider),
+            lambda: ms.sync_to_sheets(user_config={**config, "my_tasks_builder": assigned_builder}),
+            lambda: asyncio.run(ms.sync_to_sheets_async(user_config=config, grouped_provider=provider)),
+            lambda: ms.refresh_my_tasks_sheet("sheet-1", ME, builder, grouped_provider=provider),
+            lambda: ms.refresh_my_tasks_sheet("sheet-1", ME, assigned_builder),
+            lambda: ms._sync_my_tasks_and_colors(workbook, ME, grouped_provider=provider),
+            lambda: ms._sync_my_tasks_and_colors(workbook, ME, assigned_candidates=[["fixture"]]),
+            lambda: ms._sync_my_tasks_and_colors(workbook, ME, preflight_destination=object()),
+            lambda: ms._sync_my_tasks_and_colors(workbook, ME, assigned_builder),
+            lambda: ms._sync_grouped_my_tasks(workbook, builder, provider, [], None),
+            lambda: env.mt.MyTasksBuilder(1, ME, dbm=env.db, assigned_mymeet_only=True),
+            lambda: env.mt.reconcile_protocol({}, [], {}, {}, assigned_only=True),
+        ]
+        for index in (7, 8):
+            row = [""] * 9
+            row[index] = "mymeet_assigned:" + "a" * 64
+            calls.append(lambda row=row: builder.build([row], []))
+            calls.append(lambda row=row: env.mt.reconcile_protocol({}, [row], {}, {}))
+
+        with patch.object(ms, "_fetch_meetings") as fetch, patch.object(ms, "_gs_client") as sheets:
+            for call in calls:
+                try:
+                    call()
+                except RuntimeError as exc:
+                    assert "отключены в этой поставке" in str(exc)
+                else:
+                    raise AssertionError("Deferred mode must refuse")
+            fetch.assert_not_called()
+            sheets.assert_not_called()
+        assert not provider.mock_calls and not workbook.mock_calls
+        assert Path(env.db.DB_PATH).read_bytes() == before
+
+
+def test_grouped_existing_personal_tabs_are_not_formatted():
+    from unittest.mock import Mock, patch
+
+    ms = _ms()
+    book = Mock()
+    titles = ["Мои задачи — Обычный", "Мои задачи — Группы", "Мои задачи — Импорт"]
+    book.fetch_sheet_metadata.return_value = {"sheets": [
+        {"properties": {"title": title, "sheetId": index}}
+        for index, title in enumerate(titles, 1)
+    ]}
+    book.values_batch_get.side_effect = [
+        {"valueRanges": [{"values": [ms.MY_TASKS_HEADER_ROW]} for _ in titles]},
+        {"valueRanges": [
+            {"values": [["tg:fixture"]]},
+            {"values": [["my-tasks-group:source:Telegram"]]},
+            {"values": [["mymeet_assigned:" + "a" * 64]]},
+        ]},
+    ]
+    with patch.object(ms, "_ensure_status_colors") as colors:
+        ms._sync_my_tasks_and_colors(book, "")
+        assert colors.call_count == 1
+        assert colors.call_args.args[2] == {1: ms.MY_TASKS_STATUS_COL}
+
+
+def test_foreign_calendar_link_must_be_explicit_and_unambiguous():
+    ms = _ms()
+    gcal = {"ids": {"mine"}, "times": set(), "other_ids": {"mine", "theirs"}}
+    assert ms._foreign_calendar_id({"googleEventId": "theirs"}, gcal)
+    assert not ms._foreign_calendar_id({"googleEventId": "mine"}, gcal)
+    assert not ms._foreign_calendar_id({"googleEventId": "unknown"}, gcal)
+    assert not ms._foreign_calendar_id({"eventId": "theirs"}, gcal)
+    assert not ms._foreign_calendar_id(
+        {"googleEventId": "theirs", "calendarEventId": "mine"}, gcal)
+
+
 TESTS = [
+    (test_grouped_existing_personal_tabs_are_not_formatted,
+     "Sheets: старые листы прототипа исключены из форматирования"),
+    (test_grouped_and_assigned_paths_refuse_before_io,
+     "MYmeet и Sheets: отложенные режимы отклоняются до сети и SQLite"),
+    (test_assigned_task_requires_unique_provider_id, "MYmeet: только уникальный ID поручения"),
+    (test_foreign_import_is_disabled_in_default_runtime, "MYmeet: рабочий импорт выключен"),
+    (test_foreign_calendar_link_must_be_explicit_and_unambiguous, "MYmeet: точная связь с Calendar"),
     (test_slot_and_due_daily, "MYmeet авто: слот 19:00, ежедневный запуск, переход даты"),
     (test_timezones_per_user, "MYmeet авто: часовые поясы пользователей"),
     (test_missed_evening_and_first_run, "MYmeet авто: пропущенный вечер, первый запуск, окно"),

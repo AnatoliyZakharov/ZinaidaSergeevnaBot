@@ -12,6 +12,7 @@ Usage:
 """
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
@@ -19,11 +20,16 @@ import re
 import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
 import gspread
 import requests
+from google.auth.transport.requests import Request
 from google.oauth2.service_account import Credentials
+from gspread.urls import SPREADSHEET_URL
+
+from my_tasks import reject_deferred_mymeet_mode
 
 logger = logging.getLogger(__name__)
 
@@ -504,7 +510,13 @@ def _extract_tasks(protocol: dict | None) -> list:
                     else:
                         assignee = str(assignee_raw).strip()
 
+                    assignee_email = assignee_raw.get("email") if isinstance(assignee_raw, dict) else None
+                    assigner = item.get("assigner")
+                    if isinstance(assigner, dict):
+                        assigner = assigner.get("speaker")
                     tasks.append({
+                        "assignee_email": assignee_email,
+                        "assigner": assigner.strip() if isinstance(assigner, str) else "",
                         "id":       item.get("id", ""),
                         "name":     (item.get("task") or item.get("name") or
                                      item.get("text") or "").strip(),
@@ -515,7 +527,7 @@ def _extract_tasks(protocol: dict | None) -> list:
                                          item.get("status") == "done"),
                     })
     except Exception as e:
-        logger.debug("Task extraction error: %s", e)
+        logger.debug("Task extraction error: %s", type(e).__name__)
     return tasks
 
 
@@ -658,6 +670,45 @@ def _extract_gcal_event_id(m: dict) -> str | None:
         if obj and isinstance(obj, str):
             return obj
     return None
+
+
+def _foreign_calendar_id(m: dict, gcal_data: dict) -> str | None:
+    # Generic meeting/event IDs can identify objects outside Google Calendar.
+    ids = {m[field] for field in ("googleEventId", "gcalEventId", "google_event_id",
+                                  "calendarEventId", "calendar_event_id")
+           if isinstance(m.get(field), str) and m[field]}
+    if len(ids) != 1:
+        return None
+    event_id = next(iter(ids))
+    if (event_id in gcal_data.get("other_ids", ())
+            and event_id not in gcal_data.get("ids", ())):
+        return event_id
+    return None
+
+
+def _assigned_mymeet_rows(meetings: list, primary_email: str | None) -> list:
+    if not isinstance(primary_email, str) or not primary_email.strip():
+        return []
+    primary_email = primary_email.strip().casefold()
+    rows = []
+    for meeting in meetings:
+        ids = Counter(task["id"] for task in meeting["tasks"]
+                      if isinstance(task.get("id"), str) and task["id"].strip())
+        for task in meeting["tasks"]:
+            task_id = task.get("id")
+            assignee_email = task.get("assignee_email")
+            if (not isinstance(task_id, str) or ids[task_id] != 1 or not task["name"].strip()
+                    or not isinstance(assignee_email, str)
+                    or assignee_email.strip().casefold() != primary_email):
+                continue
+            # Titles can change after MYmeet regenerates the report.
+            key = hashlib.sha256(json.dumps([meeting["calendar_id"], task_id]).encode()).hexdigest()
+            label = meeting["name"]
+            if task.get("assigner"):
+                label += f" · постановщик: {task['assigner']}"
+            rows.append([None, meeting["date"], label, task["name"], task["assignee"],
+                         task["deadline"], "", meeting["id"], f"mymeet_assigned:{key}"])
+    return rows
 
 
 def _is_organizer_by_gcal(m: dict, gcal_data: dict) -> bool:
@@ -1152,7 +1203,28 @@ def _my_tasks_sheet_stable(spreadsheet, title: str, before_rows, rows_builder) -
     return rows_builder.sheet_unchanged(before_rows, fresh)
 
 
-def _sync_my_tasks_and_colors(spreadsheet, full_name: str, rows_builder=None) -> tuple:
+@dataclass(frozen=True)
+class VerifiedGroupedDestination:
+    telegram_id: int
+    spreadsheet_id: str
+    sheet_id: int
+
+
+@dataclass(frozen=True)
+class PendingGroupedWrite:
+    receipt: str
+    owned_groups: tuple
+
+
+def _sync_grouped_my_tasks(
+    spreadsheet, rows_builder, provider, assigned_candidates, preflight_destination,
+):
+    reject_deferred_mymeet_mode(True)
+
+
+def _sync_my_tasks_and_colors(spreadsheet, full_name: str, rows_builder=None, *,
+                              assigned_candidates=(), grouped_provider=None,
+                              preflight_destination=None) -> tuple:
     """Post-sync step: status colours on protocol sheets and on every
     «Мои задачи — …» sheet; when full_name is set, the user's personal
     «Мои задачи — {ФИО}» sheet is (re)written.  Other users' sheets are never
@@ -1168,6 +1240,10 @@ def _sync_my_tasks_and_colors(spreadsheet, full_name: str, rows_builder=None) ->
     builder.commit() is called only after a successful write.  The sheet is
     not rewritten if it would shrink below half (mass-deletion guard).
     """
+    reject_deferred_mymeet_mode(
+        grouped_provider is not None or assigned_candidates or preflight_destination is not None
+        or getattr(rows_builder, "assigned_mymeet_only", False)
+    )
     warnings: list[str] = []
     full_name = (full_name or "").strip()
 
@@ -1199,11 +1275,30 @@ def _sync_my_tasks_and_colors(spreadsheet, full_name: str, rows_builder=None) ->
     protocol_titles = [t for t in titles
                        if values.get(t) and _is_protocol_header(values[t][0])]
     color_targets = {sheet_ids[t]: 5 for t in protocol_titles}
-    # Existing «Мои задачи — …» sheets of any user: colours only, no data writes.
-    for t in titles:
-        if (_is_my_tasks_title(t) and t not in protocol_titles
-                and values.get(t) and _is_my_tasks_header(values[t][0])):
-            color_targets[sheet_ids[t]] = MY_TASKS_STATUS_COL
+    from my_tasks import KEY_MYMEET_ASSIGNED
+    from my_tasks_grouping import GROUP_HEADER_PREFIX
+
+    reserved_prefixes = (KEY_MYMEET_ASSIGNED, GROUP_HEADER_PREFIX)
+    personal_titles = [t for t in titles if _is_my_tasks_title(t) and t not in protocol_titles
+                       and values.get(t) and _is_my_tasks_header(values[t][0])]
+    other_titles = [t for t in personal_titles if t != my_title]
+    if other_titles:
+        ranges = [_quote_sheet_title(t) + "!H:H" for t in other_titles]
+        try:
+            reply = _gs_call(spreadsheet.values_batch_get, ranges)
+        except Exception as exc:
+            logger.warning("Personal sheet key read failed: %s", type(exc).__name__)
+            reply = None
+        key_ranges = reply.get("valueRanges") if isinstance(reply, dict) else None
+        if isinstance(key_ranges, list) and len(key_ranges) == len(other_titles):
+            for t, key_range in zip(other_titles, key_ranges):
+                if isinstance(key_range, dict) and not any(
+                    row and str(row[0]).strip().startswith(reserved_prefixes)
+                    for row in key_range.get("values", [])
+                ):
+                    color_targets[sheet_ids[t]] = MY_TASKS_STATUS_COL
+    if my_title in personal_titles:
+        color_targets[sheet_ids[my_title]] = MY_TASKS_STATUS_COL
 
     my_count = None
     if full_name:
@@ -1218,7 +1313,17 @@ def _sync_my_tasks_and_colors(spreadsheet, full_name: str, rows_builder=None) ->
             try:
                 proto = {t: values[t] for t in protocol_titles}
                 exists = my_title in sheet_ids
-                if rows_builder is None:
+                existing_rows = values.get(my_title, [])
+                if any(len(row) > 7 and str(row[7]).strip().startswith(reserved_prefixes)
+                       for row in existing_rows):
+                    rows = None
+                    color_targets.pop(sheet_ids[my_title], None)
+                    warnings.append(
+                        "Лист с группами или личными поручениями MYmeet сохранён до проверки доступа."
+                    )
+                    if rows_builder is not None:
+                        rows_builder.blocked("grouped_destination_unverified")
+                elif rows_builder is None:
                     rows = _build_my_tasks_rows(proto, full_name)
                 else:
                     my_rows = values.get(my_title) if exists else None
@@ -1286,10 +1391,14 @@ def _sync_my_tasks_and_colors(spreadsheet, full_name: str, rows_builder=None) ->
     return warnings, my_count, my_title
 
 
-def refresh_my_tasks_sheet(sheet_id: str, full_name: str, rows_builder) -> tuple:
+def refresh_my_tasks_sheet(sheet_id: str, full_name: str, rows_builder, *,
+                           grouped_provider=None) -> tuple:
     """Rewrite only the personal «Мои задачи» sheet (+ status colours) without
     touching MYmeet: used by the daily Google Tasks sync and after a forwarded
     Telegram task.  Returns the same tuple as _sync_my_tasks_and_colors."""
+    reject_deferred_mymeet_mode(
+        grouped_provider is not None or getattr(rows_builder, "assigned_mymeet_only", False)
+    )
     gc = _gs_client()
     spreadsheet = gc.open_by_key(sheet_id or SPREADSHEET_ID)
     return _sync_my_tasks_and_colors(spreadsheet, full_name, rows_builder=rows_builder)
@@ -1298,7 +1407,7 @@ def refresh_my_tasks_sheet(sheet_id: str, full_name: str, rows_builder) -> tuple
 # ── Core sync ─────────────────────────────────────────────────────────────────
 
 def sync_to_sheets(days: int = 30, append: bool = False, user_config: dict | None = None,
-                   stats: dict | None = None) -> str:
+                   stats: dict | None = None, *, grouped_provider=None) -> str:
     """
     Fetch MYmeet data and write to Google Sheets.
 
@@ -1316,6 +1425,10 @@ def sync_to_sheets(days: int = 30, append: bool = False, user_config: dict | Non
     safe to repeat.  All rows are planned before the first write; if
     max_new_rows is exceeded, ImportVolumeError is raised with nothing written.
     """
+    builder = (user_config or {}).get("my_tasks_builder")
+    reject_deferred_mymeet_mode(
+        grouped_provider is not None or getattr(builder, "assigned_mymeet_only", False)
+    )
     cfg = _build_user_config(user_config)
     st = stats if stats is not None else {}
     st.update(fetched=0, after_date=0, after_org=0, protocols_failed=0,
@@ -1365,7 +1478,7 @@ def sync_to_sheets(days: int = 30, append: bool = False, user_config: dict | Non
 
     all_meetings = []
     with ThreadPoolExecutor(max_workers=10) as pool:
-        futures = {pool.submit(_fetch_one, m): m for m in raw_meetings}
+        futures = [pool.submit(_fetch_one, m) for m in raw_meetings]
         for fut in as_completed(futures):
             try:
                 res_m = fut.result()
@@ -2411,10 +2524,12 @@ async def sync_to_sheets_async(
     append: bool = False,
     user_config: dict | None = None,
     stats: dict | None = None,
+    *,
+    grouped_provider=None,
 ) -> str:
     loop = asyncio.get_event_loop()
     return await loop.run_in_executor(
         None,
         lambda: sync_to_sheets(days=days, append=append, user_config=user_config,
-                               stats=stats),
+                               stats=stats, grouped_provider=grouped_provider),
     )

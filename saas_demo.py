@@ -58,6 +58,7 @@ async def demo_telegram(workspace, actor, text):
 
 
 def create_app(workspace, origin):
+    workspace.prepare_email_auth()
     host = origin.removeprefix("https://")
     windows = defaultdict(deque)
 
@@ -72,7 +73,7 @@ def create_app(workspace, origin):
             if request.method not in {"GET", "HEAD"} and request_origin != origin:
                 raise Rejected(403, "Недопустимый источник.")
             now = time.monotonic()
-            key = "link" if request.path.startswith("/api/link/") else "api"
+            key = "link" if request.path.startswith(("/api/link/", "/api/email/")) else "api"
             if request.path.startswith("/api/"):
                 recent = windows[key]
                 while recent and recent[0] <= now - 60:
@@ -134,6 +135,18 @@ def create_app(workspace, origin):
         data = await body(request)
         token = workspace.finish_link(data.get("code"), data.get("browser_secret"),
                                       request.cookies.get(COOKIE))
+        return session_response(token)
+
+    async def email(request):
+        data = await body(request)
+        token = workspace.email_auth(
+            data.get("email"), data.get("password"),
+            register=request.match_info["mode"] == "register",
+            previous_token=request.cookies.get(COOKIE),
+        )
+        return session_response(token)
+
+    def session_response(token):
         response = web.json_response({"linked": True})
         response.set_cookie(COOKIE, token, max_age=SESSION_SECONDS, secure=True,
                             httponly=True, samesite="Strict", path="/")
@@ -182,6 +195,7 @@ def create_app(workspace, origin):
     app.router.add_get("/api/session", session)
     app.router.add_post("/api/link/start", start)
     app.router.add_post("/api/link/finish", finish)
+    app.router.add_post("/api/email/{mode:register|login}", email)
     app.router.add_get("/api/{table:tasks|schedule}", items)
     app.router.add_patch(f"/api/{{table:tasks|schedule}}/{{id:{ID_RE}}}", edit)
     app.router.add_get("/api/export", export)

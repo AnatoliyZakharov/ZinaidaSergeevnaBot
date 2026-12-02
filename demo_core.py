@@ -1,5 +1,6 @@
 """Application commands for the isolated personal workspace prototype."""
 import hashlib
+import re
 import secrets
 import sqlite3
 import time
@@ -119,6 +120,65 @@ class Workspace:
             raise Rejected(403, "Доступ к пространству закрыт.")
         return row
 
+    def prepare_email_auth(self):
+        with self.connect(write=True) as db:
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS demo_email_credentials (
+                    email TEXT PRIMARY KEY,
+                    account INTEGER NOT NULL UNIQUE REFERENCES accounts(id),
+                    salt BLOB NOT NULL,
+                    verifier BLOB NOT NULL
+                )
+            """)
+
+    def email_auth(self, email, password, *, register=False, previous_token=None):
+        address = email.strip().lower() if isinstance(email, str) else ""
+        if not re.fullmatch(r"[a-z0-9][a-z0-9._+-]{0,62}@example[.]test", address):
+            raise Rejected(400, "Введите тестовый адрес вида anna@example.test.")
+        if not isinstance(password, str) or not 12 <= len(password) <= 128:
+            raise Rejected(400, "Пароль должен содержать от 12 до 128 символов.")
+
+        with self.connect(write=True) as db:
+            row = db.execute(
+                "SELECT account, salt, verifier FROM demo_email_credentials WHERE email = ?",
+                (address,),
+            ).fetchone()
+            salt = secrets.token_bytes(16) if row is None else row["salt"]
+            verifier = hashlib.scrypt(
+                password.encode(), salt=salt, n=2**15, r=8, p=1, maxmem=64 * 1024**2
+            )
+            if register:
+                if row is not None:
+                    raise Rejected(409, "Этот тестовый адрес уже зарегистрирован.")
+                name = address.split("@", 1)[0]
+                account = db.execute("INSERT INTO accounts (name) VALUES (?) RETURNING id",
+                                     (name,)).fetchone()[0]
+                space = db.execute("INSERT INTO spaces (owner) VALUES (?) RETURNING id",
+                                   (account,)).fetchone()[0]
+                db.execute("INSERT INTO demo_email_credentials VALUES (?, ?, ?, ?)",
+                           (address, account, salt, verifier))
+                db.execute("INSERT INTO tasks (space, title, status, external_id) VALUES (?, ?, ?, ?)",
+                           (space, "Сверить план недели", ST_IN_WORK, "sample:task"))
+                db.execute("INSERT INTO schedule (space, title, starts_at, external_id) VALUES (?, ?, ?, ?)",
+                           (space, "Утреннее планирование", "2026-12-03T10:00", "sample:event"))
+            else:
+                if row is None or not secrets.compare_digest(verifier, row["verifier"]):
+                    raise Rejected(401, "Адрес или пароль не подошёл.")
+                account = row["account"]
+            return self.issue_session(db, account, previous_token)
+
+    @staticmethod
+    def issue_session(db, account, previous_token=None):
+        token = secrets.token_urlsafe(32)
+        csrf = secrets.token_urlsafe(32)
+        now = int(time.time())
+        db.execute("DELETE FROM sessions WHERE expires <= ?", (now,))
+        if previous_token:
+            db.execute("DELETE FROM sessions WHERE token=?", (digest(previous_token),))
+        db.execute("INSERT INTO sessions VALUES (?, ?, ?, ?)",
+                   (digest(token), csrf, account, now + SESSION_SECONDS))
+        return token
+
     def start_link(self, account):
         if type(account) is not int or account not in (1, 2):
             raise Rejected(400, "Выберите тестовый профиль.")
@@ -141,8 +201,6 @@ class Workspace:
                 raise Rejected(403, "Код недействителен для этого профиля.")
 
     def finish_link(self, code, browser, previous_token=None):
-        token = secrets.token_urlsafe(32)
-        csrf = secrets.token_urlsafe(32)
         now = int(time.time())
         with self.connect(write=True) as db:
             row = db.execute("DELETE FROM links WHERE code=? AND browser=? AND confirmed=1 "
@@ -150,12 +208,7 @@ class Workspace:
                              (digest(code), digest(browser), now)).fetchone()
             if row is None:
                 raise Rejected(403, "Подтвердите код в Telegram или начните новую привязку.")
-            db.execute("DELETE FROM sessions WHERE expires <= ?", (now,))
-            if previous_token:
-                db.execute("DELETE FROM sessions WHERE token=?", (digest(previous_token),))
-            db.execute("INSERT INTO sessions VALUES (?, ?, ?, ?)",
-                       (digest(token), csrf, row["account"], now + SESSION_SECONDS))
-        return token
+            return self.issue_session(db, row["account"], previous_token)
 
     def session(self, token):
         if not token:

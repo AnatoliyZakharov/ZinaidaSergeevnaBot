@@ -24,21 +24,23 @@
       <div class="link-intro">
         <p class="eyebrow">Личное пространство</p>
         <h1 id="link-heading">Задачи и встречи<br>в одном месте.</h1>
-        <p>Подтвердите свою учётную запись в Telegram, чтобы открыть личное расписание и список задач.</p>
+        <p>Откройте личное расписание и список задач с помощью электронной почты.</p>
       </div>
       <div class="panel link-panel">
-        <h2>Вход через Telegram</h2>
-        <p>Выберите синтетическую учётную запись Telegram и получите команду для подтверждения через локальный симулятор.</p>
-        <label id="actor-field" class="field">Демонстрационная учётная запись
-          <select id="actor"><option value="">Выберите профиль</option><option value="1">Профиль 1</option><option value="2">Профиль 2</option></select>
-        </label>
-        <button id="start-link" class="primary" type="button">Получить команду</button>
-        <div id="link-code" hidden>
-          <div class="command"><code id="command-value"></code><button id="copy-command" class="quiet" type="button">Копировать</button></div>
-          <p>Запустите локальный симулятор с тем же файлом базы, затем вернитесь сюда.</p><pre id="cli-command" class="cli-command"></pre>
-          <button id="finish-link" class="primary" type="button">Завершить вход</button>
-          <button id="restart-link" class="quiet" type="button">Получить новую команду</button>
-        </div>
+        <h2>Вход по почте</h2>
+        <p>Для демо используйте любой новый адрес на <strong>example.test</strong>, например anna@example.test. Письма не отправляются.</p>
+        <form id="email-form">
+          <label class="field">Электронная почта
+            <input id="email" type="email" autocomplete="username" required placeholder="anna@example.test">
+          </label>
+          <label class="field">Пароль
+            <input id="email-password" type="password" autocomplete="current-password" required minlength="12" maxlength="128">
+          </label>
+          <div class="dialog-actions">
+            <button type="submit" class="primary" value="login">Войти</button>
+            <button type="submit" class="quiet" value="register">Зарегистрироваться</button>
+          </div>
+        </form>
       </div>
     </section>
     <section id="workspace" class="workspace" hidden aria-labelledby="workspace-heading">

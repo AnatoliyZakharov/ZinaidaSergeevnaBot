@@ -163,3 +163,10 @@ dialog .field { margin-top: .95rem; }
   .workspace-assistant { padding-inline: .75rem; }
   .day-list time { flex-basis: 100%; }
 }
+
+/* The signed-out view previews the same workday design with sample data. */
+.link-layout { padding: clamp(2rem, 8vh, 5rem) 0; gap: clamp(1.25rem, 5vw, 4.5rem); }
+.link-intro h1 { font-size: clamp(2.6rem, 5.5vw, 4.2rem); margin-bottom: 1.15rem; }
+.link-intro .eyebrow { margin-bottom: .45rem; color: var(--muted); }
+.link-panel { border-radius: .8rem; box-shadow: none; }
+.link-panel .field + .field { margin-top: .75rem; }

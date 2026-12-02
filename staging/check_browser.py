@@ -26,6 +26,10 @@ def main():
         password = secrets.token_urlsafe(24)
         enter(first, "anna@example.test", password, "Зарегистрироваться")
         enter(second, "boris@example.test", password, "Зарегистрироваться")
+        expect(first.get_by_role("heading", name="Мой день")).to_be_visible()
+        expect(first.locator("#day-tasks")).to_contain_text("Сверить план недели")
+        first.locator("#tasks-tab").click()
+        second.locator("#tasks-tab").click()
         row = first.locator("#rows tr").first
         row.get_by_role("button").click()
         first.locator("#edit-title").fill("Личное поручение Анны")
@@ -44,7 +48,7 @@ def main():
         first.locator("#logout").click()
         expect(first.locator("#email-form")).to_be_visible()
         enter(first, "anna@example.test", password, "Войти")
-        expect(first.locator("#rows")).to_contain_text("Личное поручение Анны")
+        expect(first.locator("#day-tasks")).to_contain_text("Личное поручение Анны")
         browser.close()
     print("Chromium: email signup and login, desktop/mobile, isolated rows, edit and export PASS")
 

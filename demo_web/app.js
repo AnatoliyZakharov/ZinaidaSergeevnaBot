@@ -3,7 +3,8 @@
 const byId = (id) => document.getElementById(id);
 const state = {
   csrf: "",
-  section: "tasks",
+  section: "home",
+  dayVersion: 0,
   editing: null,
   loadVersion: 0,
 };
@@ -42,9 +43,14 @@ async function showSession(session) {
   byId("account").hidden = !session.linked;
   byId("account-name").textContent = session.linked ? session.name || "" : "";
   if (session.linked) {
-    await loadRows();
+    await setSection("home");
   } else {
     state.loadVersion++;
+    state.dayVersion++;
+    byId("day-events").replaceChildren();
+    byId("day-tasks").replaceChildren();
+    byId("day-summary").textContent = "";
+    byId("next-meeting").textContent = "";
     state.editing = null;
     if (byId("editor").open) byId("editor").close();
     byId("rows").replaceChildren();
@@ -128,15 +134,86 @@ async function loadRows() {
   }
 }
 
+const fullDay = new Intl.DateTimeFormat("ru", { weekday: "long", day: "numeric", month: "long" });
+const eventTime = new Intl.DateTimeFormat("ru", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+
+async function changeDayTask(item, checkbox) {
+  checkbox.disabled = true;
+  try {
+    await request("/api/tasks/" + item.id, { method: "PATCH", csrf: true,
+      data: { version: item.version, status: checkbox.checked ? "Выполнено" : "В работе" } });
+  } catch (error) {
+    showNotice(error.status === 409 ? "Поручение уже изменилось. Обновили список." : "Не удалось изменить поручение.");
+  }
+  if (state.section === "home" && state.csrf) await loadDay();
+}
+
+async function loadDay() {
+  const version = ++state.dayVersion;
+  try {
+    const [calendar, tasks] = await Promise.all([request("/api/schedule"), request("/api/tasks")]);
+    if (version !== state.dayVersion) return;
+    const instant = new Date();
+    const day = fullDay.format(instant);
+    byId("today-label").textContent = day.charAt(0).toUpperCase() + day.slice(1);
+    const upcoming = calendar.items.find((item) => new Date(item.starts_at) >= instant);
+    byId("next-meeting").textContent = upcoming
+      ? eventTime.format(new Date(upcoming.starts_at)) + " · " + upcoming.title
+      : "Предстоящих встреч нет.";
+    const events = calendar.items.map((item) => {
+      const row = document.createElement("li");
+      const time = document.createElement("time");
+      time.dateTime = item.starts_at;
+      time.textContent = eventTime.format(new Date(item.starts_at));
+      const title = document.createElement("span");
+      title.textContent = item.title;
+      row.append(time, title);
+      return row;
+    });
+    byId("day-events").replaceChildren(...events.slice(0, 5));
+    byId("day-events-empty").hidden = events.length > 0;
+    const taskRows = tasks.items.map((item) => {
+      const row = document.createElement("li");
+      const label = document.createElement("label");
+      const checkbox = document.createElement("input");
+      checkbox.type = "checkbox";
+      checkbox.checked = item.status === "Выполнено";
+      checkbox.disabled = item.status === "Отменено";
+      checkbox.addEventListener("change", () => void changeDayTask(item, checkbox));
+      const title = document.createElement("span");
+      title.textContent = item.title;
+      label.append(checkbox, title);
+      row.append(label);
+      return row;
+    });
+    byId("day-tasks").replaceChildren(...taskRows.slice(0, 5));
+    byId("day-tasks-empty").hidden = taskRows.length > 0;
+    const open = tasks.items.filter((item) => item.status === "В работе").length;
+    byId("day-summary").textContent = `Событий в расписании — ${events.length}. Поручений в работе — ${open}.`;
+    byId("day-attention").textContent = open ? `Открытые поручения — ${open}.` : "Открытых поручений нет.";
+  } catch (error) {
+    if (version !== state.dayVersion) return;
+    if (error.status === 401) await showSession({ linked: false });
+    showNotice("Не удалось загрузить сводку.");
+  }
+}
+
 function setSection(section) {
-  const tasks = section === "tasks";
+  state.loadVersion++;
+  state.dayVersion++;
   state.section = section;
+  const home = section === "home";
+  const tasks = section === "tasks";
+  byId("home-tab").setAttribute("aria-pressed", String(home));
   byId("tasks-tab").setAttribute("aria-pressed", String(tasks));
-  byId("schedule-tab").setAttribute("aria-pressed", String(!tasks));
+  byId("schedule-tab").setAttribute("aria-pressed", String(section === "schedule"));
+  byId("workspace-heading").textContent = home ? "Мой день" : tasks ? "Поручения" : "Календарь";
+  byId("day-overview").hidden = !home;
+  byId("records").hidden = home;
   byId("detail-heading").textContent = tasks ? "Статус" : "Начало";
   byId("status-field").hidden = !tasks;
   showNotice("");
-  void loadRows();
+  return home ? loadDay() : loadRows();
 }
 
 function openEditor(item) {
@@ -206,6 +283,9 @@ async function logout() {
 }
 
 byId("email-form").addEventListener("submit", submitEmail);
+byId("home-tab").addEventListener("click", () => setSection("home"));
+byId("open-tasks").addEventListener("click", () => setSection("tasks"));
+byId("open-schedule").addEventListener("click", () => setSection("schedule"));
 byId("tasks-tab").addEventListener("click", () => setSection("tasks"));
 byId("schedule-tab").addEventListener("click", () => setSection("schedule"));
 byId("filters").addEventListener("submit", (event) => {

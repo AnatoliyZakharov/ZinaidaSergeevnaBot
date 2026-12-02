@@ -1,0 +1,9 @@
+**
+!requirements.txt
+!demo_core.py
+!my_tasks.py
+!saas_demo.py
+!demo_web/
+!demo_web/**
+!staging/
+!staging/backup.py

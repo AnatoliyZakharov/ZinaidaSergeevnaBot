@@ -1,0 +1,51 @@
+name: SaaS staging
+on:
+  pull_request:
+    paths:
+      - 'staging/**'
+      - 'demo_web/**'
+      - 'demo_core.py'
+      - 'saas_demo.py'
+      - 'my_tasks.py'
+      - 'requirements.txt'
+      - 'test_staging_backup.py'
+      - '.github/workflows/saas-staging.yml'
+permissions:
+  contents: read
+jobs:
+  synthetic:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Validate backup and shell entry points
+        run: |
+          bash -n staging/prepare.sh
+          bash -n staging/check_egress.sh
+          python -m unittest -v test_staging_backup
+      - name: Build and start isolated container
+        working-directory: staging
+        run: |
+          ./prepare.sh
+          docker compose --env-file runtime/.env run --build --rm --no-deps workspace \
+            python -m saas_demo init --db /data/workspace.sqlite
+          docker compose --env-file runtime/.env up -d --wait --wait-timeout 90
+      - name: Browser acceptance
+        run: |
+          python -m pip install playwright==1.56.0
+          python -m playwright install --with-deps chromium
+          python staging/check_browser.py
+      - name: Load and resource snapshot
+        run: |
+          python staging/check_load.py
+          docker stats --no-stream --format 'CPU={{.CPUPerc}} RAM={{.MemUsage}} PIDs={{.PIDs}}'
+          du -sk staging/runtime/data
+      - name: Remove CI containers
+        if: always()
+        working-directory: staging
+        run: |
+          if [ -f runtime/.env ]; then
+            docker compose --env-file runtime/.env down
+          fi

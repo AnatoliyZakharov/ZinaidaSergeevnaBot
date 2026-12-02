@@ -1275,11 +1275,30 @@ def _sync_my_tasks_and_colors(spreadsheet, full_name: str, rows_builder=None, *,
     protocol_titles = [t for t in titles
                        if values.get(t) and _is_protocol_header(values[t][0])]
     color_targets = {sheet_ids[t]: 5 for t in protocol_titles}
-    # Existing «Мои задачи — …» sheets of any user: colours only, no data writes.
-    for t in titles:
-        if (_is_my_tasks_title(t) and t not in protocol_titles
-                and values.get(t) and _is_my_tasks_header(values[t][0])):
-            color_targets[sheet_ids[t]] = MY_TASKS_STATUS_COL
+    from my_tasks import KEY_MYMEET_ASSIGNED
+    from my_tasks_grouping import GROUP_HEADER_PREFIX
+
+    reserved_prefixes = (KEY_MYMEET_ASSIGNED, GROUP_HEADER_PREFIX)
+    personal_titles = [t for t in titles if _is_my_tasks_title(t) and t not in protocol_titles
+                       and values.get(t) and _is_my_tasks_header(values[t][0])]
+    other_titles = [t for t in personal_titles if t != my_title]
+    if other_titles:
+        ranges = [_quote_sheet_title(t) + "!H:H" for t in other_titles]
+        try:
+            reply = _gs_call(spreadsheet.values_batch_get, ranges)
+        except Exception as exc:
+            logger.warning("Personal sheet key read failed: %s", type(exc).__name__)
+            reply = None
+        key_ranges = reply.get("valueRanges") if isinstance(reply, dict) else None
+        if isinstance(key_ranges, list) and len(key_ranges) == len(other_titles):
+            for t, key_range in zip(other_titles, key_ranges):
+                if isinstance(key_range, dict) and not any(
+                    row and str(row[0]).strip().startswith(reserved_prefixes)
+                    for row in key_range.get("values", [])
+                ):
+                    color_targets[sheet_ids[t]] = MY_TASKS_STATUS_COL
+    if my_title in personal_titles:
+        color_targets[sheet_ids[my_title]] = MY_TASKS_STATUS_COL
 
     my_count = None
     if full_name:
@@ -1294,12 +1313,8 @@ def _sync_my_tasks_and_colors(spreadsheet, full_name: str, rows_builder=None, *,
             try:
                 proto = {t: values[t] for t in protocol_titles}
                 exists = my_title in sheet_ids
-                from my_tasks import KEY_MYMEET_ASSIGNED
-                from my_tasks_grouping import GROUP_HEADER_PREFIX
-
                 existing_rows = values.get(my_title, [])
-                if any(len(row) > 7 and str(row[7]).strip().startswith(
-                           (KEY_MYMEET_ASSIGNED, GROUP_HEADER_PREFIX))
+                if any(len(row) > 7 and str(row[7]).strip().startswith(reserved_prefixes)
                        for row in existing_rows):
                     rows = None
                     color_targets.pop(sheet_ids[my_title], None)

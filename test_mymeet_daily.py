@@ -1002,6 +1002,30 @@ def test_grouped_and_assigned_paths_refuse_before_io():
         assert Path(env.db.DB_PATH).read_bytes() == before
 
 
+def test_grouped_existing_personal_tabs_are_not_formatted():
+    from unittest.mock import Mock, patch
+
+    ms = _ms()
+    book = Mock()
+    titles = ["Мои задачи — Обычный", "Мои задачи — Группы", "Мои задачи — Импорт"]
+    book.fetch_sheet_metadata.return_value = {"sheets": [
+        {"properties": {"title": title, "sheetId": index}}
+        for index, title in enumerate(titles, 1)
+    ]}
+    book.values_batch_get.side_effect = [
+        {"valueRanges": [{"values": [ms.MY_TASKS_HEADER_ROW]} for _ in titles]},
+        {"valueRanges": [
+            {"values": [["tg:fixture"]]},
+            {"values": [["my-tasks-group:source:Telegram"]]},
+            {"values": [["mymeet_assigned:" + "a" * 64]]},
+        ]},
+    ]
+    with patch.object(ms, "_ensure_status_colors") as colors:
+        ms._sync_my_tasks_and_colors(book, "")
+        assert colors.call_count == 1
+        assert colors.call_args.args[2] == {1: ms.MY_TASKS_STATUS_COL}
+
+
 def test_foreign_calendar_link_must_be_explicit_and_unambiguous():
     ms = _ms()
     gcal = {"ids": {"mine"}, "times": set(), "other_ids": {"mine", "theirs"}}
@@ -1014,6 +1038,8 @@ def test_foreign_calendar_link_must_be_explicit_and_unambiguous():
 
 
 TESTS = [
+    (test_grouped_existing_personal_tabs_are_not_formatted,
+     "Sheets: старые листы прототипа исключены из форматирования"),
     (test_grouped_and_assigned_paths_refuse_before_io,
      "MYmeet и Sheets: отложенные режимы отклоняются до сети и SQLite"),
     (test_assigned_task_requires_unique_provider_id, "MYmeet: только уникальный ID поручения"),

@@ -1,0 +1,39 @@
+services:
+  workspace:
+    build:
+      context: ..
+      dockerfile: staging/Dockerfile
+    network_mode: host
+    user: "${ZINA_UID:?Run staging/prepare.sh first}:${ZINA_GID:?Run staging/prepare.sh first}"
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    mem_limit: 256m
+    cpus: 0.50
+    pids_limit: 64
+    restart: unless-stopped
+    volumes:
+      - ./runtime/data:/data
+      - ./runtime/tls:/tls:ro
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - >-
+          import ssl, urllib.request;
+          ssl_context = ssl.create_default_context(cafile='/tls/dev.crt');
+          response = urllib.request.urlopen('https://127.0.0.1:8443/api/session',
+          context=ssl_context, timeout=3);
+          assert response.status == 200 and b'false' in response.read()
+      interval: 15s
+      timeout: 5s
+      retries: 4
+    logging:
+      driver: local
+      options:
+        max-size: "5m"
+        max-file: "3"

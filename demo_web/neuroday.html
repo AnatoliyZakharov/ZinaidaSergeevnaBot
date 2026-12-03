@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Нейросекретарь — личное пространство</title>
+  <link rel="stylesheet" href="/app.css">
+  <link rel="stylesheet" href="/entry.css">
+  <script src="/app.js" defer></script>
+  <script src="/entry.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="frame bar-content">
+      <a class="brand" href="/" aria-label="Нейросекретарь, главная">Нейросекретарь</a>
+      <div id="account" class="account" hidden>
+        <span id="account-name"></span>
+        <button id="logout" class="quiet" type="button">Выйти</button>
+      </div>
+    </div>
+  </header>
+  <main class="app-main">
+    <p id="notice" class="notice" role="status" aria-live="polite" hidden></p>
+    <section id="link-screen" class="entry" hidden aria-label="Вход в Нейросекретарь">
+      <div class="entry-content">
+        <section id="landing">
+          <p class="entry-brand">Нейросекретарь</p>
+          <h1>Ваш индивидуальный<br>помощник</h1>
+          <p>Персональный онлайн-помощник.</p>
+          <button type="button" class="primary" data-entry="email">Начать работу</button>
+          <button type="button" class="quiet" data-entry="email">Войти</button>
+        </section>
+        <section id="email-step" hidden>
+          <h1>Добро пожаловать</h1>
+          <p>Войдите или зарегистрируйтесь по почте.</p>
+          <form id="request-code">
+            <label class="field">Электронная почта
+              <input id="entry-email" type="email" placeholder="name@example.com" autocomplete="email" required>
+            </label>
+            <button type="submit" class="primary">Получить код</button>
+            <button type="button" class="quiet" data-entry="landing">Назад</button>
+          </form>
+          <p class="entry-demo">Тестовый адрес должен заканчиваться на neuroday.test.</p>
+        </section>
+        <section id="code-step" hidden>
+          <h1>Проверьте почту</h1>
+          <p id="code-target"></p>
+          <form id="verify-code">
+            <label class="field">Код подтверждения
+              <input id="entry-code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" placeholder="0   0   0   0   0   0" required>
+            </label>
+            <button type="submit" class="primary">Подтвердить</button>
+            <button type="button" class="quiet" id="resend-code">Отправить код повторно</button>
+            <button type="button" class="quiet" data-entry="email">Изменить адрес</button>
+          </form>
+        </section>
+        <section id="welcome-step" hidden>
+          <p class="step-number">Шаг 1 из 3</p>
+          <h1>Давайте знакомиться</h1>
+          <p>Я ваш персональный Нейросекретарь.<br>Выберите мой образ и придумайте мне имя.</p>
+          <button type="button" class="primary" data-entry="appearance">Выбрать внешность</button>
+        </section>
+        <section id="appearance-step" hidden>
+          <p class="step-number">Шаг 2 из 3</p>
+          <h1>Выберите внешность</h1>
+          <p>Образ можно изменить позже.</p>
+          <fieldset class="portrait-options">
+            <legend class="sr-only">Внешность помощника</legend>
+            <label><input type="radio" name="assistant-portrait" value="female" checked><img src="/assistant-female.png" alt="" width="200" height="200"><span>Женский образ</span></label>
+            <label><input type="radio" name="assistant-portrait" value="male"><img src="/assistant-male.png" alt="" width="200" height="200"><span>Мужской образ</span></label>
+          </fieldset>
+          <button type="button" class="primary" data-entry="name">Продолжить</button>
+          <button type="button" class="quiet" data-entry="welcome">Назад</button>
+        </section>
+        <section id="name-step" hidden>
+          <p class="step-number">Шаг 3 из 3</p>
+          <h1>Как меня назвать?</h1>
+          <form id="assistant-form">
+            <label class="field">Имя помощника<input id="assistant-name" maxlength="60" value="Зиночка" required></label>
+            <button type="submit" class="primary">Готово</button>
+            <button type="button" class="quiet" data-entry="appearance">Назад</button>
+          </form>
+        </section>
+      </div>
+      <img id="entry-portrait" class="entry-portrait" src="/assistant-portrait.png" alt="" width="500" height="500">
+    </section>
+    <section id="workspace" class="workspace" hidden aria-labelledby="workspace-heading">
+      <nav class="workspace-nav" aria-label="Разделы пространства">
+        <button id="home-tab" type="button" aria-pressed="true"><span aria-hidden="true">⌂</span>Главная</button>
+        <button id="schedule-tab" type="button" aria-pressed="false"><span aria-hidden="true">▦</span>Календарь</button>
+        <button type="button" disabled><span aria-hidden="true">◫</span>Встречи</button>
+        <button type="button" disabled><span aria-hidden="true">▤</span>Протоколы</button>
+        <button id="tasks-tab" type="button" aria-pressed="false"><span aria-hidden="true">☑</span>Поручения</button>
+        <button type="button" disabled><span aria-hidden="true">▱</span>Документы</button>
+        <button type="button" disabled><span aria-hidden="true">◎</span>Счета</button>
+        <button type="button" disabled><span aria-hidden="true">⚙</span>Настройки</button>
+      </nav>
+      <div class="workspace-main">
+      <div class="workday-heading">
+        <div class="space-switch" aria-label="Пространство">
+          <button type="button" disabled title="Рабочее пространство пока недоступно">Рабочее</button>
+          <span>Личное</span>
+        </div>
+        <h1 id="workspace-heading">Мой день</h1>
+        <p id="today-label" class="today-label"></p>
+      </div>
+      <div id="day-overview">
+        <article class="next-meeting" aria-labelledby="next-heading">
+          <span class="meeting-icon" aria-hidden="true">▦</span>
+          <div><h2 id="next-heading">Ближайшая встреча</h2><p id="next-meeting">Загружаем расписание…</p></div>
+        </article>
+        <section class="day-card">
+          <h2>Расписание</h2>
+          <ul id="day-events" class="day-list"></ul>
+          <p id="day-events-empty" class="day-empty" hidden>В расписании пока нет событий.</p>
+        </section>
+        <section class="day-card">
+          <h2>Поручения</h2>
+          <ul id="day-tasks" class="day-list"></ul>
+          <p id="day-tasks-empty" class="day-empty" hidden>В пространстве пока нет поручений.</p>
+        </section>
+        <section class="day-card">
+          <h2>Требует внимания</h2>
+          <p id="day-attention" class="day-empty"></p>
+        </section>
+      </div>
+      <section id="records" class="panel records" aria-label="Поручения и расписание" hidden>
+        <form id="filters" class="filters">
+          <label class="field search">Поиск<input id="search" type="search" placeholder="По названию"></label>
+          <label id="status-field" class="field">Статус<select id="status-filter">
+            <option value="">Все статусы</option>
+            <option>В работе</option>
+            <option>Выполнено</option>
+            <option>Отменено</option>
+          </select></label>
+          <button class="quiet" type="submit">Найти</button>
+        </form>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th scope="col">Название</th><th id="detail-heading" scope="col">Статус</th><th scope="col"><span class="sr-only">Действия</span></th></tr></thead>
+            <tbody id="rows"></tbody>
+          </table>
+          <p id="empty" class="empty" hidden>По вашему запросу ничего не найдено.</p>
+        </div>
+      </section>
+      </div>
+      <aside class="workspace-assistant" aria-label="Панель Зиночки">
+        <div class="assistant-identity"><img id="workspace-portrait" class="assistant-mark" src="/assistant-portrait.png" alt=""><strong id="workspace-assistant-name">Зиночка</strong></div>
+        <section class="assistant-card">
+          <h2>Оперативная сводка</h2>
+          <p id="day-summary">Загружаем данные…</p>
+        </section>
+        <section class="assistant-actions">
+          <h2>Контекстные действия</h2>
+          <button id="open-schedule" type="button">Открыть календарь</button>
+          <button id="open-tasks" type="button">Открыть поручения</button>
+          <a id="export" href="/api/export" download>Скачать данные JSON</a>
+        </section>
+        <section class="voice-panel">
+          <h2>Голосовое общение</h2>
+          <span class="voice-icon" aria-hidden="true">♩</span>
+          <p>Пока недоступно</p>
+        </section>
+      </aside>
+    </section>
+  </main>
+  <dialog id="editor" aria-labelledby="editor-heading">
+    <form id="edit-form">
+      <h2 id="editor-heading">Редактирование</h2>
+      <label class="field">Название<input id="edit-title" required></label>
+      <label id="edit-status-field" class="field">Статус<select id="edit-status">
+        <option>В работе</option><option>Выполнено</option><option>Отменено</option>
+      </select></label>
+      <label id="edit-time-field" class="field" hidden>Начало<input id="edit-time" type="datetime-local"></label>
+      <p class="notice" id="edit-notice" role="status" hidden></p>
+      <div class="dialog-actions"><button type="button" id="cancel-edit" class="quiet">Отменить</button><button type="submit" class="primary">Сохранить</button></div>
+    </form>
+  </dialog>
+</body>
+</html>

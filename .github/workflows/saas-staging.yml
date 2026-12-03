@@ -5,10 +5,12 @@ on:
       - 'staging/**'
       - 'demo_web/**'
       - 'demo_core.py'
+      - 'demo_otp.py'
       - 'saas_demo.py'
       - 'my_tasks.py'
       - 'requirements.txt'
       - 'test_staging_backup.py'
+      - 'test_demo_otp.py'
       - '.github/workflows/saas-staging.yml'
 permissions:
   contents: read
@@ -21,11 +23,11 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - name: Validate backup and shell entry points
+      - name: Validate email codes, backup and shell entry points
         run: |
           bash -n staging/prepare.sh
           bash -n staging/check_egress.sh
-          python -m unittest -v test_staging_backup
+          python -m unittest -v test_demo_otp test_staging_backup
       - name: Build and start isolated container
         working-directory: staging
         run: |

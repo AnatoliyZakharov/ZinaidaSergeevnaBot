@@ -3,8 +3,8 @@
 const byId = (id) => document.getElementById(id);
 const state = {
   csrf: "",
-  link: null,
-  section: "tasks",
+  section: "home",
+  dayVersion: 0,
   editing: null,
   loadVersion: 0,
 };
@@ -27,35 +27,31 @@ async function request(path, { method = "GET", data, csrf = false } = {}) {
   });
   const result = await response.json().catch(() => ({}));
   if (!response.ok) {
-    const error = new Error("Запрос завершился ошибкой.");
+    const error = new Error(result.error || "Запрос завершился ошибкой.");
     error.status = response.status;
     throw error;
   }
   return result;
 }
 
-function resetLink() {
-  state.link = null;
-  byId("command-value").textContent = "";
-  byId("cli-command").textContent = "";
-  byId("link-code").hidden = true;
-  byId("actor-field").hidden = false;
-  byId("start-link").hidden = false;
-  byId("copy-command").textContent = "Копировать";
-}
-
 async function showSession(session) {
   showNotice("");
-  resetLink();
+  if (byId("email-password")) byId("email-password").value = "";
   state.csrf = session.linked ? session.csrf : "";
   byId("link-screen").hidden = Boolean(session.linked);
   byId("workspace").hidden = !session.linked;
   byId("account").hidden = !session.linked;
   byId("account-name").textContent = session.linked ? session.name || "" : "";
   if (session.linked) {
-    await loadRows();
+    if (typeof applyEntryProfile === "function" && applyEntryProfile(session)) return;
+    await setSection("home");
   } else {
     state.loadVersion++;
+    state.dayVersion++;
+    byId("day-events").replaceChildren();
+    byId("day-tasks").replaceChildren();
+    byId("day-summary").textContent = "";
+    byId("next-meeting").textContent = "";
     state.editing = null;
     if (byId("editor").open) byId("editor").close();
     byId("rows").replaceChildren();
@@ -64,63 +60,22 @@ async function showSession(session) {
   }
 }
 
-async function startLink() {
-  const actor = Number(byId("actor").value);
-  if (actor !== 1 && actor !== 2) {
-    showNotice("Сначала выберите демонстрационную учётную запись.");
-    byId("actor").focus();
-    return;
-  }
-  const button = byId("start-link");
-  button.disabled = true;
+async function submitEmail(event) {
+  event.preventDefault();
+  const mode = event.submitter?.value === "register" ? "register" : "login";
+  const buttons = [...event.currentTarget.querySelectorAll("button")];
+  buttons.forEach((button) => { button.disabled = true; });
   try {
     showNotice("");
-    const link = await request("/api/link/start", { method: "POST", data: { actor } });
-    state.link = link;
-    const command = `/web_link ${link.code}`;
-    byId("command-value").textContent = command;
-    byId("cli-command").textContent =
-      `python -m saas_demo telegram --db <путь_к_базе> --actor ${actor} --text '${command}'`;
-    button.hidden = true;
-    byId("actor-field").hidden = true;
-    byId("link-code").hidden = false;
-    byId("finish-link").focus();
-  } catch {
-    showNotice("Не удалось получить команду. Попробуйте ещё раз.");
-  } finally {
-    button.disabled = false;
-  }
-}
-
-async function finishLink() {
-  if (!state.link) return;
-  const button = byId("finish-link");
-  const link = state.link;
-  button.disabled = true;
-  byId("restart-link").disabled = true;
-  try {
-    showNotice("");
-    await request("/api/link/finish", {
+    await request("/api/email/" + mode, {
       method: "POST",
-      data: { code: link.code, browser_secret: link.browser_secret },
+      data: { email: byId("email").value, password: byId("email-password").value },
     });
     await showSession(await request("/api/session"));
   } catch (error) {
-    showNotice(error.status
-      ? "Вход не подтверждён. Проверьте профиль и команду в симуляторе или получите новую команду."
-      : "Соединение прервано. Проверьте локальный сервер.");
+    showNotice(error.message);
   } finally {
-    button.disabled = false;
-    byId("restart-link").disabled = false;
-  }
-}
-
-async function copyCommand() {
-  try {
-    await navigator.clipboard.writeText(byId("command-value").textContent);
-    byId("copy-command").textContent = "Скопировано";
-  } catch {
-    showNotice("Скопируйте команду вручную.");
+    buttons.forEach((button) => { button.disabled = false; });
   }
 }
 
@@ -180,15 +135,86 @@ async function loadRows() {
   }
 }
 
+const fullDay = new Intl.DateTimeFormat("ru", { weekday: "long", day: "numeric", month: "long" });
+const eventTime = new Intl.DateTimeFormat("ru", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+
+async function changeDayTask(item, checkbox) {
+  checkbox.disabled = true;
+  try {
+    await request("/api/tasks/" + item.id, { method: "PATCH", csrf: true,
+      data: { version: item.version, status: checkbox.checked ? "Выполнено" : "В работе" } });
+  } catch (error) {
+    showNotice(error.status === 409 ? "Поручение уже изменилось. Обновили список." : "Не удалось изменить поручение.");
+  }
+  if (state.section === "home" && state.csrf) await loadDay();
+}
+
+async function loadDay() {
+  const version = ++state.dayVersion;
+  try {
+    const [calendar, tasks] = await Promise.all([request("/api/schedule"), request("/api/tasks")]);
+    if (version !== state.dayVersion) return;
+    const instant = new Date();
+    const day = fullDay.format(instant);
+    byId("today-label").textContent = day.charAt(0).toUpperCase() + day.slice(1);
+    const upcoming = calendar.items.find((item) => new Date(item.starts_at) >= instant);
+    byId("next-meeting").textContent = upcoming
+      ? eventTime.format(new Date(upcoming.starts_at)) + " · " + upcoming.title
+      : "Предстоящих встреч нет.";
+    const events = calendar.items.map((item) => {
+      const row = document.createElement("li");
+      const time = document.createElement("time");
+      time.dateTime = item.starts_at;
+      time.textContent = eventTime.format(new Date(item.starts_at));
+      const title = document.createElement("span");
+      title.textContent = item.title;
+      row.append(time, title);
+      return row;
+    });
+    byId("day-events").replaceChildren(...events.slice(0, 5));
+    byId("day-events-empty").hidden = events.length > 0;
+    const taskRows = tasks.items.map((item) => {
+      const row = document.createElement("li");
+      const label = document.createElement("label");
+      const checkbox = document.createElement("input");
+      checkbox.type = "checkbox";
+      checkbox.checked = item.status === "Выполнено";
+      checkbox.disabled = item.status === "Отменено";
+      checkbox.addEventListener("change", () => void changeDayTask(item, checkbox));
+      const title = document.createElement("span");
+      title.textContent = item.title;
+      label.append(checkbox, title);
+      row.append(label);
+      return row;
+    });
+    byId("day-tasks").replaceChildren(...taskRows.slice(0, 5));
+    byId("day-tasks-empty").hidden = taskRows.length > 0;
+    const open = tasks.items.filter((item) => item.status === "В работе").length;
+    byId("day-summary").textContent = `Событий в расписании — ${events.length}. Поручений в работе — ${open}.`;
+    byId("day-attention").textContent = open ? `Открытые поручения — ${open}.` : "Открытых поручений нет.";
+  } catch (error) {
+    if (version !== state.dayVersion) return;
+    if (error.status === 401) await showSession({ linked: false });
+    showNotice("Не удалось загрузить сводку.");
+  }
+}
+
 function setSection(section) {
-  const tasks = section === "tasks";
+  state.loadVersion++;
+  state.dayVersion++;
   state.section = section;
+  const home = section === "home";
+  const tasks = section === "tasks";
+  byId("home-tab").setAttribute("aria-pressed", String(home));
   byId("tasks-tab").setAttribute("aria-pressed", String(tasks));
-  byId("schedule-tab").setAttribute("aria-pressed", String(!tasks));
+  byId("schedule-tab").setAttribute("aria-pressed", String(section === "schedule"));
+  byId("workspace-heading").textContent = home ? "Мой день" : tasks ? "Поручения" : "Календарь";
+  byId("day-overview").hidden = !home;
+  byId("records").hidden = home;
   byId("detail-heading").textContent = tasks ? "Статус" : "Начало";
   byId("status-field").hidden = !tasks;
   showNotice("");
-  void loadRows();
+  return home ? loadDay() : loadRows();
 }
 
 function openEditor(item) {
@@ -250,6 +276,7 @@ async function logout() {
   try {
     await request("/api/logout", { method: "POST", csrf: true });
     await showSession({ linked: false });
+    if (typeof showEntry === "function") showEntry("landing");
   } catch {
     showNotice("Не удалось выйти. Попробуйте ещё раз.");
   } finally {
@@ -257,13 +284,10 @@ async function logout() {
   }
 }
 
-byId("start-link").addEventListener("click", startLink);
-byId("finish-link").addEventListener("click", finishLink);
-byId("restart-link").addEventListener("click", () => {
-  resetLink();
-  byId("actor").focus();
-});
-byId("copy-command").addEventListener("click", copyCommand);
+byId("email-form")?.addEventListener("submit", submitEmail);
+byId("home-tab").addEventListener("click", () => setSection("home"));
+byId("open-tasks").addEventListener("click", () => setSection("tasks"));
+byId("open-schedule").addEventListener("click", () => setSection("schedule"));
 byId("tasks-tab").addEventListener("click", () => setSection("tasks"));
 byId("schedule-tab").addEventListener("click", () => setSection("schedule"));
 byId("filters").addEventListener("submit", (event) => {

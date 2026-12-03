@@ -18,43 +18,83 @@
       </div>
     </div>
   </header>
-  <main class="frame">
+  <main class="app-main">
     <p id="notice" class="notice" role="status" aria-live="polite" hidden></p>
     <section id="link-screen" class="link-layout" hidden aria-labelledby="link-heading">
       <div class="link-intro">
-        <p class="eyebrow">Личное пространство</p>
-        <h1 id="link-heading">Задачи и встречи<br>в одном месте.</h1>
-        <p>Подтвердите свою учётную запись в Telegram, чтобы открыть личное расписание и список задач.</p>
+        <p class="eyebrow">Предпросмотр рабочего экрана</p>
+        <h1 id="link-heading">Мой день</h1>
+        <article class="next-meeting">
+          <span class="meeting-icon" aria-hidden="true">▦</span>
+          <div><h2>Ближайшая встреча</h2><p>10:00 · Утреннее планирование</p></div>
+        </article>
+        <section class="day-card">
+          <h2>Расписание</h2>
+          <ul class="day-list"><li><time>11:30</time><span>Встреча по проекту</span></li></ul>
+        </section>
+        <section class="day-card">
+          <h2>Поручения</h2>
+          <ul class="day-list"><li>Сверить план недели</li></ul>
+        </section>
       </div>
       <div class="panel link-panel">
-        <h2>Вход через Telegram</h2>
-        <p>Выберите синтетическую учётную запись Telegram и получите команду для подтверждения через локальный симулятор.</p>
-        <label id="actor-field" class="field">Демонстрационная учётная запись
-          <select id="actor"><option value="">Выберите профиль</option><option value="1">Профиль 1</option><option value="2">Профиль 2</option></select>
-        </label>
-        <button id="start-link" class="primary" type="button">Получить команду</button>
-        <div id="link-code" hidden>
-          <div class="command"><code id="command-value"></code><button id="copy-command" class="quiet" type="button">Копировать</button></div>
-          <p>Запустите локальный симулятор с тем же файлом базы, затем вернитесь сюда.</p><pre id="cli-command" class="cli-command"></pre>
-          <button id="finish-link" class="primary" type="button">Завершить вход</button>
-          <button id="restart-link" class="quiet" type="button">Получить новую команду</button>
-        </div>
+        <h2>Вход по почте</h2>
+        <p>Для демо используйте любой новый адрес на <strong>example.test</strong>, например anna@example.test. Письма не отправляются.</p>
+        <form id="email-form">
+          <label class="field">Электронная почта
+            <input id="email" type="email" autocomplete="username" required placeholder="anna@example.test">
+          </label>
+          <label class="field">Пароль
+            <input id="email-password" type="password" autocomplete="current-password" required minlength="12" maxlength="128">
+          </label>
+          <div class="dialog-actions">
+            <button type="submit" class="primary" value="login">Войти</button>
+            <button type="submit" class="quiet" value="register">Зарегистрироваться</button>
+          </div>
+        </form>
       </div>
     </section>
     <section id="workspace" class="workspace" hidden aria-labelledby="workspace-heading">
-      <div class="workspace-hero">
-        <div>
-          <p class="eyebrow">Личное пространство</p>
-          <h1 id="workspace-heading">Мой день</h1>
-          <p>Поручения и события вашего пространства.</p>
+      <nav class="workspace-nav" aria-label="Разделы пространства">
+        <button id="home-tab" type="button" aria-pressed="true"><span aria-hidden="true">⌂</span>Главная</button>
+        <button id="schedule-tab" type="button" aria-pressed="false"><span aria-hidden="true">▦</span>Календарь</button>
+        <button type="button" disabled><span aria-hidden="true">◫</span>Встречи</button>
+        <button type="button" disabled><span aria-hidden="true">▤</span>Протоколы</button>
+        <button id="tasks-tab" type="button" aria-pressed="false"><span aria-hidden="true">☑</span>Поручения</button>
+        <button type="button" disabled><span aria-hidden="true">▱</span>Документы</button>
+        <button type="button" disabled><span aria-hidden="true">◎</span>Счета</button>
+        <button type="button" disabled><span aria-hidden="true">⚙</span>Настройки</button>
+      </nav>
+      <div class="workspace-main">
+      <div class="workday-heading">
+        <div class="space-switch" aria-label="Пространство">
+          <button type="button" disabled title="Рабочее пространство пока недоступно">Рабочее</button>
+          <span>Личное</span>
         </div>
-        <a id="export" class="quiet export" href="/api/export" download>Скачать данные JSON <span aria-hidden="true">↓</span></a>
+        <h1 id="workspace-heading">Мой день</h1>
+        <p id="today-label" class="today-label"></p>
       </div>
-      <section class="panel records" aria-label="Поручения и расписание">
-        <nav class="tabs" aria-label="Разделы пространства">
-          <button id="tasks-tab" type="button" aria-pressed="true">Задачи</button>
-          <button id="schedule-tab" type="button" aria-pressed="false">Расписание</button>
-        </nav>
+      <div id="day-overview">
+        <article class="next-meeting" aria-labelledby="next-heading">
+          <span class="meeting-icon" aria-hidden="true">▦</span>
+          <div><h2 id="next-heading">Ближайшая встреча</h2><p id="next-meeting">Загружаем расписание…</p></div>
+        </article>
+        <section class="day-card">
+          <h2>Расписание</h2>
+          <ul id="day-events" class="day-list"></ul>
+          <p id="day-events-empty" class="day-empty" hidden>В расписании пока нет событий.</p>
+        </section>
+        <section class="day-card">
+          <h2>Поручения</h2>
+          <ul id="day-tasks" class="day-list"></ul>
+          <p id="day-tasks-empty" class="day-empty" hidden>В пространстве пока нет поручений.</p>
+        </section>
+        <section class="day-card">
+          <h2>Требует внимания</h2>
+          <p id="day-attention" class="day-empty"></p>
+        </section>
+      </div>
+      <section id="records" class="panel records" aria-label="Поручения и расписание" hidden>
         <form id="filters" class="filters">
           <label class="field search">Поиск<input id="search" type="search" placeholder="По названию"></label>
           <label id="status-field" class="field">Статус<select id="status-filter">
@@ -73,6 +113,25 @@
           <p id="empty" class="empty" hidden>По вашему запросу ничего не найдено.</p>
         </div>
       </section>
+      </div>
+      <aside class="workspace-assistant" aria-label="Панель Зиночки">
+        <div class="assistant-identity"><span class="assistant-mark" aria-hidden="true">З</span><strong>Зиночка</strong></div>
+        <section class="assistant-card">
+          <h2>Оперативная сводка</h2>
+          <p id="day-summary">Загружаем данные…</p>
+        </section>
+        <section class="assistant-actions">
+          <h2>Контекстные действия</h2>
+          <button id="open-schedule" type="button">Открыть календарь</button>
+          <button id="open-tasks" type="button">Открыть поручения</button>
+          <a id="export" href="/api/export" download>Скачать данные JSON</a>
+        </section>
+        <section class="voice-panel">
+          <h2>Голосовое общение</h2>
+          <span class="voice-icon" aria-hidden="true">♩</span>
+          <p>Пока недоступно</p>
+        </section>
+      </aside>
     </section>
   </main>
   <dialog id="editor" aria-labelledby="editor-heading">

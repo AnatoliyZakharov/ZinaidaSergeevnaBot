@@ -125,6 +125,40 @@ class DemoTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.request("POST", "/api/logout", token=token, csrf=csrf)).status, 200)
         self.assertEqual((await self.request("GET", "/api/tasks", token=token)).status, 401)
 
+    async def test_demo_email_register_login_and_isolation(self):
+        def sample(email):
+            return {"email": email, "password": "test-password-long-enough"}
+
+        one = sample("anna@example.test")
+        two = sample("boris@example.test")
+        invalid = await self.request("POST", "/api/email/register", data=sample("anna@example.org"))
+        self.assertEqual(invalid.status, 400)
+        first = await self.request("POST", "/api/email/register", data=one)
+        second = await self.request("POST", "/api/email/register", data=two)
+        self.assertEqual((first.status, second.status), (200, 200))
+        token = first.cookies[COOKIE].value
+        other_token = second.cookies[COOKIE].value
+        own = await self.request("GET", "/api/tasks", token=token)
+        row = (await own.json())["items"][0]
+        other = await self.request("GET", "/api/session", token=other_token)
+        denied = await self.request("PATCH", f'/api/tasks/{row["id"]}', token=other_token,
+                                    csrf=(await other.json())["csrf"],
+                                    data={"title": "wrong", "version": row["version"]})
+        self.assertEqual(denied.status, 404)
+        duplicate = await self.request("POST", "/api/email/register", data=one)
+        self.assertEqual(duplicate.status, 409)
+        wrong = await self.request("POST", "/api/email/login",
+                                   data={**one, "password": "wrong-password-123"})
+        self.assertEqual(wrong.status, 401)
+        entered = await self.request("POST", "/api/email/login", data=one, token=token)
+        self.assertEqual(entered.status, 200)
+        prior = await self.request("GET", "/api/tasks", token=token)
+        self.assertEqual(prior.status, 401)
+        with self.workspace.connect() as db:
+            credential = db.execute("SELECT salt, verifier FROM demo_email_credentials LIMIT 1").fetchone()
+            self.assertEqual(len(credential["salt"]), 16)
+            self.assertNotEqual(credential["verifier"], one["password"].encode())
+
     async def test_rate_limit_and_legacy_database_guard(self):
         for _ in range(20):
             self.assertEqual((await self.request("POST", "/api/link/start",

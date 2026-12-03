@@ -82,3 +82,91 @@ dialog .field { margin-top: .95rem; }
 }
 #actor-field { margin-bottom: .95rem; }
 .cli-command { border: 1px solid var(--line); padding: .65rem; border-radius: .65rem; font-size: .82rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* Workday desktop and responsive layouts derived from the supplied mockup. */
+:root {
+  background: #f5f6f9;
+  color: #14171c;
+  --ink: #14171c;
+  --muted: #555d69;
+  --line: #d7dbe3;
+  --accent: #3e4b5c;
+  --accent-dark: #273443;
+  --soft: #e8ebf1;
+}
+.topbar { background: #eef0f4; }
+.bar-content { width: auto; margin: 0 1.5rem; min-height: 48px; }
+.brand { font-size: 1.04rem; letter-spacing: -.025em; }
+.brand-mark { width: 1.65rem; height: 1.65rem; border-radius: .45rem; font-size: .86rem; }
+.link-layout { width: min(1050px, calc(100% - 3rem)); margin: 0 auto; }
+#notice { margin-inline: 1.5rem; }
+.workspace {
+  width: 100%; padding: 0; min-height: calc(100dvh - 49px); display: grid;
+  grid-template-columns: minmax(12rem, 17.5%) minmax(0, 1fr) minmax(17rem, 30%);
+}
+.workspace-nav { padding: 1.35rem 1rem; border-right: 1px solid var(--line); background: #f0f2f6; }
+.workspace-nav button {
+  display: flex; align-items: center; gap: .75rem; width: 100%; margin-bottom: .28rem;
+  padding: .67rem .8rem; border: 0; border-radius: .6rem; color: var(--ink);
+  text-align: left; background: transparent; font-weight: 580;
+}
+.workspace-nav button span { color: #535c68; text-align: center; width: 1.25rem; font-size: 1.25rem; }
+.workspace-nav button[aria-pressed="true"], .workspace-nav button:not(:disabled):hover { background: #e2e6ee; }
+.workspace-nav button:disabled, .space-switch button:disabled { cursor: default; opacity: .48; }
+.workspace-main { min-width: 0; padding: 1.15rem clamp(1.15rem, 2.45vw, 2.55rem) 2.5rem; }
+.workday-heading { margin-bottom: 1rem; }
+.workspace h1 { font-size: clamp(2.3rem, 4vw, 3.25rem); letter-spacing: -.06em; margin: .85rem 0 .28rem; line-height: 1.06; }
+.space-switch { display: inline-flex; background: #e7eaf0; border-radius: .65rem; overflow: hidden; }
+.space-switch > * { padding: .48rem 1.25rem; }
+.space-switch button { background: transparent; border: 0; color: var(--ink); }
+.space-switch span { background: #626c78; color: white; border-radius: .6rem; }
+.today-label { color: #383f49; }
+.next-meeting { display: flex; gap: .9rem; align-items: center; margin-bottom: 1rem; padding: .85rem 1.15rem; border-radius: .8rem; background: #e9ecf1; }
+.meeting-icon { font-size: 1.8rem; color: #525c6a; }
+.next-meeting h2 { font-size: 1.13rem; }
+.next-meeting p { margin-top: .22rem; }
+.day-card { border: 1px solid var(--line); border-radius: .8rem; overflow: hidden; margin-top: .95rem; }
+.day-card h2 { background: #e3e7ed; padding: .48rem 1rem; font-size: 1.22rem; }
+.day-list { list-style: none; margin: 0; padding: 0 1rem; }
+.day-list li { padding: .55rem 0; display: flex; flex-wrap: wrap; align-items: center; gap: .65rem 1rem; }
+.day-list li + li { border-top: 1px solid var(--line); }
+.day-list time { flex: 0 0 8.5rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+.day-list span { overflow-wrap: anywhere; min-width: 0; }
+.day-list label { display: flex; align-items: center; gap: .65rem; line-height: 1.45; }
+.day-list input[type="checkbox"] { width: 1.15rem; min-height: 1.15rem; margin: 0; flex: 0 0 1.15rem; accent-color: var(--accent); }
+.day-list input:checked + span { color: var(--muted); text-decoration: line-through; }
+.day-empty { padding: .66rem 1rem; color: var(--muted); }
+.workspace-assistant { padding: 1.25rem clamp(1rem, 2vw, 1.65rem); border-left: 1px solid var(--line); background: #f4f5f8; }
+.assistant-identity { display: flex; align-items: center; gap: .9rem; font-size: 1.5rem; margin-bottom: 1rem; letter-spacing: -.04em; }
+.assistant-mark { width: 3.7rem; aspect-ratio: 1; display: grid; place-items: center; border-radius: 50%; color: #3b4656; background: #dde3eb; font-size: 1.65rem; font-weight: 700; }
+.assistant-card { border: 1px solid var(--line); border-radius: .75rem; padding: .85rem 1rem; }
+.workspace-assistant h2 { font-size: 1.17rem; margin-bottom: .38rem; }
+.assistant-card p { color: #343c47; line-height: 1.43; }
+.assistant-actions, .voice-panel { margin-top: 1.25rem; }
+.assistant-actions :is(button, a) { display: block; width: 100%; text-align: left; margin-top: .34rem; padding: .48rem .7rem; color: var(--ink); text-decoration: none; border: 1px solid #c9d0dc; background: transparent; border-radius: .45rem; }
+.assistant-actions :is(button, a):hover { background: var(--soft); }
+.voice-panel p { text-align: center; color: var(--muted); }
+.voice-icon { width: 2.6rem; aspect-ratio: 1; border-radius: 50%; background: #e5e9ef; color: #606a77; margin: .65rem auto .3rem; display: grid; place-items: center; font-size: 1.4rem; }
+.records { border-radius: .8rem; box-shadow: none; }
+@media (max-width: 950px) {
+  .workspace { grid-template-columns: 10.25rem minmax(0, 1fr); }
+  .workspace-nav { grid-row: span 2; padding-inline: .55rem; }
+  .workspace-assistant { grid-column: 2; border-left: none; border-top: 1px solid var(--line); }
+}
+@media (max-width: 590px) {
+  .bar-content { margin: 0 .8rem; }
+  .workspace { display: block; }
+  .workspace-nav { display: flex; gap: .3rem; padding: .55rem .65rem; border: 0; border-bottom: 1px solid var(--line); overflow-x: auto; }
+  .workspace-nav button { flex: 0 0 auto; width: auto; margin: 0; }
+  .workspace-nav button:disabled { display: none; }
+  .workspace-main { padding: 1rem .75rem 1.5rem; }
+  .workspace-assistant { padding-inline: .75rem; }
+  .day-list time { flex-basis: 100%; }
+}
+
+/* The signed-out view previews the same workday design with sample data. */
+.link-layout { padding: clamp(2rem, 8vh, 5rem) 0; gap: clamp(1.25rem, 5vw, 4.5rem); }
+.link-intro h1 { font-size: clamp(2.6rem, 5.5vw, 4.2rem); margin-bottom: 1.15rem; }
+.link-intro .eyebrow { margin-bottom: .45rem; color: var(--muted); }
+.link-panel { border-radius: .8rem; box-shadow: none; }
+.link-panel .field + .field { margin-top: .75rem; }

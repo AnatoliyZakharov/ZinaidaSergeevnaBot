@@ -55,8 +55,35 @@
             <button type="button" class="quiet" data-entry="email">Изменить адрес</button>
           </form>
         </section>
+        <section id="welcome-step" hidden>
+          <p class="step-number">Шаг 1 из 3</p>
+          <h1>Давайте знакомиться</h1>
+          <p>Я ваш персональный Нейросекретарь.<br>Выберите мой образ и придумайте мне имя.</p>
+          <button type="button" class="primary" data-entry="appearance">Выбрать внешность</button>
+        </section>
+        <section id="appearance-step" hidden>
+          <p class="step-number">Шаг 2 из 3</p>
+          <h1>Выберите внешность</h1>
+          <p>Образ можно изменить позже.</p>
+          <fieldset class="portrait-options">
+            <legend class="sr-only">Внешность помощника</legend>
+            <label><input type="radio" name="assistant-portrait" value="female" checked><img src="/assistant-female.png" alt="" width="200" height="200"><span>Женский образ</span></label>
+            <label><input type="radio" name="assistant-portrait" value="male"><img src="/assistant-male.png" alt="" width="200" height="200"><span>Мужской образ</span></label>
+          </fieldset>
+          <button type="button" class="primary" data-entry="name">Продолжить</button>
+          <button type="button" class="quiet" data-entry="welcome">Назад</button>
+        </section>
+        <section id="name-step" hidden>
+          <p class="step-number">Шаг 3 из 3</p>
+          <h1>Как меня назвать?</h1>
+          <form id="assistant-form">
+            <label class="field">Имя помощника<input id="assistant-name" maxlength="60" value="Зиночка" required></label>
+            <button type="submit" class="primary">Готово</button>
+            <button type="button" class="quiet" data-entry="appearance">Назад</button>
+          </form>
+        </section>
       </div>
-      <img class="entry-portrait" src="/assistant-portrait.png" alt="" width="500" height="500">
+      <img id="entry-portrait" class="entry-portrait" src="/assistant-portrait.png" alt="" width="500" height="500">
     </section>
     <section id="workspace" class="workspace" hidden aria-labelledby="workspace-heading">
       <nav class="workspace-nav" aria-label="Разделы пространства">
@@ -119,7 +146,7 @@
       </section>
       </div>
       <aside class="workspace-assistant" aria-label="Панель Зиночки">
-        <div class="assistant-identity"><span class="assistant-mark" aria-hidden="true">З</span><strong>Зиночка</strong></div>
+        <div class="assistant-identity"><img id="workspace-portrait" class="assistant-mark" src="/assistant-portrait.png" alt=""><strong id="workspace-assistant-name">Зиночка</strong></div>
         <section class="assistant-card">
           <h2>Оперативная сводка</h2>
           <p id="day-summary">Загружаем данные…</p>

@@ -34,3 +34,12 @@
   .bar-content .account { position: static; }
   .bar-content:has(.account:not([hidden])) { justify-content: space-between; }
 }
+.entry .step-number { color: var(--ink); font-size: 1.125rem; }
+#name-step h1 { margin-bottom: 1.6rem; }
+.portrait-options { border: 0; padding: 0; margin: 0; display: flex; gap: clamp(.85rem, 2.4vw, 2.5rem); min-width: 0; }
+.portrait-options label { position: relative; text-align: center; display: grid; gap: .65rem; width: min(45%, 12.5rem); cursor: pointer; }
+.portrait-options input { position: absolute; width: 1px; min-height: 0; height: 1px; opacity: 0; }
+.portrait-options img { width: 100%; height: auto; aspect-ratio: 1; border-radius: 50%; }
+.portrait-options input:checked + img { outline: 2px solid #777b80; outline-offset: 3px; }
+.portrait-options input:focus-visible + img { outline: 3px solid #555; outline-offset: 4px; }
+img.assistant-mark { object-fit: cover; }

@@ -1,6 +1,6 @@
 "use strict";
 
-const entryIds = { landing: "landing", email: "email-step", code: "code-step" };
+const entryIds = { landing: "landing", email: "email-step", code: "code-step", welcome: "welcome-step", appearance: "appearance-step", name: "name-step" };
 let entryEmail = "";
 let challenge = "";
 
@@ -51,6 +51,38 @@ byId("verify-code").addEventListener("submit", (event) => {
     } });
     challenge = "";
     byId("entry-code").value = "";
+    await showSession(await request("/api/session"));
+  });
+});
+
+function chosenPortrait() {
+  return document.querySelector('input[name="assistant-portrait"]:checked').value;
+}
+
+function portraitSource(portrait) {
+  return portrait === "male" ? "/assistant-male.png" : "/assistant-portrait.png";
+}
+
+function applyEntryProfile(session) {
+  if (!session.assistant) {
+    byId("workspace").hidden = true;
+    byId("link-screen").hidden = false;
+    showEntry("welcome");
+    return true;
+  }
+  byId("workspace-portrait").src = portraitSource(session.assistant.portrait);
+  byId("workspace-assistant-name").textContent = session.assistant.name;
+  return false;
+}
+
+document.querySelectorAll('input[name="assistant-portrait"]').forEach((input) => {
+  input.addEventListener("change", () => { byId("entry-portrait").src = portraitSource(chosenPortrait()); });
+});
+byId("assistant-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  void entryAction(event.submitter, async () => {
+    await request("/api/assistant", { method: "POST", csrf: true,
+      data: { portrait: chosenPortrait(), name: byId("assistant-name").value } });
     await showSession(await request("/api/session"));
   });
 });

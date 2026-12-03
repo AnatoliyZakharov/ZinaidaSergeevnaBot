@@ -23,6 +23,27 @@ def prepare(workspace):
         db.execute("""CREATE TABLE IF NOT EXISTS demo_otp_accounts (
             email TEXT PRIMARY KEY, account INTEGER NOT NULL UNIQUE REFERENCES accounts(id))""")
 
+        db.execute("""CREATE TABLE IF NOT EXISTS demo_assistant_profile (
+            account INTEGER PRIMARY KEY REFERENCES accounts(id),
+            portrait TEXT NOT NULL, name TEXT NOT NULL)""")
+
+
+def assistant_profile(workspace, account):
+    with workspace.connect() as db:
+        row = db.execute("SELECT portrait, name FROM demo_assistant_profile WHERE account=?",
+                         (account,)).fetchone()
+        return dict(row) if row is not None else None
+
+
+def save_assistant(workspace, account, portrait, name):
+    if portrait not in ("female", "male") or not isinstance(name, str) or not 1 <= len(name.strip()) <= 60:
+        raise Rejected(400, "Выберите образ и укажите имя до 60 символов.")
+    with workspace.connect(write=True) as db:
+        workspace.actor(db, account)
+        db.execute("""INSERT INTO demo_assistant_profile VALUES (?, ?, ?)
+                      ON CONFLICT(account) DO UPDATE SET portrait=excluded.portrait, name=excluded.name""",
+                   (account, portrait, name.strip()))
+
 
 def start(workspace, value, deliver, key):
     email = address_of(value)

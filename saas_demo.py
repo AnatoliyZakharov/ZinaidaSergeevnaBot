@@ -126,12 +126,15 @@ def create_app(workspace, origin, *, deliver_code=None):
 
     async def session(request):
         try:
-            _, csrf, name = authenticate(request)
+            account, csrf, name = authenticate(request)
         except Rejected as exc:
             if exc.status != 401:
                 raise
             return web.json_response({"linked": False})
-        return web.json_response({"linked": True, "csrf": csrf, "name": name})
+        result = {"linked": True, "csrf": csrf, "name": name}
+        if deliver_code is not None:
+            result["assistant"] = demo_otp.assistant_profile(workspace, account)
+        return web.json_response(result)
 
     async def start(request):
         data = await body(request)
@@ -201,6 +204,12 @@ def create_app(workspace, origin, *, deliver_code=None):
                                 data.get("code"), otp_key, request.cookies.get(COOKIE))
         return session_response(token)
 
+    async def save_assistant(request):
+        data = await body(request)
+        account, _, _ = authenticate(request, mutation=True)
+        demo_otp.save_assistant(workspace, account, data.get("portrait"), data.get("name"))
+        return web.json_response({"ok": True})
+
     def asset(name):
         async def handler(_):
             return web.FileResponse(ASSETS / name)
@@ -213,6 +222,9 @@ def create_app(workspace, origin, *, deliver_code=None):
         app.router.add_get("/assistant-portrait.png", asset("assets/assistant-portrait.png"))
         app.router.add_post("/api/email/code", otp_start)
         app.router.add_post("/api/email/verify", otp_verify)
+        app.router.add_post("/api/assistant", save_assistant)
+        app.router.add_get("/assistant-female.png", asset("assets/assistant-female.png"))
+        app.router.add_get("/assistant-male.png", asset("assets/assistant-male.png"))
     app.router.add_get("/app.css", asset("app.css"))
     app.router.add_get("/app.js", asset("app.js"))
     app.router.add_get("/api/session", session)

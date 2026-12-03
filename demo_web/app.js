@@ -43,6 +43,7 @@ async function showSession(session) {
   byId("account").hidden = !session.linked;
   byId("account-name").textContent = session.linked ? session.name || "" : "";
   if (session.linked) {
+    if (typeof applyEntryProfile === "function" && applyEntryProfile(session)) return;
     await setSection("home");
   } else {
     state.loadVersion++;
@@ -275,6 +276,7 @@ async function logout() {
   try {
     await request("/api/logout", { method: "POST", csrf: true });
     await showSession({ linked: false });
+    if (typeof showEntry === "function") showEntry("landing");
   } catch {
     showNotice("Не удалось выйти. Попробуйте ещё раз.");
   } finally {

@@ -4,6 +4,8 @@ import asyncio
 import hmac
 import json
 import re
+import secrets
+import tempfile
 import ssl
 import time
 from collections import defaultdict, deque
@@ -13,6 +15,7 @@ from types import SimpleNamespace
 from aiohttp import web
 from telegram.ext import CommandHandler
 
+import demo_otp
 from demo_core import Rejected, SESSION_SECONDS, Workspace
 
 ASSETS = Path(__file__).with_name("demo_web")
@@ -57,8 +60,11 @@ async def demo_telegram(workspace, actor, text):
     return replies[0]
 
 
-def create_app(workspace, origin):
+def create_app(workspace, origin, *, deliver_code=None):
     workspace.prepare_email_auth()
+    if deliver_code is not None:
+        demo_otp.prepare(workspace)
+    otp_key = secrets.token_bytes(32)
     host = origin.removeprefix("https://")
     windows = defaultdict(deque)
 
@@ -184,12 +190,29 @@ def create_app(workspace, origin):
                             samesite="Strict", path="/")
         return response
 
+    async def otp_start(request):
+        data = await body(request)
+        challenge = demo_otp.start(workspace, data.get("email"), deliver_code, otp_key)
+        return web.json_response({"challenge": challenge})
+
+    async def otp_verify(request):
+        data = await body(request)
+        token = demo_otp.verify(workspace, data.get("email"), data.get("challenge"),
+                                data.get("code"), otp_key, request.cookies.get(COOKIE))
+        return session_response(token)
+
     def asset(name):
         async def handler(_):
             return web.FileResponse(ASSETS / name)
         return handler
 
-    app.router.add_get("/", asset("index.html"))
+    app.router.add_get("/", asset("neuroday.html" if deliver_code is not None else "index.html"))
+    if deliver_code is not None:
+        app.router.add_get("/entry.css", asset("entry.css"))
+        app.router.add_get("/entry.js", asset("entry.js"))
+        app.router.add_get("/assistant-portrait.png", asset("assets/assistant-portrait.png"))
+        app.router.add_post("/api/email/code", otp_start)
+        app.router.add_post("/api/email/verify", otp_verify)
     app.router.add_get("/app.css", asset("app.css"))
     app.router.add_get("/app.js", asset("app.js"))
     app.router.add_get("/api/session", session)
@@ -213,6 +236,7 @@ def main():
             command.add_argument("--cert", required=True)
             command.add_argument("--key", required=True)
             command.add_argument("--port", type=int, default=8443)
+            command.add_argument("--test-mailbox", type=Path)
         if name == "telegram":
             command.add_argument("--actor", type=int, required=True, choices=[1, 2])
             command.add_argument("--text", required=True)
@@ -230,7 +254,18 @@ def main():
             pass
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.load_cert_chain(args.cert, args.key)
-        web.run_app(create_app(workspace, f"https://127.0.0.1:{args.port}"),
+        deliver = None
+        if args.test_mailbox:
+            mailbox = args.test_mailbox.resolve(strict=True)
+            if not mailbox.is_dir() or mailbox.stat().st_mode & 0o077:
+                parser.error("--test-mailbox must be an existing private directory (0700)")
+
+            def deliver(email, code):
+                with tempfile.NamedTemporaryFile(mode="w", dir=mailbox, suffix=".txt",
+                                                 prefix=email + "-", delete=False) as message:
+                    message.write(code + "\n")
+
+        web.run_app(create_app(workspace, f"https://127.0.0.1:{args.port}", deliver_code=deliver),
                     host="127.0.0.1", port=args.port, ssl_context=context, access_log=None)
 
 

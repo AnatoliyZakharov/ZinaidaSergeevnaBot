@@ -36,7 +36,7 @@ async function request(path, { method = "GET", data, csrf = false } = {}) {
 
 async function showSession(session) {
   showNotice("");
-  byId("email-password").value = "";
+  if (byId("email-password")) byId("email-password").value = "";
   state.csrf = session.linked ? session.csrf : "";
   byId("link-screen").hidden = Boolean(session.linked);
   byId("workspace").hidden = !session.linked;
@@ -282,7 +282,7 @@ async function logout() {
   }
 }
 
-byId("email-form").addEventListener("submit", submitEmail);
+byId("email-form")?.addEventListener("submit", submitEmail);
 byId("home-tab").addEventListener("click", () => setSection("home"));
 byId("open-tasks").addEventListener("click", () => setSection("tasks"));
 byId("open-schedule").addEventListener("click", () => setSection("schedule"));

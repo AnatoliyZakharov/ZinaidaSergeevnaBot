@@ -1,0 +1,10 @@
+services:
+  workspace:
+    image: "neuroday-web-test:${NEURODAY_RELEASE:?}"
+    command: ["python", "-m", "saas_demo", "serve", "--db", "/data/workspace.sqlite", "--cert", "/tls/dev.crt", "--key", "/tls/dev.key", "--port", "8460", "--test-mailbox", "/mail"]
+    volumes: !override
+      - "${NEURODAY_ROOT:?}/runtime/data:/data"
+      - "${NEURODAY_ROOT:?}/runtime/tls:/tls:ro"
+      - "${NEURODAY_ROOT:?}/runtime/mail:/mail"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import ssl, urllib.request; r=urllib.request.urlopen('https://127.0.0.1:8460/api/session', context=ssl.create_default_context(cafile='/tls/dev.crt'), timeout=3); assert r.status==200 and b'false' in r.read()"]

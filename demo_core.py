@@ -231,17 +231,29 @@ class Workspace:
             raise Rejected(400, "Недопустимый фильтр.")
         with self.connect() as db:
             space = self.actor(db, account)["space"]
-            sql = f"SELECT id, {', '.join(fields)}, version FROM {table} WHERE space=?"
-            params = [space]
-            if status:
-                sql += " AND status=?"
-                params.append(status)
-            order = "starts_at, id" if table == "schedule" else "id"
-            rows = db.execute(sql + f" ORDER BY {order}", params)
-            return [dict(row) for row in rows if query.casefold() in row["title"].casefold()]
+            return self._read_items(db, space, table, fields, query, status)
+
+    @staticmethod
+    def _read_items(db, space, table, fields, query="", status=""):
+        sql = f"SELECT id, {', '.join(fields)}, version FROM {table} WHERE space=?"
+        params = [space]
+        if status:
+            sql += " AND status=?"
+            params.append(status)
+        order = "starts_at, id" if table == "schedule" else "id"
+        rows = db.execute(sql + f" ORDER BY {order}", params)
+        return [dict(row) for row in rows if query.casefold() in row["title"].casefold()]
+
+    def snapshot(self, account):
+        """Read a projection of both lists from one scoped SQLite snapshot."""
+        with self.connect() as db:
+            db.execute("BEGIN")
+            space = self.actor(db, account)["space"]
+            return {table: self._read_items(db, space, table, fields)
+                    for table, fields in TABLES.items()}
 
     def export(self, account):
-        return {name: self.items(account, name) for name in TABLES}
+        return self.snapshot(account)
 
     def edit(self, account, table, item_id, values):
         """One application command used by HTTP and Telegram; never calls providers."""

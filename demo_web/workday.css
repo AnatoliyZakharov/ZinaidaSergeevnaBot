@@ -1,0 +1,35 @@
+.window-controls { position: absolute; left: 0; display: flex; gap: 11px; }
+.window-controls img { display: block; }
+.workspace-nav { background: #f2f3f6; padding: 1.65rem 1.55rem; }
+.workspace-nav button { background: #f6f7f9; min-height: 48px; }
+.workspace-nav button[aria-pressed="true"] { background: #e5e7eb; }
+.workspace-nav button:disabled { opacity: .63; }
+.workspace-nav .nav-secondary { margin-top: 2rem; }
+.workspace-assistant { display: flex; flex-direction: column; background: #f6f7f9; }
+.assistant-identity { font-size: clamp(1.25rem, 1.7vw, 2rem); }
+.assistant-identity .assistant-mark { width: clamp(3.75rem, 6.6vw, 6.8rem); }
+.assistant-next { background: white; margin-bottom: 1rem; }
+.assistant-next button { background: transparent; padding: .3rem 0 0; border: 0; font-weight: 650; color: var(--ink); }
+.assistant-tools { margin-top: auto; padding-top: 2rem; }
+.assistant-tools .voice-icon { width: clamp(3.4rem, 6.42vw, 6.625rem); padding: 0; border: 0; }
+.voice-icon img { display: block; max-width: 100%; }
+.assistant-actions summary { cursor: pointer; color: var(--muted); }
+.assistant-message { display: flex; align-items: center; gap: .75rem; border: 1px solid var(--line); border-radius: .65rem; padding: .3rem .85rem; margin-top: 1rem; }
+.assistant-message input { border: 0; background: transparent; padding-left: 0; min-width: 0; }
+.space-switch[hidden], .window-controls[hidden] { display: none; }
+@media (min-width: 951px) {
+  .workspace { grid-template-columns: minmax(12rem, 17.6%) minmax(0, 1fr) minmax(17rem, 30.6%); }
+}
+@media (max-width: 590px) {
+  .workspace-nav { padding: .55rem .65rem; }
+  .window-controls { display: none; }
+}
+.calendar-controls { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem; margin-bottom: 1rem; }
+.calendar-controls button { min-height: 36px; border-radius: .4rem; }
+.calendar-controls strong { margin-left: .3rem; }
+.calendar-scroll { overflow: auto; }
+.calendar-grid { min-width: 34rem; min-height: 28rem; display: grid; grid-template-columns: repeat(7,minmax(0,1fr)); border-radius: .65rem; background: repeating-linear-gradient(#fff 0 49px, #e6e9ef 49px 50px); border: 1px solid var(--line); }
+.calendar-grid section + section { border-left: 1px solid var(--line); }
+.calendar-grid h2 { font-size: .92rem; text-align: center; padding: .65rem .1rem; background: #f9fafc; border-bottom: 1px solid var(--line); }
+.calendar-grid button { display: grid; gap: .15rem; width: calc(100% - .5rem); margin: .25rem; padding: .45rem .3rem; background: #dce7f3; color: var(--ink); border: 0; border-radius: .3rem; text-align: left; font-size: .85rem; overflow-wrap: anywhere; }
+.calendar-grid time { font-weight: 680; }

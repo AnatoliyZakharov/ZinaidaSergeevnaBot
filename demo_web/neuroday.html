@@ -7,12 +7,18 @@
   <title>Нейросекретарь — личное пространство</title>
   <link rel="stylesheet" href="/app.css">
   <link rel="stylesheet" href="/entry.css">
+  <link rel="stylesheet" href="/workday.css">
   <script src="/app.js" defer></script>
   <script src="/entry.js" defer></script>
 </head>
 <body>
   <header class="topbar">
     <div class="frame bar-content">
+      <span class="window-controls" aria-hidden="true">
+        <img src="/workday/imgWindowControl.svg" alt="" width="16" height="16">
+        <img src="/workday/imgWindowControl1.svg" alt="" width="16" height="16">
+        <img src="/workday/imgWindowControl2.svg" alt="" width="16" height="16">
+      </span>
       <a class="brand" href="/" aria-label="Нейросекретарь, главная">Нейросекретарь</a>
       <div id="account" class="account" hidden>
         <span id="account-name"></span>
@@ -87,14 +93,13 @@
     </section>
     <section id="workspace" class="workspace" hidden aria-labelledby="workspace-heading">
       <nav class="workspace-nav" aria-label="Разделы пространства">
-        <button id="home-tab" type="button" aria-pressed="true"><span aria-hidden="true">⌂</span>Главная</button>
-        <button id="schedule-tab" type="button" aria-pressed="false"><span aria-hidden="true">▦</span>Календарь</button>
-        <button type="button" disabled><span aria-hidden="true">◫</span>Встречи</button>
-        <button type="button" disabled><span aria-hidden="true">▤</span>Протоколы</button>
-        <button id="tasks-tab" type="button" aria-pressed="false"><span aria-hidden="true">☑</span>Поручения</button>
-        <button type="button" disabled><span aria-hidden="true">▱</span>Документы</button>
-        <button type="button" disabled><span aria-hidden="true">◎</span>Счета</button>
-        <button type="button" disabled><span aria-hidden="true">⚙</span>Настройки</button>
+        <button id="home-tab" type="button" aria-pressed="true"><img src="/workday/imgIconHome.svg" alt="" width="25" height="25">Мой день</button>
+        <button id="schedule-tab" type="button" aria-pressed="false"><img src="/workday/imgIconCalendar.svg" alt="" width="25" height="25">Календарь</button>
+        <button id="tasks-tab" type="button" aria-pressed="false"><img src="/workday/imgIconCheck.svg" alt="" width="25" height="25">Мои задачи</button>
+        <button type="button" disabled><img src="/workday/imgIconCheck.svg" alt="" width="25" height="25">Мои поручения</button>
+        <button type="button" disabled><img src="/workday/imgIconDoc.svg" alt="" width="25" height="25">Протоколы</button>
+        <button class="nav-secondary" type="button" disabled><img src="/workday/imgIconMoney.svg" alt="" width="25" height="25">Счета</button>
+        <button type="button" disabled><img src="/workday/imgIconSettings.svg" alt="" width="25" height="25">Настройки</button>
       </nav>
       <div class="workspace-main">
       <div class="workday-heading">
@@ -106,17 +111,13 @@
         <p id="today-label" class="today-label"></p>
       </div>
       <div id="day-overview">
-        <article class="next-meeting" aria-labelledby="next-heading">
-          <span class="meeting-icon" aria-hidden="true">▦</span>
-          <div><h2 id="next-heading">Ближайшая встреча</h2><p id="next-meeting">Загружаем расписание…</p></div>
-        </article>
         <section class="day-card">
-          <h2>Расписание</h2>
+          <h2>Расписание дня</h2>
           <ul id="day-events" class="day-list"></ul>
           <p id="day-events-empty" class="day-empty" hidden>В расписании пока нет событий.</p>
         </section>
         <section class="day-card">
-          <h2>Поручения</h2>
+          <h2>Мои задачи</h2>
           <ul id="day-tasks" class="day-list"></ul>
           <p id="day-tasks-empty" class="day-empty" hidden>В пространстве пока нет поручений.</p>
         </section>
@@ -125,6 +126,15 @@
           <p id="day-attention" class="day-empty"></p>
         </section>
       </div>
+      <section id="calendar-view" aria-label="Календарь на неделю" hidden>
+        <div class="calendar-controls">
+          <button type="button" class="quiet" id="calendar-today">Сегодня</button>
+          <button type="button" class="quiet" id="calendar-prev" aria-label="Предыдущая неделя">‹</button>
+          <button type="button" class="quiet" id="calendar-next" aria-label="Следующая неделя">›</button>
+          <strong id="calendar-range" aria-live="polite"></strong>
+        </div>
+        <div class="calendar-scroll"><div class="calendar-grid" id="calendar-grid"></div></div>
+      </section>
       <section id="records" class="panel records" aria-label="Поручения и расписание" hidden>
         <form id="filters" class="filters">
           <label class="field search">Поиск<input id="search" type="search" placeholder="По названию"></label>
@@ -146,22 +156,28 @@
       </section>
       </div>
       <aside class="workspace-assistant" aria-label="Панель Зиночки">
-        <div class="assistant-identity"><img id="workspace-portrait" class="assistant-mark" src="/assistant-portrait.png" alt=""><strong id="workspace-assistant-name">Зиночка</strong></div>
+        <div class="assistant-identity"><img id="workspace-portrait" class="assistant-mark" src="/workday/img.png" alt=""><strong id="workspace-assistant-name">Зиночка</strong></div>
+        <section class="assistant-card assistant-next">
+          <h2>Следующая встреча</h2>
+          <p id="next-meeting">Загружаем расписание…</p>
+          <button id="open-schedule" type="button">Открыть календарь</button>
+        </section>
         <section class="assistant-card">
           <h2>Оперативная сводка</h2>
           <p id="day-summary">Загружаем данные…</p>
         </section>
-        <section class="assistant-actions">
-          <h2>Контекстные действия</h2>
-          <button id="open-schedule" type="button">Открыть календарь</button>
-          <button id="open-tasks" type="button">Открыть поручения</button>
-          <a id="export" href="/api/export" download>Скачать данные JSON</a>
-        </section>
-        <section class="voice-panel">
-          <h2>Голосовое общение</h2>
-          <span class="voice-icon" aria-hidden="true">♩</span>
-          <p>Пока недоступно</p>
-        </section>
+        <div class="assistant-tools">
+          <button class="voice-icon" type="button" disabled aria-label="Голосовой ввод недоступен"><img src="/workday/imgFrame.svg" alt=""></button>
+          <details class="assistant-actions">
+            <summary>Контекстные действия</summary>
+            <button id="open-tasks" type="button">Открыть задачи</button>
+            <a id="export" href="/api/export" download>Скачать данные JSON</a>
+          </details>
+          <div class="assistant-message">
+            <input disabled aria-label="Сообщение нейросекретарю" placeholder="Введите сообщение или запрос…">
+            <img src="/workday/imgIconSend.svg" alt="">
+          </div>
+        </div>
       </aside>
     </section>
   </main>

@@ -40,7 +40,14 @@ def telegram_handlers(workspace):
                               {"status": status, "version": version})
         await update.effective_message.reply_text(json.dumps(item, ensure_ascii=False))
 
-    return {"web_link": CommandHandler("web_link", link), "task_status": CommandHandler("task_status", edit)}
+    async def workday(update, context):
+        if context.args:
+            raise Rejected(400, "Команда: /workday")
+        snapshot = workspace.snapshot(update.effective_user.id)
+        await update.effective_message.reply_text(json.dumps(snapshot, ensure_ascii=False))
+
+    return {"web_link": CommandHandler("web_link", link), "task_status": CommandHandler("task_status", edit),
+            "workday": CommandHandler("workday", workday)}
 
 
 async def demo_telegram(workspace, actor, text):
@@ -178,6 +185,12 @@ def create_app(workspace, origin, *, deliver_code=None):
                               data)
         return web.json_response({"item": item})
 
+    async def workday(request):
+        account, _, _ = authenticate(request)
+        if request.query:
+            raise Rejected(400, "Недопустимые параметры.")
+        return web.json_response(workspace.snapshot(account))
+
     async def export(request):
         account, _, _ = authenticate(request)
         if request.query:
@@ -218,6 +231,13 @@ def create_app(workspace, origin, *, deliver_code=None):
     app.router.add_get("/", asset("neuroday.html" if deliver_code is not None else "index.html"))
     if deliver_code is not None:
         app.router.add_get("/entry.css", asset("entry.css"))
+        app.router.add_get("/workday.css", asset("workday.css"))
+        for image_name in ("img.png", "imgWindowControl.svg", "imgWindowControl1.svg",
+                           "imgWindowControl2.svg", "imgIconHome.svg", "imgIconCalendar.svg",
+                           "imgIconCheck.svg", "imgIconDoc.svg", "imgIconMoney.svg",
+                           "imgIconSettings.svg", "imgIconSend.svg", "imgFrame.svg"):
+            app.router.add_get(f"/workday/{image_name}", asset(f"assets/workday/{image_name}"))
+        app.router.add_get("/api/workday", workday)
         app.router.add_get("/entry.js", asset("entry.js"))
         app.router.add_get("/assistant-portrait.png", asset("assets/assistant-portrait.png"))
         app.router.add_post("/api/email/code", otp_start)

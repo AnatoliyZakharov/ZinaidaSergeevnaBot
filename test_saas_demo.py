@@ -159,6 +159,23 @@ class DemoTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(credential["salt"]), 16)
             self.assertNotEqual(credential["verifier"], one["password"].encode())
 
+    async def test_workday_snapshot_matches_telegram_and_hides_other_spaces(self):
+        app = create_app(self.workspace, ORIGIN, deliver_code=lambda email, code: None)
+        async with TestClient(TestServer(app)) as client:
+            code = self.workspace.start_link(1)
+            await demo_telegram(self.workspace, 1, "/web_link " + code["code"])
+            token = self.workspace.finish_link(code["code"], code["browser_secret"])
+            headers = {"Host": HOST, "Cookie": f"{COOKIE}={token}"}
+            async with client.get("/api/workday", headers=headers) as reply:
+                self.assertEqual(reply.status, 200)
+                snapshot = await reply.json()
+            telegram = json.loads(await demo_telegram(self.workspace, 1, "/workday"))
+            self.assertEqual(snapshot, telegram)
+            self.assertTrue(all(item["id"] // 100 == 1
+                                for rows in snapshot.values() for item in rows))
+            async with client.get("/api/workday?space=2", headers=headers) as reply:
+                self.assertEqual(reply.status, 400)
+
     async def test_rate_limit_and_legacy_database_guard(self):
         for _ in range(20):
             self.assertEqual((await self.request("POST", "/api/link/start",

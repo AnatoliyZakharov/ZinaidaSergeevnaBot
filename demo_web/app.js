@@ -115,6 +115,17 @@ function renderRows(items) {
 
 async function loadRows() {
   const version = ++state.loadVersion;
+  if (state.section === "schedule" && byId("calendar-view")) {
+    try {
+      const result = await request("/api/schedule");
+      if (version === state.loadVersion) renderCalendar(result.items);
+    } catch (error) {
+      if (version !== state.loadVersion) return;
+      if (error.status === 401) await showSession({ linked: false });
+      showNotice("Не удалось загрузить календарь.");
+    }
+    return;
+  }
   const filters = new URLSearchParams({ q: byId("search").value.trim() });
   if (state.section === "tasks" && byId("status-filter").value) {
     filters.set("status", byId("status-filter").value);
@@ -152,7 +163,9 @@ async function changeDayTask(item, checkbox) {
 async function loadDay() {
   const version = ++state.dayVersion;
   try {
-    const [calendar, tasks] = await Promise.all([request("/api/schedule"), request("/api/tasks")]);
+    const [calendar, tasks] = byId("workspace-portrait")
+      ? await request("/api/workday").then(({ schedule, tasks }) => [{ items: schedule }, { items: tasks }])
+      : await Promise.all([request("/api/schedule"), request("/api/tasks")]);
     if (version !== state.dayVersion) return;
     const instant = new Date();
     const day = fullDay.format(instant);
@@ -199,6 +212,52 @@ async function loadDay() {
   }
 }
 
+let calendarDay = new Date();
+const calendarDate = new Intl.DateTimeFormat("ru", { day: "numeric", month: "short" });
+const calendarColumn = new Intl.DateTimeFormat("ru", { weekday: "short", day: "numeric" });
+const calendarHour = new Intl.DateTimeFormat("ru", { hour: "2-digit", minute: "2-digit" });
+
+function renderCalendar(items) {
+  const monday = new Date(calendarDay);
+  monday.setHours(0, 0, 0, 0);
+  monday.setDate(monday.getDate() - ((monday.getDay() + 6) % 7));
+  const grid = byId("calendar-grid");
+  grid.replaceChildren();
+  const day = new Date(monday);
+  for (let column = 0; column < 7; column++, day.setDate(day.getDate() + 1)) {
+    const dates = new Date(day);
+    const panel = document.createElement("section");
+    const title = document.createElement("h2");
+    title.textContent = calendarColumn.format(dates);
+    panel.append(title);
+    for (const item of items) {
+      const event = new Date(item.starts_at);
+      if (event.toDateString() !== dates.toDateString()) continue;
+      const button = document.createElement("button");
+      button.type = "button";
+      const time = document.createElement("time");
+      time.dateTime = item.starts_at;
+      time.textContent = calendarHour.format(event);
+      const eventTitle = document.createElement("span");
+      eventTitle.textContent = item.title;
+      button.append(time, eventTitle);
+      button.addEventListener("click", () => openEditor(item));
+      panel.append(button);
+    }
+    grid.append(panel);
+  }
+  day.setDate(day.getDate() - 1);
+  byId("calendar-range").textContent = `${calendarDate.format(monday)} — ${calendarDate.format(day)} ${day.getFullYear()}`;
+}
+
+for (const [id, delta] of [["calendar-today", 0], ["calendar-prev", -7], ["calendar-next", 7]]) {
+  byId(id)?.addEventListener("click", () => {
+    if (delta) calendarDay.setDate(calendarDay.getDate() + delta);
+    else calendarDay = new Date();
+    void loadRows();
+  });
+}
+
 function setSection(section) {
   state.loadVersion++;
   state.dayVersion++;
@@ -210,7 +269,9 @@ function setSection(section) {
   byId("schedule-tab").setAttribute("aria-pressed", String(section === "schedule"));
   byId("workspace-heading").textContent = home ? "Мой день" : tasks ? "Поручения" : "Календарь";
   byId("day-overview").hidden = !home;
-  byId("records").hidden = home;
+  const calendar = byId("calendar-view");
+  if (calendar) calendar.hidden = section !== "schedule";
+  byId("records").hidden = home || Boolean(calendar && section === "schedule");
   byId("detail-heading").textContent = tasks ? "Статус" : "Начало";
   byId("status-field").hidden = !tasks;
   showNotice("");

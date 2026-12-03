@@ -70,7 +70,7 @@ function applyEntryProfile(session) {
     showEntry("welcome");
     return true;
   }
-  byId("workspace-portrait").src = portraitSource(session.assistant.portrait);
+  byId("workspace-portrait").src = session.assistant.portrait === "male" ? portraitSource("male") : "/workday/img.png";
   byId("workspace-assistant-name").textContent = session.assistant.name;
   return false;
 }

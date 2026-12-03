@@ -26,6 +26,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+      - name: Install demo test dependencies
+        run: python -m pip install $(sed -n -E '/^(aiohttp|python-telegram-bot)==/p' requirements.txt)
       - name: Validate email codes, backup and shell entry points
         run: |
           bash -n staging/prepare.sh
@@ -40,6 +42,17 @@ jobs:
           docker compose -p neuroday-web-test -f compose.yml -f compose.neuroday-selectel.yml config --quiet
           export NEURODAY_DOMAIN=neuroday.example.test
           docker compose -p neuroday-web-test -f compose.yml -f compose.neuroday-selectel.yml -f compose.neuroday-domain.yml config --quiet
+      - name: Validate domain proxy configuration
+        run: |
+          proxy_fixture="$(mktemp -d)"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 \
+            -keyout "$proxy_fixture/example.key" -out "$proxy_fixture/neuroday-upstream.crt" \
+            -subj /CN=127.0.0.1 -addext subjectAltName=IP:127.0.0.1
+          proxy_hash="$(docker run --rm caddy:2.10 caddy hash-password --plaintext ci-synthetic-only)"
+          printf 'ci %s\n' "$proxy_hash" > "$proxy_fixture/neuroday-users"
+          cp staging/Neuroday.Caddyfile "$proxy_fixture/Caddyfile"
+          docker run --rm -e NEURODAY_DOMAIN=neuroday.example.test \
+            -v "$proxy_fixture:/etc/caddy:ro" caddy:2.10 caddy validate --config /etc/caddy/Caddyfile
       - name: Build and start isolated container
         working-directory: staging
         run: |

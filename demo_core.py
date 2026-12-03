@@ -8,7 +8,7 @@ from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
-from my_tasks import ST_CANCELLED, ST_DONE, ST_IN_WORK
+from my_tasks import ST_CANCELLED, ST_DONE, ST_IN_WORK, ST_UNVERIFIED
 
 STATUSES = (ST_IN_WORK, ST_DONE, ST_CANCELLED)
 TABLES = {
@@ -282,10 +282,12 @@ class Workspace:
                 raise Rejected(400, "Введите дату и время.") from None
         with self.connect(write=True) as db:
             space = self.actor(db, account)["space"]
-            found = db.execute(f"SELECT version FROM {table} WHERE space=? AND id=?",
+            found = db.execute(f"SELECT * FROM {table} WHERE space=? AND id=?",
                                (space, item_id)).fetchone()
             if found is None:
                 raise Rejected(404, "Запись не найдена.")
+            if table == "tasks" and found["status"] == ST_UNVERIFIED:
+                raise Rejected(400, "Сначала подтвердите импортированную задачу.")
             if found["version"] != version:
                 raise Rejected(409, "Запись уже изменилась. Обновите список.")
             assignments = ", ".join(f"{key}=?" for key in updates)

@@ -33,3 +33,40 @@
 .calendar-grid h2 { font-size: .92rem; text-align: center; padding: .65rem .1rem; background: #f9fafc; border-bottom: 1px solid var(--line); }
 .calendar-grid button { display: grid; gap: .15rem; width: calc(100% - .5rem); margin: .25rem; padding: .45rem .3rem; background: #dce7f3; color: var(--ink); border: 0; border-radius: .3rem; text-align: left; font-size: .85rem; overflow-wrap: anywhere; }
 .calendar-grid time { font-weight: 680; }
+.workflow-toolbar, .workflow-tabs { display: flex; align-items: center; flex-wrap: wrap; gap: .55rem; margin-bottom: .85rem; }
+.workflow-create { margin-left: auto; }
+.inline-check { display: inline-flex; align-items: center; gap: .45rem; color: var(--muted); font-size: .94rem; }
+.workflow-toolbar input[type="search"] { flex: 1 1 10rem; width: auto; }
+.workflow-toolbar select { width: auto; }
+.workflow-tabs button, #protocol-filters button { border: 0; border-radius: .4rem; padding: .5rem .65rem; background: transparent; color: var(--ink); }
+.workflow-tabs button[aria-pressed="true"], #protocol-filters button[aria-pressed="true"] { background: #e3e7ed; font-weight: 650; }
+#protocol-navigation { margin-top: 1.65rem; }
+#protocol-navigation h2 { font-size: 1rem; padding-bottom: .4rem; border-bottom: 1px solid var(--line); }
+#protocol-filters button { justify-content: flex-start; }
+.workflow-table { overflow-x: auto; background: white; }
+.workflow-table table { min-width: 33rem; }
+.workflow-table :is(th,td) { padding: .45rem .6rem; font-size: .88rem; }
+.workflow-table th, .table-group summary { background: #e3e7ed; }
+.workflow-table td:last-child { white-space: nowrap; }
+:is(.inline-check,.workflow-table,#workflow-dialog) input[type="checkbox"] { width: 1rem; min-height: 1rem; margin: 0; accent-color: var(--accent); }
+.table-group { border: 1px solid var(--line); margin-bottom: .7rem; }
+.table-group summary { cursor: pointer; padding: .45rem .65rem; font-weight: 660; }
+.task-filter { position: relative; }
+.task-filter summary { cursor: pointer; padding: .5rem; border: 1px solid var(--line); border-radius: .4rem; }
+.task-filter label { display: grid; padding: .6rem; background: #fff; border: 1px solid var(--line); position: absolute; z-index: 1; }
+.row-actions { display: flex; gap: .3rem; }
+.row-actions button { padding: .25rem .4rem; min-height: 0; font-size: .8rem; }
+.protocol-block { margin: 1rem 0 1.5rem; }
+.protocol-block h3, #protocol-groups h2 { margin: 0 0 .35rem; }
+.protocol-block > p { font-size: .88rem; color: var(--muted); margin: 0 0 .35rem; }
+#workflow-dialog { width: min(40rem, calc(100vw - 2rem)); max-height: 90dvh; }
+#workflow-fields { display: grid; gap: .7rem; padding-top: .75rem; }
+#workflow-fields .field { margin-top: 0; }
+#workflow-fields label:has(input[type="checkbox"]) { display: flex; align-items: center; flex-direction: row-reverse; justify-content: start; }
+#workflow-fields textarea { min-height: 4rem; padding: .55rem; font: inherit; border: 1px solid var(--line); border-radius: .4rem; resize: vertical; }
+.calendar-grid { grid-template-columns: 2.8rem repeat(7,minmax(0,1fr)); background: white; }
+.calendar-grid section { display: grid; grid-template-rows: 2.35rem repeat(var(--calendar-slots, 40), minmax(12px, auto)); min-width: 0; background: repeating-linear-gradient(to bottom, transparent 0 47px, #e6e9ef 47px 48px) 0 2.35rem / 100% auto no-repeat; }
+.calendar-grid section h2 { grid-row: 1; }
+.calendar-hours span { color: var(--muted); font-size: .72rem; text-align: center; }
+.calendar-slot { min-width: 0; z-index: 1; }
+.calendar-slot button { overflow: hidden; max-height: 100%; }

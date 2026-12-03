@@ -10,6 +10,7 @@
   <link rel="stylesheet" href="/workday.css">
   <script src="/app.js" defer></script>
   <script src="/entry.js" defer></script>
+  <script src="/workflow.js" defer></script>
 </head>
 <body>
   <header class="topbar">
@@ -97,7 +98,8 @@
         <button id="schedule-tab" type="button" aria-pressed="false"><img src="/workday/imgIconCalendar.svg" alt="" width="25" height="25">Календарь</button>
         <button id="tasks-tab" type="button" aria-pressed="false"><img src="/workday/imgIconCheck.svg" alt="" width="25" height="25">Мои задачи</button>
         <button type="button" disabled><img src="/workday/imgIconCheck.svg" alt="" width="25" height="25">Мои поручения</button>
-        <button type="button" disabled><img src="/workday/imgIconDoc.svg" alt="" width="25" height="25">Протоколы</button>
+        <button id="protocols-tab" type="button" aria-pressed="false"><img src="/workday/imgIconDoc.svg" alt="" width="25" height="25">Протоколы</button>
+        <section id="protocol-navigation" hidden><h2>Совещания</h2><div id="protocol-filters"></div></section>
         <button class="nav-secondary" type="button" disabled><img src="/workday/imgIconMoney.svg" alt="" width="25" height="25">Счета</button>
         <button type="button" disabled><img src="/workday/imgIconSettings.svg" alt="" width="25" height="25">Настройки</button>
       </nav>
@@ -132,8 +134,33 @@
           <button type="button" class="quiet" id="calendar-prev" aria-label="Предыдущая неделя">‹</button>
           <button type="button" class="quiet" id="calendar-next" aria-label="Следующая неделя">›</button>
           <strong id="calendar-range" aria-live="polite"></strong>
+          <button type="button" class="quiet workflow-create" id="create-meeting">+ Создать</button>
         </div>
         <div class="calendar-scroll"><div class="calendar-grid" id="calendar-grid"></div></div>
+      </section>
+      <section id="task-view" aria-label="Мои задачи" hidden>
+        <div class="workflow-toolbar">
+          <label class="inline-check"><input id="show-personal-tasks" type="checkbox">Показывать личные задачи</label>
+          <button id="create-task" type="button" class="quiet workflow-create">+ Создать</button>
+        </div>
+        <div class="workflow-tabs" aria-label="Вкладки задач">
+          <button type="button" data-task-tab="current" aria-pressed="true">Текущие</button>
+          <button type="button" data-task-tab="pending" aria-pressed="false">Требует верификации</button>
+          <button type="button" data-task-tab="undated" aria-pressed="false">Без срока</button>
+          <button type="button" data-task-tab="all" aria-pressed="false">Все</button>
+        </div>
+        <div class="workflow-toolbar">
+          <input id="task-search" type="search" aria-label="Поиск задач" placeholder="Поиск задач">
+          <details class="task-filter"><summary>Фильтры</summary>
+            <label>Источник <select id="task-source"><option value="">Все источники</option><option>MYmeet</option><option>Neuroday</option><option>Telegram</option><option>Google Tasks</option></select></label>
+          </details>
+          <select id="task-grouping" aria-label="Группировка задач"><option value="due">Группировка: по дате</option><option value="source">Группировка: по источнику</option></select>
+        </div>
+        <div id="task-groups"></div>
+      </section>
+      <section id="protocol-view" aria-label="Протоколы" hidden>
+        <label class="inline-check"><input id="include-completed" type="checkbox">Показывать выполненные</label>
+        <div id="protocol-groups"></div>
       </section>
       <section id="records" class="panel records" aria-label="Поручения и расписание" hidden>
         <form id="filters" class="filters">
@@ -181,6 +208,14 @@
       </aside>
     </section>
   </main>
+  <dialog id="workflow-dialog" aria-labelledby="workflow-dialog-title">
+    <form id="workflow-form">
+      <h2 id="workflow-dialog-title"></h2>
+      <div id="workflow-fields"></div>
+      <p class="notice" id="workflow-error" role="status" hidden></p>
+      <div id="workflow-actions" class="dialog-actions"></div>
+    </form>
+  </dialog>
   <dialog id="editor" aria-labelledby="editor-heading">
     <form id="edit-form">
       <h2 id="editor-heading">Редактирование</h2>

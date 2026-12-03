@@ -48,6 +48,7 @@ async function showSession(session) {
   } else {
     state.loadVersion++;
     state.dayVersion++;
+    if (typeof clearWorkflow === "function") clearWorkflow();
     byId("day-events").replaceChildren();
     byId("day-tasks").replaceChildren();
     byId("day-summary").textContent = "";
@@ -115,6 +116,9 @@ function renderRows(items) {
 
 async function loadRows() {
   const version = ++state.loadVersion;
+  if (typeof loadWorkflowSection === "function" && ["schedule", "tasks", "protocols"].includes(state.section)) {
+    return loadWorkflowSection(state.section, version);
+  }
   if (state.section === "schedule" && byId("calendar-view")) {
     try {
       const result = await request("/api/schedule");
@@ -192,7 +196,7 @@ async function loadDay() {
       const checkbox = document.createElement("input");
       checkbox.type = "checkbox";
       checkbox.checked = item.status === "Выполнено";
-      checkbox.disabled = item.status === "Отменено";
+      checkbox.disabled = ["Отменено", "Требует верификации"].includes(item.status);
       checkbox.addEventListener("change", () => void changeDayTask(item, checkbox));
       const title = document.createElement("span");
       title.textContent = item.title;
@@ -224,15 +228,43 @@ function renderCalendar(items) {
   const grid = byId("calendar-grid");
   grid.replaceChildren();
   const day = new Date(monday);
+  const weekEnd = new Date(monday);
+  weekEnd.setDate(weekEnd.getDate() + 7);
+  const visible = items.filter(item => {
+    const start = new Date(item.starts_at);
+    return start >= monday && start < weekEnd;
+  });
+  const firstHour = Math.min(8, ...visible.map(item => new Date(item.starts_at).getHours()));
+  const lastHour = Math.max(18, ...visible.map(item => new Date(item.starts_at).getHours() + 1));
+  grid.style.setProperty("--calendar-slots", (lastHour - firstHour) * 4);
+  const rail = document.createElement("section");
+  rail.className = "calendar-hours";
+  rail.append(document.createElement("h2"));
+  for (let hour = firstHour; hour < lastHour; hour++) {
+    const label = document.createElement("span");
+    label.style.gridRow = 2 + (hour - firstHour) * 4;
+    label.textContent = String(hour).padStart(2, "0") + ":00";
+    rail.append(label);
+  }
+  grid.append(rail);
   for (let column = 0; column < 7; column++, day.setDate(day.getDate() + 1)) {
     const dates = new Date(day);
     const panel = document.createElement("section");
     const title = document.createElement("h2");
     title.textContent = calendarColumn.format(dates);
     panel.append(title);
-    for (const item of items) {
+    const slots = new Map();
+    for (const item of visible) {
       const event = new Date(item.starts_at);
       if (event.toDateString() !== dates.toDateString()) continue;
+      const slot = (event.getHours() - firstHour) * 4 + Math.floor(event.getMinutes() / 15) + 2;
+      if (!slots.has(slot)) {
+        const group = document.createElement("div");
+        group.className = "calendar-slot";
+        group.style.gridRow = slot + " / span 4";
+        slots.set(slot, group);
+        panel.append(group);
+      }
       const button = document.createElement("button");
       button.type = "button";
       const time = document.createElement("time");
@@ -241,8 +273,11 @@ function renderCalendar(items) {
       const eventTitle = document.createElement("span");
       eventTitle.textContent = item.title;
       button.append(time, eventTitle);
-      button.addEventListener("click", () => openEditor(item));
-      panel.append(button);
+      button.addEventListener("click", () => {
+        if (typeof openMeeting === "function") openMeeting(item);
+        else openEditor(item);
+      });
+      slots.get(slot).append(button);
     }
     grid.append(panel);
   }
@@ -271,7 +306,15 @@ function setSection(section) {
   byId("day-overview").hidden = !home;
   const calendar = byId("calendar-view");
   if (calendar) calendar.hidden = section !== "schedule";
-  byId("records").hidden = home || Boolean(calendar && section === "schedule");
+  if (byId("task-view")) {
+    byId("task-view").hidden = !tasks;
+    byId("protocol-view").hidden = section !== "protocols";
+    byId("protocol-navigation").hidden = section !== "protocols";
+    byId("protocols-tab").setAttribute("aria-pressed", String(section === "protocols"));
+    byId("workspace-heading").textContent = home ? "Мой день" : tasks ? "Мои задачи" :
+      section === "protocols" ? "Протоколы" : "Календарь";
+  }
+  byId("records").hidden = home || Boolean(calendar && ["schedule", "tasks", "protocols"].includes(section));
   byId("detail-heading").textContent = tasks ? "Статус" : "Начало";
   byId("status-field").hidden = !tasks;
   showNotice("");

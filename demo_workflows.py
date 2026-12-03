@@ -1,0 +1,176 @@
+"""Scoped calendar, tasks and protocol commands for the synthetic Neuroday database."""
+from datetime import date, datetime
+from uuid import uuid4
+
+from demo_core import Rejected, STATUSES
+from my_tasks import ST_DONE, ST_IN_WORK, ST_UNVERIFIED
+
+
+def prepare(workspace):
+    with workspace.connect(write=True) as db:
+        db.execute("""CREATE TABLE IF NOT EXISTS demo_meeting_details (
+            event INTEGER PRIMARY KEY REFERENCES schedule(id) ON DELETE CASCADE,
+            ends_at TEXT NOT NULL, attendees TEXT NOT NULL, venue TEXT NOT NULL,
+            description TEXT NOT NULL)""")
+        db.execute("""CREATE TABLE IF NOT EXISTS demo_task_details (
+            task INTEGER PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+            due TEXT NOT NULL, assigner TEXT NOT NULL, source TEXT NOT NULL,
+            visibility TEXT NOT NULL, protocol INTEGER REFERENCES demo_protocols(id))""")
+        db.execute("""CREATE TABLE IF NOT EXISTS demo_protocols (
+            id INTEGER PRIMARY KEY, space INTEGER NOT NULL REFERENCES spaces(id),
+            series TEXT NOT NULL, title TEXT NOT NULL, organizer TEXT NOT NULL, meeting_date TEXT NOT NULL,
+            UNIQUE(space, title, meeting_date))""")
+        db.execute("""CREATE TABLE IF NOT EXISTS demo_fixtures_seeded (
+            account INTEGER PRIMARY KEY REFERENCES accounts(id))""")
+
+
+def text(value, *, maximum=160, required=False):
+    if not isinstance(value, str) or len(value.strip()) > maximum or required and not value.strip():
+        raise Rejected(400, "Проверьте заполнение полей.")
+    return value.strip()
+
+
+def parsed_date(value, *, timestamp=False):
+    try:
+        if timestamp:
+            result = datetime.fromisoformat(value)
+            if result.isoformat(timespec="minutes") == value and result.tzinfo is None:
+                return result
+        else:
+            result = date.fromisoformat(value)
+            if result.isoformat() == value:
+                return result
+    except (TypeError, ValueError):
+        pass
+    raise Rejected(400, "Введите корректную дату и время." if timestamp else "Введите корректную дату.")
+
+
+def snapshot(workspace, account):
+    with workspace.connect() as db:
+        db.execute("BEGIN")
+        space = workspace.actor(db, account)["space"]
+        schedule = [dict(row) for row in db.execute("""
+            SELECT s.id,s.title,s.starts_at,s.version,d.ends_at,d.attendees,d.venue,d.description
+            FROM schedule s LEFT JOIN demo_meeting_details d ON d.event=s.id
+            WHERE s.space=? ORDER BY s.starts_at,s.id""", (space,))]
+        tasks = [dict(row) for row in db.execute("""
+            SELECT t.id,t.title,t.status,t.version,COALESCE(d.due,'') AS due,
+                   COALESCE(d.assigner,'') AS assigner,COALESCE(d.source,'Neuroday') AS source,
+                   COALESCE(d.visibility,'personal') AS visibility,p.id AS protocol
+            FROM tasks t LEFT JOIN demo_task_details d ON d.task=t.id
+            LEFT JOIN demo_protocols p ON p.id=d.protocol AND p.space=t.space
+            WHERE t.space=? ORDER BY t.id""", (space,))]
+        protocols = [dict(row) for row in db.execute("""
+            SELECT id,series,title,organizer,meeting_date FROM demo_protocols
+            WHERE space=? ORDER BY meeting_date DESC,id""", (space,))]
+        return {"schedule": schedule, "tasks": tasks, "protocols": protocols}
+
+
+def row_for_update(db, table, space, item_id, version):
+    if type(item_id) is not int or not 1 <= item_id < 2**63 or type(version) is not int or not 1 <= version < 2**63-1:
+        raise Rejected(400, "Укажите допустимую запись и её версию.")
+    row = db.execute(f"SELECT * FROM {table} WHERE space=? AND id=?", (space, item_id)).fetchone()
+    if row is None:
+        raise Rejected(404, "Запись не найдена.")
+    if row["version"] != version:
+        raise Rejected(409, "Запись изменилась. Обновите список.")
+    return row
+
+
+def meeting(workspace, account, data):
+    title = text(data.get("title"), required=True)
+    start, end = data.get("starts_at"), data.get("ends_at")
+    if parsed_date(end, timestamp=True) <= parsed_date(start, timestamp=True):
+        raise Rejected(400, "Укажите окончание после начала встречи.")
+    fields = [text(data.get(k, ""), maximum=1000) for k in ("attendees", "venue", "description")]
+    item_id = data.get("id")
+    with workspace.connect(write=True) as db:
+        space = workspace.actor(db, account)["space"]
+        if item_id is None:
+            item_id = db.execute("""
+                INSERT INTO schedule(space,title,starts_at,external_id) VALUES(?,?,?,?) RETURNING id""",
+                (space, title, start, "neuroday:" + uuid4().hex)).fetchone()[0]
+        else:
+            existing = row_for_update(db, "schedule", space, item_id, data.get("version"))
+            detail = db.execute("SELECT ends_at FROM demo_meeting_details WHERE event=?", (item_id,)).fetchone()
+            end_existing = detail["ends_at"] if detail else existing["starts_at"]
+            if parsed_date(end_existing, timestamp=True) <= datetime.now():
+                raise Rejected(409, "Прошедшая встреча доступна только для просмотра.")
+            db.execute("UPDATE schedule SET title=?, starts_at=?, version=version+1 WHERE id=? AND space=?",
+                       (title, start, item_id, space))
+        db.execute("""INSERT INTO demo_meeting_details VALUES(?,?,?,?,?)
+            ON CONFLICT(event) DO UPDATE SET ends_at=excluded.ends_at,attendees=excluded.attendees,
+            venue=excluded.venue,description=excluded.description""", (item_id, end, *fields))
+    return item_id
+
+
+def task(workspace, account, action, data):
+    item_id = data.get("id")
+    with workspace.connect(write=True) as db:
+        space = workspace.actor(db, account)["space"]
+        row = None
+        if action != "create":
+            row = row_for_update(db, "tasks", space, item_id, data.get("version"))
+        detail = db.execute("SELECT * FROM demo_task_details WHERE task=?", (item_id,)).fetchone() if row else None
+        if action == "delete":
+            db.execute("DELETE FROM tasks WHERE space=? AND id=?", (space, item_id))
+            return item_id
+        if action == "status":
+            if row["status"] == ST_UNVERIFIED or data.get("status") not in STATUSES:
+                raise Rejected(400, "Сначала подтвердите импортированную задачу.")
+            db.execute("UPDATE tasks SET status=?,version=version+1 WHERE space=? AND id=?",
+                       (data["status"], space, item_id))
+            return item_id
+        title = text(data.get("title"), required=True)
+        assigner = text(data.get("assigner", ""), required=action == "verify")
+        due = data.get("due", "")
+        if due:
+            parsed_date(due)
+        elif action == "verify" and data.get("no_due") is not True:
+            raise Rejected(400, "Укажите срок или подтвердите его отсутствие.")
+        elif due != "":
+            raise Rejected(400, "Недопустимый срок.")
+        if action == "verify" and (row["status"] != ST_UNVERIFIED or detail is None or detail["source"] != "MYmeet"):
+            raise Rejected(409, "Эту задачу нельзя подтвердить как импорт MYmeet.")
+        if row is None:
+            item_id = db.execute("""
+                INSERT INTO tasks(space,title,status,external_id) VALUES(?,?,?,?) RETURNING id""",
+                (space, title, ST_IN_WORK, "neuroday:" + uuid4().hex)).fetchone()[0]
+        else:
+            db.execute("UPDATE tasks SET title=?,status=?,version=version+1 WHERE space=? AND id=?",
+                       (title, ST_IN_WORK if action == "verify" else row["status"], space, item_id))
+        visibility = data.get("visibility", detail["visibility"] if detail else "personal")
+        if visibility not in ("personal", "work"):
+            raise Rejected(400, "Недопустимый контекст.")
+        db.execute("""INSERT INTO demo_task_details VALUES(?,?,?,?,?,?)
+            ON CONFLICT(task) DO UPDATE SET due=excluded.due,assigner=excluded.assigner,
+            visibility=excluded.visibility""",
+                   (item_id, due, assigner, detail["source"] if detail else "Neuroday",
+                    visibility, detail["protocol"] if detail else None))
+    return item_id
+
+
+def seed(workspace, account, *, now=None):
+    """Populate only the opt-in synthetic workspace, once per immutable fixture key."""
+    now = now or datetime.now()
+    with workspace.connect(write=True) as db:
+        space = workspace.actor(db, account)["space"]
+        created = db.execute("INSERT OR IGNORE INTO demo_fixtures_seeded VALUES (?)", (account,))
+        if created.rowcount != 1:
+            return
+        meeting_date = now.date().isoformat()
+        for series, title, task_title in (
+            ("Еженедельная планёрка", "Планёрка команды", "Подготовить отчёт по продажам"),
+            ("Совет директоров", "Совет директоров", "Уточнить финансовый прогноз"),
+            ("", "Встреча с партнёрами", "Согласовать условия договора"),
+        ):
+            protocol = db.execute("""
+                INSERT OR IGNORE INTO demo_protocols(space,series,title,organizer,meeting_date)
+                VALUES(?,?,?,?,?) RETURNING id""", (space, series, title, "Организатор демо", meeting_date)).fetchone()
+            if protocol is None:
+                continue
+            task_id = db.execute("""
+                INSERT INTO tasks(space,title,status,external_id) VALUES(?,?,?,?) RETURNING id""",
+                (space, task_title, ST_UNVERIFIED, f"fixture:protocol:{protocol[0]}")).fetchone()[0]
+            db.execute("INSERT INTO demo_task_details VALUES(?,?,?,?,?,?)",
+                       (task_id, "", "", "MYmeet", "work", protocol[0]))

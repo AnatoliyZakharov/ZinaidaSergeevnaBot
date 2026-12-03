@@ -6,11 +6,13 @@ on:
       - 'demo_web/**'
       - 'demo_core.py'
       - 'demo_otp.py'
+      - 'demo_workflows.py'
       - 'saas_demo.py'
       - 'my_tasks.py'
       - 'requirements.txt'
       - 'test_staging_backup.py'
       - 'test_demo_otp.py'
+      - 'test_demo_workflows.py'
       - '.github/workflows/saas-staging.yml'
 permissions:
   contents: read
@@ -27,7 +29,7 @@ jobs:
         run: |
           bash -n staging/prepare.sh
           bash -n staging/check_egress.sh
-          python -m unittest -v test_demo_otp test_staging_backup
+          python -m unittest -v test_demo_otp test_staging_backup test_demo_workflows
       - name: Build and start isolated container
         working-directory: staging
         run: |

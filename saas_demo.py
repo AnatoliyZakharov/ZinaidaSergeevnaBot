@@ -16,6 +16,7 @@ from aiohttp import web
 from telegram.ext import CommandHandler
 
 import demo_otp
+import demo_workflows
 from demo_core import Rejected, SESSION_SECONDS, Workspace
 
 ASSETS = Path(__file__).with_name("demo_web")
@@ -71,6 +72,7 @@ def create_app(workspace, origin, *, deliver_code=None):
     workspace.prepare_email_auth()
     if deliver_code is not None:
         demo_otp.prepare(workspace)
+        demo_workflows.prepare(workspace)
     otp_key = secrets.token_bytes(32)
     host = origin.removeprefix("https://")
     windows = defaultdict(deque)
@@ -181,6 +183,8 @@ def create_app(workspace, origin, *, deliver_code=None):
         account, _, _ = authenticate(request, mutation=True)
         if request.query:
             raise Rejected(400, "Недопустимые параметры.")
+        if deliver_code is not None and request.match_info["table"] == "schedule":
+            raise Rejected(400, "Редактируйте встречу через карточку календаря.")
         item = workspace.edit(account, request.match_info["table"], int(request.match_info["id"]),
                               data)
         return web.json_response({"item": item})
@@ -215,6 +219,8 @@ def create_app(workspace, origin, *, deliver_code=None):
         data = await body(request)
         token = demo_otp.verify(workspace, data.get("email"), data.get("challenge"),
                                 data.get("code"), otp_key, request.cookies.get(COOKIE))
+        account, _, _ = workspace.session(token)
+        demo_workflows.seed(workspace, account)
         return session_response(token)
 
     async def save_assistant(request):
@@ -222,6 +228,20 @@ def create_app(workspace, origin, *, deliver_code=None):
         account, _, _ = authenticate(request, mutation=True)
         demo_otp.save_assistant(workspace, account, data.get("portrait"), data.get("name"))
         return web.json_response({"ok": True})
+
+    async def workflow_snapshot(request):
+        account, _, _ = authenticate(request)
+        return web.json_response(demo_workflows.snapshot(workspace, account))
+
+    async def workflow_command(request):
+        data = await body(request)
+        account, _, _ = authenticate(request, mutation=True)
+        action = request.match_info["action"]
+        if action == "meeting":
+            item_id = demo_workflows.meeting(workspace, account, data)
+        else:
+            item_id = demo_workflows.task(workspace, account, action, data)
+        return web.json_response({"id": item_id})
 
     def asset(name):
         async def handler(_):
@@ -232,6 +252,9 @@ def create_app(workspace, origin, *, deliver_code=None):
     if deliver_code is not None:
         app.router.add_get("/entry.css", asset("entry.css"))
         app.router.add_get("/workday.css", asset("workday.css"))
+        app.router.add_get("/workflow.js", asset("workflow.js"))
+        app.router.add_get("/api/workspace", workflow_snapshot)
+        app.router.add_post("/api/workspace/{action:meeting|create|edit|verify|delete|status}", workflow_command)
         for image_name in ("img.png", "imgWindowControl.svg", "imgWindowControl1.svg",
                            "imgWindowControl2.svg", "imgIconHome.svg", "imgIconCalendar.svg",
                            "imgIconCheck.svg", "imgIconDoc.svg", "imgIconMoney.svg",

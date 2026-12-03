@@ -35,6 +35,7 @@ async function request(path, { method = "GET", data, csrf = false } = {}) {
 }
 
 async function showSession(session) {
+  if (session.passwordLogin) enablePreviewPassword();
   showNotice("");
   if (byId("email-password")) byId("email-password").value = "";
   state.csrf = session.linked ? session.csrf : "";

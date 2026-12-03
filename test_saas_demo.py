@@ -34,6 +34,33 @@ class DemoTests(unittest.IsolatedAsyncioTestCase):
             headers["X-CSRF-Token"] = csrf
         return await self.client.request(method, path, json=data, headers=headers)
 
+    async def test_domain_preview_provisioned_login_and_closed_entry_points(self):
+        domain = "preview.example.test"
+        origin = "https://" + domain
+        prepared = {"email": "preview@example.test", "password": "synthetic-only-password-123"}
+        token = self.workspace.email_auth(**prepared, register=True)
+        self.workspace.logout(token)
+        self.client = TestClient(TestServer(create_app(self.workspace, origin, private_preview=True)))
+        await self.client.start_server()
+        self.addAsyncCleanup(self.client.close)
+        headers = {"origin": origin, "host": domain}
+        session = await self.request("GET", "/api/session", **headers)
+        self.assertTrue((await session.json())["passwordLogin"])
+        for path in ("/api/link/start", "/api/email/register", "/api/email/code"):
+            denied = await self.request("POST", path, data=prepared, **headers)
+            self.assertEqual(denied.status, 404, path)
+        cross_origin = await self.request("POST", "/api/email/login", data=prepared, host=domain)
+        self.assertEqual(cross_origin.status, 403)
+        denied = await self.request("POST", "/api/email/login",
+                                    data={**prepared, "email": "unknown@example.test"}, **headers)
+        self.assertEqual(denied.status, 401)
+        login = await self.request("POST", "/api/email/login", data=prepared, **headers)
+        self.assertEqual(login.status, 200)
+        cookie = login.cookies[COOKIE]
+        self.assertTrue(cookie["secure"] and cookie["httponly"])
+        data = await self.request("GET", "/api/workspace", token=cookie.value, **headers)
+        self.assertEqual(len((await data.json())["protocols"]), 3)
+
     async def login(self, actor):
         start = await self.request("POST", "/api/link/start", data={"actor": actor})
         self.assertEqual(start.status, 200)

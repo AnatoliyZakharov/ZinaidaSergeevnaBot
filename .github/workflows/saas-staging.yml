@@ -12,6 +12,7 @@ on:
       - 'requirements.txt'
       - 'test_staging_backup.py'
       - 'test_demo_otp.py'
+      - 'test_saas_demo.py'
       - 'test_demo_workflows.py'
       - '.github/workflows/saas-staging.yml'
 permissions:
@@ -30,13 +31,15 @@ jobs:
           bash -n staging/prepare.sh
           bash -n staging/check_egress.sh
           bash -n staging/release-neuroday-selectel.sh
-          python -m unittest -v test_demo_otp test_staging_backup test_demo_workflows
+          python -m unittest -v test_demo_otp test_saas_demo test_staging_backup test_demo_workflows
       - name: Validate Selectel Compose configuration
         working-directory: staging
         run: |
           export NEURODAY_ROOT="$PWD/runtime-test" NEURODAY_RELEASE=ci
           export ZINA_UID="$(id -u)" ZINA_GID="$(id -g)"
           docker compose -p neuroday-web-test -f compose.yml -f compose.neuroday-selectel.yml config --quiet
+          export NEURODAY_DOMAIN=neuroday.example.test
+          docker compose -p neuroday-web-test -f compose.yml -f compose.neuroday-selectel.yml -f compose.neuroday-domain.yml config --quiet
       - name: Build and start isolated container
         working-directory: staging
         run: |

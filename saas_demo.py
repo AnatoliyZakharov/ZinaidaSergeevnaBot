@@ -68,9 +68,10 @@ async def demo_telegram(workspace, actor, text):
     return replies[0]
 
 
-def create_app(workspace, origin, *, deliver_code=None):
+def create_app(workspace, origin, *, deliver_code=None, private_preview=False):
+    neuroday = private_preview or deliver_code is not None
     workspace.prepare_email_auth()
-    if deliver_code is not None:
+    if neuroday:
         demo_otp.prepare(workspace)
         demo_workflows.prepare(workspace)
     otp_key = secrets.token_bytes(32)
@@ -139,9 +140,9 @@ def create_app(workspace, origin, *, deliver_code=None):
         except Rejected as exc:
             if exc.status != 401:
                 raise
-            return web.json_response({"linked": False})
+            return web.json_response({"linked": False, "passwordLogin": True} if private_preview else {"linked": False})
         result = {"linked": True, "csrf": csrf, "name": name}
-        if deliver_code is not None:
+        if neuroday:
             result["assistant"] = demo_otp.assistant_profile(workspace, account)
         return web.json_response(result)
 
@@ -162,6 +163,9 @@ def create_app(workspace, origin, *, deliver_code=None):
             register=request.match_info["mode"] == "register",
             previous_token=request.cookies.get(COOKIE),
         )
+        if private_preview:
+            account, _, _ = workspace.session(token)
+            demo_workflows.seed(workspace, account)
         return session_response(token)
 
     def session_response(token):
@@ -183,7 +187,7 @@ def create_app(workspace, origin, *, deliver_code=None):
         account, _, _ = authenticate(request, mutation=True)
         if request.query:
             raise Rejected(400, "Недопустимые параметры.")
-        if deliver_code is not None and request.match_info["table"] == "schedule":
+        if neuroday and request.match_info["table"] == "schedule":
             raise Rejected(400, "Редактируйте встречу через карточку календаря.")
         item = workspace.edit(account, request.match_info["table"], int(request.match_info["id"]),
                               data)
@@ -248,8 +252,8 @@ def create_app(workspace, origin, *, deliver_code=None):
             return web.FileResponse(ASSETS / name)
         return handler
 
-    app.router.add_get("/", asset("neuroday.html" if deliver_code is not None else "index.html"))
-    if deliver_code is not None:
+    app.router.add_get("/", asset("neuroday.html" if neuroday else "index.html"))
+    if neuroday:
         app.router.add_get("/entry.css", asset("entry.css"))
         app.router.add_get("/workday.css", asset("workday.css"))
         app.router.add_get("/workflow.js", asset("workflow.js"))
@@ -263,17 +267,20 @@ def create_app(workspace, origin, *, deliver_code=None):
         app.router.add_get("/api/workday", workday)
         app.router.add_get("/entry.js", asset("entry.js"))
         app.router.add_get("/assistant-portrait.png", asset("assets/assistant-portrait.png"))
-        app.router.add_post("/api/email/code", otp_start)
-        app.router.add_post("/api/email/verify", otp_verify)
+        if deliver_code is not None:
+            app.router.add_post("/api/email/code", otp_start)
+            app.router.add_post("/api/email/verify", otp_verify)
         app.router.add_post("/api/assistant", save_assistant)
         app.router.add_get("/assistant-female.png", asset("assets/assistant-female.png"))
         app.router.add_get("/assistant-male.png", asset("assets/assistant-male.png"))
     app.router.add_get("/app.css", asset("app.css"))
     app.router.add_get("/app.js", asset("app.js"))
     app.router.add_get("/api/session", session)
-    app.router.add_post("/api/link/start", start)
-    app.router.add_post("/api/link/finish", finish)
-    app.router.add_post("/api/email/{mode:register|login}", email)
+    if not private_preview:
+        app.router.add_post("/api/link/start", start)
+        app.router.add_post("/api/link/finish", finish)
+    modes = "login" if private_preview else "register|login"
+    app.router.add_post(f"/api/email/{{mode:{modes}}}", email)
     app.router.add_get("/api/{table:tasks|schedule}", items)
     app.router.add_patch(f"/api/{{table:tasks|schedule}}/{{id:{ID_RE}}}", edit)
     app.router.add_get("/api/export", export)
@@ -284,14 +291,18 @@ def create_app(workspace, origin, *, deliver_code=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("init", "serve", "telegram"):
+    for name in ("init", "serve", "telegram", "preview-account"):
         command = commands.add_parser(name)
         command.add_argument("--db", required=True)
         if name == "serve":
             command.add_argument("--cert", required=True)
             command.add_argument("--key", required=True)
             command.add_argument("--port", type=int, default=8443)
-            command.add_argument("--test-mailbox", type=Path)
+            entry = command.add_mutually_exclusive_group()
+            entry.add_argument("--test-mailbox", type=Path)
+            entry.add_argument("--preview-origin")
+        if name == "preview-account":
+            command.add_argument("--email", required=True)
         if name == "telegram":
             command.add_argument("--actor", type=int, required=True, choices=[1, 2])
             command.add_argument("--text", required=True)
@@ -299,6 +310,18 @@ def main():
     workspace = Workspace(args.db)
     if args.command == "init":
         workspace.initialize()
+    elif args.command == "preview-account":
+        from getpass import getpass
+
+        password = getpass("Preview password: ")
+        if len(password) < 20 or password != getpass("Confirm preview password: "):
+            parser.error("Use a unique password of at least 20 characters.")
+        workspace.prepare_email_auth()
+        try:
+            token = workspace.email_auth(args.email, password, register=True)
+            workspace.logout(token)
+        except Rejected as exc:
+            parser.exit(1, str(exc) + "\n")
     elif args.command == "telegram":
         try:
             print(asyncio.run(demo_telegram(workspace, args.actor, args.text)))
@@ -320,7 +343,11 @@ def main():
                                                  prefix=email + "-", delete=False) as message:
                     message.write(code + "\n")
 
-        web.run_app(create_app(workspace, f"https://127.0.0.1:{args.port}", deliver_code=deliver),
+        origin = args.preview_origin or f"https://127.0.0.1:{args.port}"
+        if args.preview_origin and not re.fullmatch(r"https://[a-z0-9-]+(?:\.[a-z0-9-]+)+", origin, re.ASCII):
+            parser.error("--preview-origin requires a lowercase HTTPS hostname.")
+        web.run_app(create_app(workspace, origin, deliver_code=deliver,
+                               private_preview=bool(args.preview_origin)),
                     host="127.0.0.1", port=args.port, ssl_context=context, access_log=None)
 
 

@@ -3,6 +3,26 @@
 const entryIds = { landing: "landing", email: "email-step", code: "code-step", welcome: "welcome-step", appearance: "appearance-step", name: "name-step" };
 let entryEmail = "";
 let challenge = "";
+let passwordLogin = false;
+
+function enablePreviewPassword() {
+  passwordLogin = true;
+  byId("preview-password-field").hidden = false;
+  byId("preview-password").required = true;
+  byId("entry-submit").textContent = "Войти";
+  byId("entry-email-help").textContent = "Используйте выданную тестовую учётную запись.";
+}
+
+async function signInPreview() {
+  const password = byId("preview-password");
+  try {
+    await request("/api/email/login", { method: "POST",
+      data: { email: byId("entry-email").value.trim(), password: password.value } });
+    await showSession(await request("/api/session"));
+  } finally {
+    password.value = "";
+  }
+}
 
 function showEntry(step) {
   for (const [name, id] of Object.entries(entryIds)) byId(id).hidden = name !== step;
@@ -38,7 +58,7 @@ document.querySelectorAll("[data-entry]").forEach((button) => {
 });
 byId("request-code").addEventListener("submit", (event) => {
   event.preventDefault();
-  void entryAction(event.submitter, beginCode);
+  void entryAction(event.submitter, passwordLogin ? signInPreview : beginCode);
 });
 byId("resend-code").addEventListener("click", (event) => {
   void entryAction(event.currentTarget, beginCode);

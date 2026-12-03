@@ -45,10 +45,11 @@
             <label class="field">Электронная почта
               <input id="entry-email" type="email" placeholder="name@example.com" autocomplete="email" required>
             </label>
-            <button type="submit" class="primary">Получить код</button>
+            <label class="field" id="preview-password-field" hidden>Пароль<input id="preview-password" type="password" autocomplete="current-password"></label>
+            <button type="submit" class="primary" id="entry-submit">Получить код</button>
             <button type="button" class="quiet" data-entry="landing">Назад</button>
           </form>
-          <p class="entry-demo">Тестовый адрес должен заканчиваться на neuroday.test.</p>
+          <p class="entry-demo" id="entry-email-help">Тестовый адрес должен заканчиваться на neuroday.test.</p>
         </section>
         <section id="code-step" hidden>
           <h1>Проверьте почту</h1>

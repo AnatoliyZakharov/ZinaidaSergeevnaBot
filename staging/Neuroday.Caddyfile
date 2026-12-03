@@ -1,0 +1,15 @@
+{$NEURODAY_DOMAIN} {
+	route {
+		basic_auth {
+			import /etc/caddy/neuroday-users
+		}
+		header Strict-Transport-Security "max-age=86400"
+		reverse_proxy https://127.0.0.1:8460 {
+			header_up Host {http.request.host}
+			header_up -Authorization
+			transport http {
+				tls_trust_pool file /etc/caddy/neuroday-upstream.crt
+			}
+		}
+	}
+}

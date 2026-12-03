@@ -16,31 +16,36 @@ fi
 install -d -m 700 runtime/mail
 sudo -v
 compose() {
-  local revision=$1
-  shift
-  sudo "NEURODAY_RELEASE=$revision" "NEURODAY_ROOT=$PWD" docker compose \
+  local revision=$1 mode=$2
+  shift 2
+  local overlays=(-f "$PWD/releases/$release/staging/compose.neuroday-selectel.yml")
+  if [[ -n "$mode" ]]; then
+    overlays+=(-f "$PWD/releases/$release/staging/compose.neuroday-domain.yml")
+  fi
+  sudo "NEURODAY_DOMAIN=$mode" "NEURODAY_RELEASE=$revision" "NEURODAY_ROOT=$PWD" docker compose \
     -p neuroday-web-test --env-file "$PWD/runtime/.env" \
-    -f "$PWD/releases/$revision/staging/compose.yml" -f "$PWD/releases/$release/staging/compose.neuroday-selectel.yml" "$@"
+    -f "$PWD/releases/$revision/staging/compose.yml" "${overlays[@]}" "$@"
 }
-previous=
-[[ ! -f active-release ]] || read -r previous < active-release
+domain=${NEURODAY_DOMAIN:-}
+previous= previous_domain=
+[[ ! -f active-release ]] || read -r previous previous_domain < active-release
 [[ -z "$previous" || "$previous" =~ ^[0-9a-f]{40}$ ]]
 if [[ -n "$previous" ]]; then
   backup="/data/pre-update-$(date -u +%Y%m%dT%H%M%SZ).sqlite"
-  compose "$previous" exec -T workspace python -m staging.backup backup /data/workspace.sqlite "$backup"
+  compose "$previous" "$previous_domain" exec -T workspace python -m staging.backup backup /data/workspace.sqlite "$backup"
 fi
-compose "$release" build workspace
+compose "$release" "$domain" build workspace
 if [[ ! -f runtime/data/workspace.sqlite ]]; then
-  compose "$release" run --rm --no-deps workspace python -m saas_demo init --db /data/workspace.sqlite
+  compose "$release" "$domain" run --rm --no-deps workspace python -m saas_demo init --db /data/workspace.sqlite
 fi
-if ! compose "$release" up -d --wait --wait-timeout 90; then
+if ! compose "$release" "$domain" up -d --wait --wait-timeout 90; then
   if [[ -n "$previous" ]]; then
-    compose "$previous" up -d --no-build --wait --wait-timeout 90
+    compose "$previous" "$previous_domain" up -d --no-build --wait --wait-timeout 90
   else
-    compose "$release" stop workspace
+    compose "$release" "$domain" stop workspace
   fi
   exit 1
 fi
-printf '%s\n' "$release" > active-release.new
+printf '%s %s\n' "$release" "$domain" > active-release.new
 mv active-release.new active-release
-compose "$release" ps
+compose "$release" "$domain" ps

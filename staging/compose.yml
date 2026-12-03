@@ -3,6 +3,9 @@ services:
     build:
       context: ..
       dockerfile: staging/Dockerfile
+      args:
+        STAGING_UID: "${ZINA_UID:?Run staging/prepare.sh first}"
+        STAGING_GID: "${ZINA_GID:?Run staging/prepare.sh first}"
     network_mode: host
     user: "${ZINA_UID:?Run staging/prepare.sh first}:${ZINA_GID:?Run staging/prepare.sh first}"
     init: true

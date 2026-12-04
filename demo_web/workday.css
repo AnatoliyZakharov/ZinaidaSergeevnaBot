@@ -70,3 +70,7 @@
 .calendar-hours span { color: var(--muted); font-size: .72rem; text-align: center; }
 .calendar-slot { min-width: 0; z-index: 1; }
 .calendar-slot button { overflow: hidden; max-height: 100%; }
+
+.task-icon { display: inline-grid; place-items: center; padding: .25rem; }
+.workflow-table tr[data-editing] input:not([type="checkbox"]) { width: 100%; min-width: 6rem; }
+.workflow-table tr[data-editing] form { flex-wrap: wrap; }

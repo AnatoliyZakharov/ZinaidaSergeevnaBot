@@ -262,7 +262,8 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False):
         for image_name in ("img.png", "imgWindowControl.svg", "imgWindowControl1.svg",
                            "imgWindowControl2.svg", "imgIconHome.svg", "imgIconCalendar.svg",
                            "imgIconCheck.svg", "imgIconDoc.svg", "imgIconMoney.svg",
-                           "imgIconSettings.svg", "imgIconSend.svg", "imgFrame.svg"):
+                           "imgIconSettings.svg", "imgIconSend.svg", "imgFrame.svg",
+                           "task-edit.svg", "task-delete.svg"):
             app.router.add_get(f"/workday/{image_name}", asset(f"assets/workday/{image_name}"))
         app.router.add_get("/api/workday", workday)
         app.router.add_get("/entry.js", asset("entry.js"))

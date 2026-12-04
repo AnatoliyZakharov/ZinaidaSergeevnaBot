@@ -103,34 +103,111 @@ function openMeeting(item) {
          ended ? [] : [control("Редактировать", () => showMeetingEditor(item))]);
 }
 
-function showTaskEditor(item = null) {
-  const verify = item?.status === pendingStatus;
-  const action = verify ? "verify" : item ? "edit" : "create";
-  const fields = [
-    field("Формулировка задачи", "title", item?.title, "text", true),
-    field("Поручитель", "assigner", item?.assigner || (item ? "" : "Я"), "text", verify),
-    field("Срок исполнения", "due", item?.due || "", "date"),
-    field("Подтверждаю отсутствие срока", "no_due", false, "checkbox"),
-    field("Личная задача", "personal", !item || item.visibility === "personal", "checkbox"),
-  ];
-  const due = fields[2].querySelector("input");
-  const noDue = fields[3].querySelector("input");
-  noDue.addEventListener("change", () => { if (noDue.checked) due.value = ""; });
-  due.addEventListener("change", () => { if (due.value) noDue.checked = false; });
-  if (item?.protocol) {
-    fields.push(control("MYmeet · Открыть исходный протокол", () => {
-      workflowDialog.close();
-      workflow.protocol = "id:" + item.protocol;
-      void setSection("protocols");
-    }));
-  } else {
-    fields.push(element("p", "Источник: " + (item?.source || "Neuroday")));
+function showTaskEditor() {
+  dialog("Создание задачи", [
+    field("Формулировка задачи", "title", "", "text", true),
+    field("Поручитель", "assigner", "Я"),
+    field("Срок исполнения", "due", "", "date"),
+    field("Личная задача", "personal", true, "checkbox"),
+    element("p", "Источник: Neuroday"),
+  ], [control("Сохранить", null, { submit: true })],
+  (data) => sendWorkflow("create", { title: data.title, assigner: data.assigner,
+    due: data.due, visibility: data.personal === "on" ? "personal" : "work" }));
+}
+
+function taskIcon(action, label, callback) {
+  const button = control("", callback);
+  button.classList.add("task-icon");
+  button.setAttribute("aria-label", label);
+  button.title = label;
+  const icon = element("img");
+  icon.alt = "";
+  icon.src = "/workday/task-" + action + ".svg";
+  button.append(icon);
+  return button;
+}
+
+function editTaskRow(row, item, { protocol = false, titleOnly = false } = {}) {
+  if (row.closest("section").querySelector("[data-editing]")) {
+    showNotice("Сохраните или отмените текущее редактирование.");
+    return;
   }
-  dialog(verify ? "Верификация задачи" : item ? "Редактирование задачи" : "Создание задачи", fields,
-    [control(verify ? "Подтвердить задачу" : "Сохранить", null, { submit: true })],
-    (data) => sendWorkflow(action, { title: data.title, assigner: data.assigner, due: data.due,
-      no_due: data.no_due === "on", visibility: data.personal === "on" ? "personal" : "work",
-      id: item?.id, version: item?.version }));
+  row.dataset.editing = "";
+  const cells = Array.from(row.cells);
+  const original = cells.map(cell => Array.from(cell.childNodes));
+  const status = cells[0].querySelector("input");
+  const wasDisabled = status.disabled;
+  status.disabled = true;
+  const restore = () => {
+    cells.forEach((cell, index) => cell.replaceChildren(...original[index]));
+    status.disabled = wasDisabled;
+    delete row.dataset.editing;
+  };
+  const verify = !protocol && !titleOnly && item.status === pendingStatus;
+  const form = element("form");
+  form.className = "row-actions";
+  form.id = "task-row-edit-" + item.id;
+  const input = (index, label, name, value, type = "text", required = false) => {
+    const entry = field(label, name, value, type, required).querySelector("input");
+    entry.setAttribute("aria-label", label);
+    entry.setAttribute("form", form.id);
+    cells[index].replaceChildren(entry);
+    return entry;
+  };
+  const title = input(1, "Название задачи", "title", item.title, "text", true);
+  if (!titleOnly) {
+    const due = input(protocol ? 3 : 2, "Срок исполнения", "due", item.due, "date");
+    if (!protocol) input(3, "Поручитель", "assigner", item.assigner, "text", verify);
+    if (verify) {
+      const noDue = field("Подтверждаю отсутствие срока", "no_due", false, "checkbox");
+      const box = noDue.querySelector("input");
+      box.addEventListener("change", () => { if (box.checked) due.value = ""; });
+      due.addEventListener("change", () => { if (due.value) box.checked = false; });
+      form.append(noDue);
+    }
+  }
+  const save = control(verify ? "Подтвердить задачу" : "Сохранить", null, { submit: true });
+  const cancel = control("Отмена", restore);
+  form.append(save, cancel);
+  form.onsubmit = async (event) => {
+    event.preventDefault();
+    const values = new FormData(form);
+    save.disabled = cancel.disabled = true;
+    try {
+      await sendWorkflow(verify ? "verify" : "edit", {
+        id: item.id, version: item.version, title: values.get("title"),
+        due: values.get("due") ?? item.due, assigner: values.get("assigner") ?? item.assigner,
+        visibility: item.visibility, no_due: values.has("no_due"),
+      });
+      restore();
+      await loadRows();
+    } catch (error) {
+      showNotice(error.message);
+      if (error.status === 409) {
+        restore();
+        await loadRows();
+      }
+    } finally {
+      save.disabled = cancel.disabled = false;
+    }
+  };
+  cells.at(-1).replaceChildren(form);
+  title.focus();
+}
+
+function taskTitle(item, protocol = false) {
+  const title = element("span", item.title);
+  title.addEventListener("dblclick", () => editTaskRow(title.closest("tr"), item, { protocol, titleOnly: true }));
+  return title;
+}
+
+function taskActions(item, protocol = false) {
+  const actions = element("div");
+  actions.className = "row-actions";
+  const label = !protocol && item.status === pendingStatus ? "Проверить" : "Редактировать";
+  actions.append(taskIcon("edit", label, () => editTaskRow(actions.closest("tr"), item, { protocol })));
+  if (!protocol) actions.append(taskIcon("delete", "Удалить", () => deleteTask(item)));
+  return actions;
 }
 
 function deleteTask(item) {
@@ -204,12 +281,8 @@ function renderTasks() {
         || workflow.tab === "undated" && (item.due || item.status !== "В работе")) continue;
     const group = byId("task-grouping").value === "source" ? item.source : item.due || "Без срока";
     if (!groups.has(group)) groups.set(group, []);
-    const actions = element("div");
-    actions.className = "row-actions";
-    actions.append(control(item.status === pendingStatus ? "Проверить" : "Изменить", () => showTaskEditor(item)),
-                   control("Удалить", () => deleteTask(item)));
-    groups.get(group).push([statusCheck(item), item.title, item.due || "—",
-      item.assigner || "—", item.source, actions]);
+    groups.get(group).push([statusCheck(item), taskTitle(item), item.due || "—",
+      item.assigner || "—", item.source, taskActions(item)]);
   }
   for (const [group, rows] of groups) {
     const details = element("details");
@@ -250,8 +323,8 @@ function renderProtocols() {
                  element("p", `Организатор: ${protocol.organizer} · ${protocol.meeting_date}`));
     const tasks = workflow.data.tasks.filter(item => item.protocol === protocol.id && (includeDone || item.status !== doneStatus));
     if (tasks.length) {
-      block.append(table(["","Задача","Исполнитель","Срок","Дата встречи"], tasks.map(item => [
-        statusCheck(item), item.title, item.assigner || "—", item.due || "—", protocol.meeting_date,
+      block.append(table(["","Задача","Исполнитель","Срок","Дата встречи","Действия"], tasks.map(item => [
+        statusCheck(item), taskTitle(item, true), item.assigner || "—", item.due || "—", protocol.meeting_date, taskActions(item, true),
       ])));
     } else block.append(element("p", "Задач для этого фильтра нет."));
     target.append(block);

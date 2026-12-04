@@ -68,6 +68,7 @@ def check_space_filters(page, origin):
     expect(page.locator("#task-groups").get_by_text("Filter work", exact=True)).to_have_count(0)
     expect(page.locator("#task-groups").get_by_text("Filter personal", exact=True)).to_be_visible()
     page.locator("#task-search").fill("")
+    assert page.request.get(origin + "/api/workspace").json() == original
 
 
 def check(browser, origin, mailbox):

@@ -18,6 +18,9 @@ from telegram.ext import CommandHandler
 
 import demo_otp
 import demo_workflows
+import neuroday_preferences
+import neuroday_contacts
+import neuroday_task_ingest
 from neuroday_integrations import CALLBACK, CALLBACK_COOKIES, STATE_TTL, Integrations, SubjectMismatch
 import production_calendar
 from demo_core import Rejected, SESSION_SECONDS, Workspace
@@ -50,8 +53,36 @@ def telegram_handlers(workspace):
         snapshot = workspace.snapshot(update.effective_user.id)
         await update.effective_message.reply_text(json.dumps(snapshot, ensure_ascii=False))
 
+    async def contacts(update, context):
+        if context.args:
+            raise Rejected(400, "Команда: /contacts")
+        neuroday_contacts.prepare(workspace)
+        entries = neuroday_contacts.list_contacts(workspace, update.effective_user.id)
+        await update.effective_message.reply_text(json.dumps(entries, ensure_ascii=False))
+
+    async def add_contact(update, context):
+        if len(context.args) < 2:
+            raise Rejected(400, "Команда: /add_contact ИМЯ EMAIL")
+        neuroday_contacts.prepare(workspace)
+        entry = neuroday_contacts.create_contact(workspace, update.effective_user.id,
+            {"first_name": " ".join(context.args[:-1]), "email": context.args[-1]})
+        await update.effective_message.reply_text(json.dumps(entry, ensure_ascii=False))
+
+    async def forward_fixture(update, context):
+        if len(context.args) < 2 or not re.fullmatch(r"[0-9]{1,18}", context.args[0]):
+            raise Rejected(400, "Команда стенда: /forward_fixture UPDATE_ID НАЗВАНИЕ")
+        actor = update.effective_user.id
+        demo_workflows.prepare(workspace)
+        neuroday_task_ingest.prepare(workspace)
+        result = neuroday_task_ingest.ingest_telegram_task(
+            workspace, actor, bot_id=1, bound_actor=actor, private_chat=actor, sender=actor,
+            update_id=int(context.args[0]), title=" ".join(context.args[1:]))
+        await update.effective_message.reply_text(json.dumps(result, ensure_ascii=False))
+
     return {"web_link": CommandHandler("web_link", link), "task_status": CommandHandler("task_status", edit),
-            "workday": CommandHandler("workday", workday)}
+            "workday": CommandHandler("workday", workday), "contacts": CommandHandler("contacts", contacts),
+            "add_contact": CommandHandler("add_contact", add_contact),
+            "forward_fixture": CommandHandler("forward_fixture", forward_fixture)}
 
 
 async def demo_telegram(workspace, actor, text):
@@ -78,6 +109,9 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
         demo_otp.prepare(workspace)
         demo_workflows.prepare(workspace)
         production_calendar.prepare(workspace)
+        neuroday_preferences.prepare(workspace)
+        neuroday_contacts.prepare(workspace)
+        neuroday_task_ingest.prepare(workspace)
     calendar = production_calendar.Calendar(Path(workspace.path).parent) if neuroday else None
     integrations = Integrations(workspace, origin, transport=integration_transport) if neuroday else None
     otp_key = secrets.token_bytes(32)
@@ -290,6 +324,36 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
             result = "connected"
         return web.Response(status=303, headers={"Location": "/?section=integrations&google=" + result})
 
+    async def contact_collection(request):
+        account, _, _ = authenticate(request, mutation=True)
+        if request.method == "GET":
+            if request.query.keys() - {"q"} or len(request.query) > 1:
+                raise Rejected(400, "Недопустимый фильтр.")
+            return web.json_response({"contacts": neuroday_contacts.list_contacts(
+                workspace, account, request.query.get("q", ""))})
+        return web.json_response({"contact": neuroday_contacts.create_contact(workspace, account, await body(request))})
+
+    async def contact_item(request):
+        account, _, _ = authenticate(request, mutation=True)
+        payload = await body(request)
+        version = payload.pop("version", None)
+        contact_id = int(request.match_info["contact_id"])
+        if request.method == "PATCH":
+            result = neuroday_contacts.update_contact(workspace, account, contact_id, version, payload)
+            return web.json_response({"contact": result})
+        if payload:
+            raise Rejected(400, "Недопустимые данные.")
+        neuroday_contacts.delete_contact(workspace, account, contact_id, version)
+        return web.json_response({"ok": True})
+
+    async def workspace_preferences(request):
+        account, _, _ = authenticate(request, mutation=True)
+        if request.method == "POST":
+            result = neuroday_preferences.save(workspace, account, await body(request), request.cookies[COOKIE])
+        else:
+            result = neuroday_preferences.get(workspace, account)
+        return web.json_response(result)
+
     async def calendar_settings(request):
         account, _, _ = authenticate(request, mutation=request.method == "POST")
         if request.method == "POST":
@@ -326,6 +390,15 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
         app.router.add_get("/entry.css", asset("entry.css"))
         app.router.add_get("/workday.css", asset("workday.css"))
         app.router.add_get("/workflow.js", asset("workflow.js"))
+        app.router.add_get("/preferences.js", asset("preferences.js"))
+        app.router.add_get("/contacts.js", asset("contacts.js"))
+        app.router.add_get("/contacts.css", asset("contacts.css"))
+        app.router.add_get("/api/contacts", contact_collection)
+        app.router.add_post("/api/contacts", contact_collection)
+        app.router.add_patch(r"/api/contacts/{contact_id:" + ID_RE + "}", contact_item)
+        app.router.add_delete(r"/api/contacts/{contact_id:" + ID_RE + "}", contact_item)
+        app.router.add_get("/api/preferences", workspace_preferences)
+        app.router.add_post("/api/preferences", workspace_preferences)
         app.router.add_get("/production-calendar.js", asset("production-calendar.js"))
         app.router.add_get(CALLBACK, integration_callback, allow_head=False)
         app.router.add_get("/api/integrations", integration_list)
@@ -339,7 +412,7 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
                            "imgWindowControl2.svg", "imgIconHome.svg", "imgIconCalendar.svg",
                            "imgIconCheck.svg", "imgIconDoc.svg", "imgIconMoney.svg",
                            "imgIconSettings.svg", "imgIconFile.svg", "imgIconSend.svg", "imgFrame.svg",
-                           "task-edit.svg", "task-delete.svg"):
+                           "task-edit.svg", "task-delete.svg", "contact-edit.svg", "contact-book.svg"):
             app.router.add_get(f"/workday/{image_name}", asset(f"assets/workday/{image_name}"))
         app.router.add_get("/api/workday", workday)
         app.router.add_get("/entry.js", asset("entry.js"))

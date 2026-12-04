@@ -8,7 +8,10 @@
   <link rel="stylesheet" href="/app.css">
   <link rel="stylesheet" href="/entry.css">
   <link rel="stylesheet" href="/workday.css">
+  <link rel="stylesheet" href="/contacts.css">
   <script src="/app.js" defer></script>
+  <script src="/preferences.js" defer></script>
+  <script src="/contacts.js" defer></script>
   <script src="/entry.js" defer></script>
   <script src="/workflow.js" defer></script>
   <script src="/production-calendar.js" defer></script>
@@ -95,7 +98,7 @@
       <img id="entry-portrait" class="entry-portrait" src="/assistant-portrait.png" alt="" width="500" height="500">
     </section>
     <section id="workspace" class="workspace" hidden aria-labelledby="workspace-heading">
-      <nav class="workspace-nav" aria-label="Разделы пространства">
+      <nav id="workspace-navigation" class="workspace-nav" aria-label="Разделы пространства">
         <button id="home-tab" type="button" aria-pressed="true"><img src="/workday/imgIconHome.svg" alt="" width="25" height="25">Мой день</button>
         <button id="schedule-tab" type="button" aria-pressed="false"><img src="/workday/imgIconCalendar.svg" alt="" width="25" height="25">Календарь</button>
         <button id="tasks-tab" type="button" aria-pressed="false"><img src="/workday/imgIconCheck.svg" alt="" width="25" height="25">Мои задачи</button>
@@ -103,13 +106,19 @@
         <button id="protocols-tab" type="button" aria-pressed="false"><img src="/workday/imgIconDoc.svg" alt="" width="25" height="25">Протоколы</button>
         <section id="protocol-navigation" hidden><h2>Совещания</h2><div id="protocol-filters"></div></section>
         <button class="nav-secondary" type="button" disabled><img src="/workday/imgIconMoney.svg" alt="" width="25" height="25">Счета</button>
+        <section class="regional-clocks" aria-label="Региональное время">
+          <h2>Время</h2>
+          <dl id="regional-clock-list"></dl>
+        </section>
         <div class="workspace-service-nav">
+          <button id="contacts-tab" type="button" aria-pressed="false"><img src="/workday/contact-book.svg" alt="" width="25" height="25">Контакты</button>
           <button id="integrations-tab" type="button" aria-pressed="false"><img src="/workday/imgIconFile.svg" alt="" width="25" height="25">Интеграции</button>
           <button id="settings-tab" type="button" aria-pressed="false"><img src="/workday/imgIconSettings.svg" alt="" width="25" height="25">Настройки</button>
         </div>
       </nav>
       <div class="workspace-main">
       <div class="workday-heading">
+        <button type="button" id="toggle-workspace-nav" class="quiet" aria-controls="workspace-navigation" aria-expanded="true" disabled>Свернуть меню</button>
         <div class="space-filters" id="workspace-filters" role="group" aria-label="Пространство">
           <label class="inline-check"><input id="space-work" type="checkbox" checked>Рабочее</label>
           <label class="inline-check"><input id="space-personal" type="checkbox" checked>Личное</label>
@@ -173,7 +182,21 @@
         <button type="button" id="reload-integrations" class="quiet" hidden>Повторить</button>
         <div id="integration-cards"></div>
       </section>
+      <section id="contacts-view" aria-labelledby="workspace-heading" hidden></section>
       <section id="settings-view" aria-label="Настройки" hidden>
+        <form id="preferences-form" class="workspace-preferences">
+          <h2>Рабочие часы</h2>
+          <p id="profile-timezone"></p>
+          <div class="preference-hours">
+            <label class="field">Начало рабочего дня<input type="time" name="workStart" required></label>
+            <label class="field">Окончание рабочего дня<input type="time" name="workEnd" required></label>
+          </div>
+          <label class="field">Имя пользователя<input name="name" maxlength="60" required></label>
+          <label class="field">Часовой пояс<select name="timezoneMode"><option value="auto">Автоматически</option><option value="manual">Вручную</option></select></label>
+          <label class="field">Часовой пояс IANA<input name="timezone" placeholder="Europe/Moscow" required></label>
+          <button class="quiet" type="submit">Сохранить</button>
+          <p id="preferences-feedback" role="status" hidden></p>
+        </form>
         <div class="day-card calendar-settings">
           <form id="calendar-settings-form">
             <label class="field" for="calendar-region">Регион производственного календаря</label>

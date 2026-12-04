@@ -132,3 +132,25 @@
   .workspace-service-nav { border-top: 0; padding: 0; }
   .integration-card { padding-inline: .8rem; }
 }
+
+#toggle-workspace-nav { display: block; margin-bottom: .65rem; }
+#regional-clock-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .55rem; margin: .5rem 0 0; }
+.regional-clocks { margin: 1rem 0; padding: .7rem; background: #fff; border: 1px solid var(--line); border-radius: .6rem; }
+.regional-clocks h2 { font-size: 1rem; }
+.regional-clocks dt { font-size: .8rem; color: var(--muted); }
+.regional-clocks dd { margin: 0; font-weight: 650; font-variant-numeric: tabular-nums; }
+.workspace.workspace-nav-collapsed .workspace-nav { display: none; }
+.workspace-preferences { max-width: 32rem; }
+.workspace-preferences h2 { margin-bottom: .35rem; font-size: 1.3rem; }
+.preference-hours { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; }
+.workspace-preferences button { margin-top: .7rem; }
+@media (min-width: 951px) {
+  .workspace.workspace-nav-collapsed { grid-template-columns: minmax(0, 1fr) minmax(17rem, 30.6%); }
+}
+@media (min-width: 591px) and (max-width: 950px) {
+  .workspace.workspace-nav-collapsed { grid-template-columns: minmax(0, 1fr); }
+  .workspace.workspace-nav-collapsed .workspace-assistant { grid-column: 1; }
+}
+@media (max-width: 590px) {
+  .regional-clocks { flex: 0 0 13rem; margin: 0; }
+}

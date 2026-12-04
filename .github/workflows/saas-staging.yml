@@ -11,6 +11,14 @@ on:
       - 'test_production_calendar.py'
       - 'demo_workflows.py'
       - 'neuroday_integrations.py'
+      - 'neuroday_contacts.py'
+      - 'neuroday_task_ingest.py'
+      - 'neuroday_imports.py'
+      - 'test_neuroday_task_ingest.py'
+      - 'neuroday_preferences.py'
+      - 'test_neuroday_contacts.py'
+      - 'test_neuroday_preferences.py'
+      - 'test_neuroday_migration.py'
       - 'test_neuroday_integrations.py'
       - 'saas_demo.py'
       - 'my_tasks.py'
@@ -38,7 +46,7 @@ jobs:
           bash -n staging/prepare.sh
           bash -n staging/check_egress.sh
           bash -n staging/release-neuroday-selectel.sh
-          python -m unittest -v test_demo_otp test_saas_demo test_staging_backup test_demo_workflows test_production_calendar test_neuroday_integrations
+          python -m unittest -v test_demo_otp test_saas_demo test_staging_backup test_demo_workflows test_production_calendar test_neuroday_integrations test_neuroday_contacts test_neuroday_preferences test_neuroday_migration test_neuroday_task_ingest
       - name: Validate Selectel Compose configuration
         working-directory: staging
         run: |

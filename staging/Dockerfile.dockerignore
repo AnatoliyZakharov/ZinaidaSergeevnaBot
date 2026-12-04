@@ -13,3 +13,7 @@
 !calendar_data/
 !calendar_data/**
 !neuroday_integrations.py
+!neuroday_preferences.py
+!neuroday_contacts.py
+!neuroday_task_ingest.py
+!neuroday_imports.py

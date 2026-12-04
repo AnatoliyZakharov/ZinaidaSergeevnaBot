@@ -79,6 +79,126 @@ function localTimestamp(date) {
   return adjusted.toISOString().slice(0, 16);
 }
 
+function meetingAttendees(initial = "") {
+  const workspaceSession = state.csrf;
+  const box = element("fieldset");
+  box.className = "meeting-attendees";
+  box.append(element("legend", "Участники"));
+  const value = element("input");
+  value.type = "hidden";
+  value.name = "attendees";
+  value.value = initial;
+  const addresses = new Map(initial.split(/[,;\n]+/).map((entry) => entry.trim()).filter(Boolean)
+    .map((entry) => [entry.toLowerCase(), entry]));
+  const emailRule = /^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]+$/u;
+  const search = element("input");
+  search.type = "search";
+  search.maxLength = 254;
+  search.placeholder = "Найти контакт или ввести email";
+  search.setAttribute("aria-label", search.placeholder);
+  const picker = element("div");
+  const choices = element("div");
+  choices.className = "meeting-contact-choices";
+  const feedback = element("p");
+  feedback.setAttribute("role", "status");
+  const summary = element("p");
+  summary.className = "meeting-contact-summary";
+  const change = control("Изменить участников", () => {
+    picker.hidden = false;
+    change.hidden = true;
+    search.focus();
+  });
+  change.hidden = true;
+  let fetched = [];
+  let queryVersion = 0;
+  let searchTimer;
+  const current = () => workspaceSession === state.csrf && box.isConnected && workflowDialog.open;
+
+  function update() {
+    value.value = [...addresses.values()].join(", ");
+    summary.textContent = value.value;
+  }
+
+  function refreshChoices() {
+    choices.replaceChildren();
+    const contacts = new Map();
+    for (const contact of fetched) {
+      const name = [contact.first_name, contact.last_name].filter(Boolean).join(" ");
+      contacts.set(contact.email.toLowerCase(), { email: contact.email, label: name + " · " + contact.email });
+    }
+    for (const [key, email] of addresses) {
+      if (!contacts.has(key)) contacts.set(key, { email, label: email });
+    }
+    for (const [key, { email, label }] of contacts) {
+      const row = element("label");
+      const checkbox = element("input");
+      checkbox.type = "checkbox";
+      checkbox.checked = addresses.has(key);
+      checkbox.addEventListener("change", () => {
+        if (checkbox.checked) addresses.set(key, email);
+        else addresses.delete(key);
+        update();
+      });
+      row.append(checkbox, element("span", label));
+      choices.append(row);
+    }
+  }
+
+  async function loadMeetingContacts() {
+    const version = ++queryVersion;
+    try {
+      const query = search.value.trim().slice(0, 120);
+      const data = await request(`/api/contacts?q=${encodeURIComponent(query)}`, { csrf: true });
+      if (!current() || version !== queryVersion) return;
+      fetched = data.contacts;
+      refreshChoices();
+    } catch {
+      if (!current() || version !== queryVersion) return;
+      fetched = [];
+      refreshChoices();
+      feedback.textContent = "Не удалось загрузить контакты. Email можно ввести вручную.";
+    }
+  }
+
+  const add = control("+ Добавить участника по email", () => {
+    const email = search.value.trim();
+    if (!emailRule.test(email)) {
+      feedback.textContent = "Введите email участника.";
+      search.focus();
+      return;
+    }
+    addresses.set(email.toLowerCase(), email);
+    update();
+    search.value = "";
+    feedback.textContent = "";
+    refreshChoices();
+    void loadMeetingContacts();
+  });
+  search.addEventListener("input", () => {
+    clearTimeout(searchTimer);
+    queryVersion++;
+    feedback.textContent = "";
+    searchTimer = setTimeout(() => { if (current()) void loadMeetingContacts(); }, 180);
+  });
+  search.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      add.click();
+    }
+  });
+  const done = control("Готово", () => {
+    picker.hidden = true;
+    change.hidden = false;
+    change.focus();
+  });
+  done.className = "meeting-contact-done quiet";
+  picker.append(search, choices, add, feedback, done);
+  summary.textContent = initial;
+  box.append(value, picker, summary, change);
+  queueMicrotask(() => { if (current()) void loadMeetingContacts(); });
+  return box;
+}
+
 function showMeetingEditor(item = null) {
   const start = item ? new Date(item.starts_at) : new Date(calendarDay);
   if (!item) start.setHours(10, 0, 0, 0);
@@ -87,7 +207,7 @@ function showMeetingEditor(item = null) {
     field("Название встречи", "title", item?.title, "text", true),
     field("Начало", "starts_at", localTimestamp(start), "datetime-local", true),
     field("Окончание", "ends_at", localTimestamp(end), "datetime-local", true),
-    field("Участники", "attendees", item?.attendees),
+    meetingAttendees(item?.attendees),
     field("Место / сервис", "venue", item?.venue),
     field("Описание", "description", item?.description, "textarea"),
   ], [control("Сохранить", null, { submit: true })],

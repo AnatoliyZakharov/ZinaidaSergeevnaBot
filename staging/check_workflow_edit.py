@@ -1,4 +1,5 @@
 """Browser regression for the isolated Neuroday row editor. No external calls."""
+import re
 import socket
 import ssl
 import subprocess
@@ -187,6 +188,52 @@ def check_production_calendar(page, origin):
     assert "google=" not in page.url
 
 
+def check_workspace_tools(page, origin):
+    page.locator("#home-tab").click()
+    navigation = page.locator("#workspace-navigation")
+    toggle = page.locator("#toggle-workspace-nav")
+    expect(navigation.locator("#regional-clock-list dd")).to_have_count(6)
+    expect(navigation.locator("#regional-clock-list dd").first).to_have_text(
+        re.compile(r"^\d{2}:\d{2}$"))
+    assistant = page.locator(".workspace-assistant").bounding_box()
+    central = page.locator(".workspace-main").bounding_box()
+    toggle.press("Enter")
+    expect(navigation).to_be_hidden()
+    assert page.locator(".workspace-assistant").bounding_box()["width"] == assistant["width"]
+    assert page.locator(".workspace-main").bounding_box()["width"] > central["width"]
+    page.reload()
+    expect(toggle).to_have_attribute("aria-expanded", "false")
+    toggle.press("Enter")
+    expect(navigation).to_be_visible()
+
+    page.locator("#settings-tab").click()
+    form = page.locator("#preferences-form")
+    expect(form.locator('[name="workStart"]')).to_have_value("09:00")
+    form.locator('[name="timezoneMode"]').select_option("manual")
+    form.locator('[name="timezone"]').fill("Asia/Anadyr")
+    form.locator('[name="workStart"]').fill("08:30")
+    form.get_by_role("button", name="Сохранить").click()
+    expect(form.locator("#profile-timezone")).to_have_text("Часовой пояс: Asia/Anadyr")
+    csrf = page.request.get(origin + "/api/session").json()["csrf"]
+    headers = {"Origin": origin, "X-CSRF-Token": csrf}
+    value = page.request.post(origin + "/api/preferences", headers=headers,
+                              data={"browserTimezone": "Europe/Moscow"}).json()
+    assert value["timezone"] == "Asia/Anadyr"
+
+    page.locator("#contacts-tab").click()
+    contacts = page.locator("#contacts-view")
+    contacts.get_by_role("button", name="Добавить контакт").click()
+    contacts.locator('input[name="first_name"]').fill("Тест")
+    contacts.locator('input[name="last_name"]').fill("Контакт")
+    contacts.locator('input[name="email"]').fill("contact@example.test")
+    contacts.get_by_role("button", name="Сохранить контакт").click()
+    expect(contacts.get_by_text("contact@example.test", exact=True)).to_be_visible()
+    contacts.get_by_role("searchbox").fill("no-such-contact")
+    expect(contacts.get_by_text("Контакты не найдены", exact=True)).to_be_visible()
+    contacts.get_by_role("searchbox").fill("Контакт")
+    expect(contacts.get_by_text("contact@example.test", exact=True)).to_be_visible()
+
+
 def check(browser, origin, mailbox):
     page = browser.new_page(ignore_https_errors=True, viewport={"width": 1648, "height": 928})
     page.goto(origin)
@@ -201,6 +248,8 @@ def check(browser, origin, mailbox):
     page.get_by_role("button", name="Продолжить").click()
     page.get_by_role("button", name="Готово").click()
     check_integrations(page, origin)
+    check_workspace_tools(page, origin)
+    page.locator("#home-tab").click()
     check_space_filters(page, origin)
     page.locator("#tasks-tab").click()
     page.get_by_role("button", name="Требует верификации").click()

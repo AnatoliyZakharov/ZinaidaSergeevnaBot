@@ -48,6 +48,10 @@ async function showSession(session) {
   showNotice("");
   if (byId("email-password")) byId("email-password").value = "";
   const nextCsrf = session.linked ? session.csrf : "";
+  if (state.csrf !== nextCsrf) {
+    if (typeof resetWorkspacePreferences === "function") resetWorkspacePreferences();
+    if (typeof clearContacts === "function") clearContacts();
+  }
   if (session.linked && state.csrf !== nextCsrf) {
     state.loadVersion++;
     byId("integration-cards")?.replaceChildren();
@@ -58,6 +62,7 @@ async function showSession(session) {
   byId("account").hidden = !session.linked;
   byId("account-name").textContent = session.linked ? session.name || "" : "";
   if (session.linked) {
+    if (typeof loadWorkspacePreferences === "function") void loadWorkspacePreferences({ sync: true });
     if (typeof applyEntryProfile === "function" && applyEntryProfile(session)) return;
     if (returnedToIntegrations) {
       const csrf = state.csrf;
@@ -345,13 +350,14 @@ function setSection(section) {
   const tasks = section === "tasks";
   const settings = section === "settings";
   const integrations = section === "integrations";
+  const contacts = section === "contacts";
   byId("home-tab").setAttribute("aria-pressed", String(home));
   byId("tasks-tab").setAttribute("aria-pressed", String(tasks));
   byId("schedule-tab").setAttribute("aria-pressed", String(section === "schedule"));
   byId("workspace-heading").textContent = home ? "Мой день" : tasks ? "Поручения" : "Календарь";
   byId("day-overview").hidden = !home;
   if (byId("workspace-filters")) {
-    byId("workspace-filters").hidden = settings || integrations || section === "protocols";
+    byId("workspace-filters").hidden = settings || integrations || contacts || section === "protocols";
     byId("create-task").hidden = !tasks;
     byId("today-label").hidden = !home;
   }
@@ -360,6 +366,8 @@ function setSection(section) {
   if (byId("task-view")) {
     byId("task-view").hidden = !tasks;
     byId("settings-view").hidden = !settings;
+    byId("contacts-view").hidden = !contacts;
+    byId("contacts-tab").setAttribute("aria-pressed", String(contacts));
     byId("integrations-view").hidden = !integrations;
     byId("integrations-tab").setAttribute("aria-pressed", String(integrations));
     byId("settings-tab").setAttribute("aria-pressed", String(settings));
@@ -367,14 +375,16 @@ function setSection(section) {
     byId("protocol-navigation").hidden = section !== "protocols";
     byId("protocols-tab").setAttribute("aria-pressed", String(section === "protocols"));
     byId("workspace-heading").textContent = home ? "Мой день" : tasks ? "Мои задачи" :
-      settings ? "Настройки" : integrations ? "Интеграции" : section === "protocols" ? "Протоколы" : "Календарь";
+      settings ? "Настройки" : integrations ? "Интеграции" : contacts ? "Контакты" : section === "protocols" ? "Протоколы" : "Календарь";
   }
-  byId("records").hidden = home || settings || integrations || Boolean(calendar && ["schedule", "tasks", "protocols"].includes(section));
+  byId("records").hidden = home || settings || integrations || contacts || Boolean(calendar && ["schedule", "tasks", "protocols"].includes(section));
   byId("detail-heading").textContent = tasks ? "Статус" : "Начало";
   byId("status-field").hidden = !tasks;
   showNotice("");
   if (integrations) return loadIntegrations();
-  return settings ? loadCalendarSettings() : home ? loadDay() : loadRows();
+  if (contacts) return loadContacts();
+  if (settings) return Promise.all([loadCalendarSettings(), loadWorkspacePreferences({ fill: true })]);
+  return home ? loadDay() : loadRows();
 }
 
 const integrationServices = [
@@ -607,3 +617,5 @@ byId("editor").addEventListener("close", () => { state.editing = null; });
 request("/api/session").then(showSession).catch(() => {
   showNotice("Не удалось проверить сессию. Проверьте локальный сервер и обновите страницу.");
 });
+
+byId("contacts-tab")?.addEventListener("click", () => void setSection("contacts"));

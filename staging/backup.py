@@ -44,6 +44,10 @@ def copy_workspace(source, destination, *, restore=False):
                     snapshot.execute("DELETE FROM links")
                     snapshot.execute("DELETE FROM sessions")
                     if snapshot.execute(
+                        "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='web_preferences'"
+                    ).fetchone():
+                        snapshot.execute("UPDATE web_preferences SET device=NULL, device_until=0")
+                    if snapshot.execute(
                         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='web_google_state'"
                     ).fetchone():
                         snapshot.execute("DELETE FROM web_google_state")

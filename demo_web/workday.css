@@ -92,3 +92,19 @@
 .task-group-heading button::before { content: "› "; }
 .task-group-heading button[aria-expanded="true"]::before { content: "⌄ "; }
 .workflow-table tr[hidden] { display: none; }
+
+#production-today { color: var(--muted); font-size: .9rem; margin: -.2rem 0 .65rem; }
+.production-day-label { display: block; font-size: .72rem; font-weight: 500; line-height: 1.15; overflow-wrap: anywhere; }
+.calendar-day-off h2 { background: #f0e9ec; }
+.calendar-day-off { background-color: #f4edf030; }
+.calendar-settings { padding: 1rem; }
+.calendar-settings form { max-width: 30rem; }
+.calendar-settings button { margin-top: .75rem; }
+#calendar-settings-feedback { margin: .5rem 0 0; color: var(--muted); }
+.calendar-grid section {
+  --calendar-header-height: 3.75rem;
+  grid-template-rows: var(--calendar-header-height) repeat(var(--calendar-slots, 40), minmax(12px, auto));
+  background-position: 0 var(--calendar-header-height);
+}
+.calendar-grid section h2 { padding-top: .4rem; }
+.production-day-label { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }

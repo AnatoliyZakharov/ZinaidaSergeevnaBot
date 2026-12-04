@@ -61,6 +61,38 @@ class DemoTests(unittest.IsolatedAsyncioTestCase):
         data = await self.request("GET", "/api/workspace", token=cookie.value, **headers)
         self.assertEqual(len((await data.json())["protocols"]), 3)
 
+    async def test_calendar_preference_survives_relogin_and_stays_private(self):
+        domain = "preview.example.test"
+        boundary = {"origin": "https://" + domain, "host": domain}
+        self.client = TestClient(TestServer(create_app(self.workspace, boundary["origin"], private_preview=True)))
+        await self.client.start_server()
+        self.addAsyncCleanup(self.client.close)
+
+        async def sign_in(data):
+            result = await self.request("POST", "/api/email/login", data=data, **boundary)
+            self.assertEqual(result.status, 200)
+            token = result.cookies[COOKIE].value
+            status = await self.request("GET", "/api/session", token=token, **boundary)
+            return token, (await status.json())["csrf"]
+
+        first = {"email": "calendar-a@example.test", "password": "synthetic-calendar-a-only"}
+        second = {"email": "calendar-b@example.test", "password": "synthetic-calendar-b-only"}
+        for profile in (first, second):
+            self.workspace.logout(self.workspace.email_auth(**profile, register=True))
+        token, csrf = await sign_in(first)
+        updated = await self.request("POST", "/api/calendar-settings", token=token, csrf=csrf,
+                                     data={"region": "Саратовская область"}, **boundary)
+        self.assertEqual(updated.status, 200)
+        self.assertEqual((await self.request("POST", "/api/logout", token=token, csrf=csrf,
+                                             data={}, **boundary)).status, 200)
+        repeat, _ = await sign_in(first)
+        other, _ = await sign_in(second)
+        path = "/api/production-calendar?start=2027-05-11&days=1"
+        for active, label in ((repeat, "Радоница"), (other, "Рабочий день")):
+            result = await self.request("GET", path, token=active, **boundary)
+            self.assertEqual(result.status, 200)
+            self.assertEqual((await result.json())["days"][0]["label"], label)
+
     async def login(self, actor):
         start = await self.request("POST", "/api/link/start", data={"actor": actor})
         self.assertEqual(start.status, 200)

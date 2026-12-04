@@ -9,3 +9,6 @@
 !demo_web/**
 !staging/
 !staging/backup.py
+!production_calendar.py
+!calendar_data/
+!calendar_data/**

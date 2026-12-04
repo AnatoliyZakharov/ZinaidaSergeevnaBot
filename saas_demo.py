@@ -9,6 +9,7 @@ import tempfile
 import ssl
 import time
 from collections import defaultdict, deque
+from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -17,6 +18,7 @@ from telegram.ext import CommandHandler
 
 import demo_otp
 import demo_workflows
+import production_calendar
 from demo_core import Rejected, SESSION_SECONDS, Workspace
 
 ASSETS = Path(__file__).with_name("demo_web")
@@ -74,6 +76,8 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False):
     if neuroday:
         demo_otp.prepare(workspace)
         demo_workflows.prepare(workspace)
+        production_calendar.prepare(workspace)
+    calendar = production_calendar.Calendar(Path(workspace.path).parent) if neuroday else None
     otp_key = secrets.token_bytes(32)
     host = origin.removeprefix("https://")
     windows = defaultdict(deque)
@@ -247,6 +251,32 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False):
             item_id = demo_workflows.task(workspace, account, action, data)
         return web.json_response({"id": item_id})
 
+    async def calendar_settings(request):
+        account, _, _ = authenticate(request, mutation=request.method == "POST")
+        if request.method == "POST":
+            payload = await body(request)
+            if set(payload) != {"region"} or not isinstance(payload["region"], str):
+                raise Rejected(400, "Укажите регион.")
+            region = production_calendar.preference(workspace, account, payload["region"])
+        else:
+            region = production_calendar.preference(workspace, account)
+        return web.json_response({"region": region, "regions": production_calendar.REGIONS})
+
+    async def production_days(request):
+        account, _, _ = authenticate(request)
+        try:
+            if len(request.query) != 2 or set(request.query) != {"start", "days"}:
+                raise ValueError
+            start = production_calendar.iso(request.query["start"])
+            count = int(request.query["days"])
+            if not 1 <= count <= 14:
+                raise ValueError
+            production_calendar.iso((start + timedelta(days=count - 1)).isoformat())
+        except ValueError:
+            raise Rejected(400, "Укажите дату начала и период от 1 до 14 дней.") from None
+        region = production_calendar.preference(workspace, account)
+        return web.json_response(calendar.range(start, count, region))
+
     def asset(name):
         async def handler(_):
             return web.FileResponse(ASSETS / name)
@@ -257,6 +287,10 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False):
         app.router.add_get("/entry.css", asset("entry.css"))
         app.router.add_get("/workday.css", asset("workday.css"))
         app.router.add_get("/workflow.js", asset("workflow.js"))
+        app.router.add_get("/production-calendar.js", asset("production-calendar.js"))
+        app.router.add_get("/api/production-calendar", production_days)
+        app.router.add_get("/api/calendar-settings", calendar_settings)
+        app.router.add_post("/api/calendar-settings", calendar_settings)
         app.router.add_get("/api/workspace", workflow_snapshot)
         app.router.add_post("/api/workspace/{action:meeting|create|edit|verify|delete|status}", workflow_command)
         for image_name in ("img.png", "imgWindowControl.svg", "imgWindowControl1.svg",

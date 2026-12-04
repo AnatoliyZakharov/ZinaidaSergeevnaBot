@@ -11,6 +11,7 @@
   <script src="/app.js" defer></script>
   <script src="/entry.js" defer></script>
   <script src="/workflow.js" defer></script>
+  <script src="/production-calendar.js" defer></script>
 </head>
 <body>
   <header class="topbar">
@@ -102,7 +103,7 @@
         <button id="protocols-tab" type="button" aria-pressed="false"><img src="/workday/imgIconDoc.svg" alt="" width="25" height="25">Протоколы</button>
         <section id="protocol-navigation" hidden><h2>Совещания</h2><div id="protocol-filters"></div></section>
         <button class="nav-secondary" type="button" disabled><img src="/workday/imgIconMoney.svg" alt="" width="25" height="25">Счета</button>
-        <button type="button" disabled><img src="/workday/imgIconSettings.svg" alt="" width="25" height="25">Настройки</button>
+        <button id="settings-tab" type="button" aria-pressed="false"><img src="/workday/imgIconSettings.svg" alt="" width="25" height="25">Настройки</button>
       </nav>
       <div class="workspace-main">
       <div class="workday-heading">
@@ -117,6 +118,7 @@
         <p id="today-label" class="today-label"></p>
       </div>
       <div id="day-overview">
+        <p id="production-today" hidden></p>
         <section class="day-card">
           <h2>Расписание дня</h2>
           <ul id="day-events" class="day-list"></ul>
@@ -140,6 +142,7 @@
           <strong id="calendar-range" aria-live="polite"></strong>
           <button type="button" class="quiet workflow-create" id="create-meeting">+ Создать</button>
         </div>
+        <p id="production-coverage" class="day-empty" hidden></p>
         <div class="calendar-scroll"><div class="calendar-grid" id="calendar-grid"></div></div>
       </section>
       <section id="task-view" aria-label="Мои задачи" hidden>
@@ -160,6 +163,16 @@
           </details>
         </div>
         <div id="task-groups"></div>
+      </section>
+      <section id="settings-view" aria-label="Настройки" hidden>
+        <div class="day-card calendar-settings">
+          <form id="calendar-settings-form">
+            <label class="field" for="calendar-region">Регион производственного календаря</label>
+            <select id="calendar-region" disabled></select>
+            <button type="submit" id="save-calendar-region" class="quiet" disabled>Сохранить</button>
+            <p id="calendar-settings-feedback" role="status"></p>
+          </form>
+        </div>
       </section>
       <section id="protocol-view" aria-label="Протоколы" hidden>
         <label class="inline-check"><input id="include-completed" type="checkbox">Показывать выполненные</label>

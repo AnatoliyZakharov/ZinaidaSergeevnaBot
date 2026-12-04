@@ -6,6 +6,9 @@ on:
       - 'demo_web/**'
       - 'demo_core.py'
       - 'demo_otp.py'
+      - 'production_calendar.py'
+      - 'calendar_data/**'
+      - 'test_production_calendar.py'
       - 'demo_workflows.py'
       - 'saas_demo.py'
       - 'my_tasks.py'
@@ -33,7 +36,7 @@ jobs:
           bash -n staging/prepare.sh
           bash -n staging/check_egress.sh
           bash -n staging/release-neuroday-selectel.sh
-          python -m unittest -v test_demo_otp test_saas_demo test_staging_backup test_demo_workflows
+          python -m unittest -v test_demo_otp test_saas_demo test_staging_backup test_demo_workflows test_production_calendar
       - name: Validate Selectel Compose configuration
         working-directory: staging
         run: |

@@ -71,6 +71,37 @@ def check_space_filters(page, origin):
     assert page.request.get(origin + "/api/workspace").json() == original
 
 
+def check_production_calendar(page, origin):
+    page.locator("#settings-tab").click()
+    region = page.locator("#calendar-region")
+    expect(region).to_have_value("Россия — федеральный календарь")
+    region.select_option("Саратовская область")
+    page.locator("#save-calendar-region").click()
+    expect(page.locator("#calendar-settings-feedback")).to_have_text("Регион сохранён.")
+    query = origin + "/api/production-calendar?start=2026-04-21&days=1"
+    assert page.request.get(query).json()["days"][0]["label"] == "Радоница"
+    assert page.request.get(origin + "/api/production-calendar?start=2026-12-31&days=2").json()["days"][1]["date"] == "2027-01-01"
+    assert page.request.get(origin + "/api/production-calendar?start=invalid&days=500").status == 400
+    assert page.request.post(origin + "/api/calendar-settings",
+                             headers={"Origin": origin}, data={"region": "Москва"}).status == 403
+
+    page.clock.set_fixed_time(datetime(2026, 4, 21, 12))
+    page.locator("#home-tab").click()
+    expect(page.locator("#production-today")).to_have_text("Радоница")
+    page.locator("#schedule-tab").click()
+    page.locator("#calendar-today").click()
+    holiday = page.locator('[data-production-date="2026-04-21"]')
+    expect(holiday.get_by_text("Радоница")).to_be_visible()
+    page.locator("#space-work").uncheck()
+    page.locator("#space-personal").uncheck()
+    expect(holiday.get_by_text("Радоница")).to_be_visible()
+
+    with page.expect_response(lambda response: response.url.endswith("/api/logout")) as logout:
+        page.locator("#logout").click()
+    assert logout.value.status == 200
+    assert page.request.get(query).status == 401
+
+
 def check(browser, origin, mailbox):
     page = browser.new_page(ignore_https_errors=True, viewport={"width": 1648, "height": 928})
     page.goto(origin)
@@ -161,6 +192,7 @@ def check(browser, origin, mailbox):
         checkbox.uncheck()
     assert reopened.value.status == 200
     expect(checkbox).not_to_be_checked()
+    check_production_calendar(page, origin)
 
 
 def main():
@@ -199,7 +231,7 @@ def main():
                     check(browser, origin, mailbox)
             finally:
                 server.terminate()
-    print("PASS space filters, grouping, source and search, inline editor and cross-view status")
+    print("PASS space filters, grouping, source and search, inline editor, cross-view status and production calendar")
 
 
 if __name__ == "__main__":

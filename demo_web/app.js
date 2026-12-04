@@ -187,6 +187,7 @@ async function loadDay() {
     const instant = new Date();
     const day = fullDay.format(instant);
     byId("today-label").textContent = day.charAt(0).toUpperCase() + day.slice(1);
+    if (typeof addProductionToday === "function") void addProductionToday(instant);
     const upcoming = calendar.items.find((item) => new Date(item.starts_at) >= instant);
     byId("next-meeting").textContent = upcoming
       ? eventTime.format(new Date(upcoming.starts_at)) + " · " + upcoming.title
@@ -265,6 +266,7 @@ function renderCalendar(items) {
     const panel = document.createElement("section");
     const title = document.createElement("h2");
     title.textContent = calendarColumn.format(dates);
+    if (typeof productionDate === "function") title.dataset.productionDate = productionDate(dates);
     panel.append(title);
     const slots = new Map();
     for (const item of visible) {
@@ -296,6 +298,7 @@ function renderCalendar(items) {
   }
   day.setDate(day.getDate() - 1);
   byId("calendar-range").textContent = `${calendarDate.format(monday)} — ${calendarDate.format(day)} ${day.getFullYear()}`;
+  if (typeof addProductionWeek === "function") void addProductionWeek(monday, grid);
 }
 
 for (const [id, delta] of [["calendar-today", 0], ["calendar-prev", -7], ["calendar-next", 7]]) {
@@ -312,13 +315,14 @@ function setSection(section) {
   state.section = section;
   const home = section === "home";
   const tasks = section === "tasks";
+  const settings = section === "settings";
   byId("home-tab").setAttribute("aria-pressed", String(home));
   byId("tasks-tab").setAttribute("aria-pressed", String(tasks));
   byId("schedule-tab").setAttribute("aria-pressed", String(section === "schedule"));
   byId("workspace-heading").textContent = home ? "Мой день" : tasks ? "Поручения" : "Календарь";
   byId("day-overview").hidden = !home;
   if (byId("workspace-filters")) {
-    byId("workspace-filters").hidden = section === "protocols";
+    byId("workspace-filters").hidden = settings || section === "protocols";
     byId("create-task").hidden = !tasks;
     byId("today-label").hidden = !home;
   }
@@ -326,17 +330,19 @@ function setSection(section) {
   if (calendar) calendar.hidden = section !== "schedule";
   if (byId("task-view")) {
     byId("task-view").hidden = !tasks;
+    byId("settings-view").hidden = !settings;
+    byId("settings-tab").setAttribute("aria-pressed", String(settings));
     byId("protocol-view").hidden = section !== "protocols";
     byId("protocol-navigation").hidden = section !== "protocols";
     byId("protocols-tab").setAttribute("aria-pressed", String(section === "protocols"));
     byId("workspace-heading").textContent = home ? "Мой день" : tasks ? "Мои задачи" :
-      section === "protocols" ? "Протоколы" : "Календарь";
+      settings ? "Настройки" : section === "protocols" ? "Протоколы" : "Календарь";
   }
-  byId("records").hidden = home || Boolean(calendar && ["schedule", "tasks", "protocols"].includes(section));
+  byId("records").hidden = home || settings || Boolean(calendar && ["schedule", "tasks", "protocols"].includes(section));
   byId("detail-heading").textContent = tasks ? "Статус" : "Начало";
   byId("status-field").hidden = !tasks;
   showNotice("");
-  return home ? loadDay() : loadRows();
+  return settings ? loadCalendarSettings() : home ? loadDay() : loadRows();
 }
 
 function openEditor(item) {

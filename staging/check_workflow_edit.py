@@ -5,11 +5,69 @@ import subprocess
 import sys
 import tempfile
 import time
+from datetime import datetime, timedelta
 import urllib.error
 import urllib.request
 from pathlib import Path
 
 from playwright.sync_api import expect, sync_playwright
+
+
+def check_space_filters(page, origin):
+    session = page.request.get(origin + "/api/session").json()
+    headers = {"Origin": origin, "X-CSRF-Token": session["csrf"]}
+    instant = datetime.now().replace(hour=12, minute=0, second=0, microsecond=0)
+    for category in ("work", "personal"):
+        title = "Filter " + category
+        assert page.request.post(origin + "/api/workspace/create", headers=headers, data={
+            "title": title, "visibility": category, "due": instant.date().isoformat(),
+        }).status == 200
+        assert page.request.post(origin + "/api/workspace/meeting", headers=headers, data={
+            "title": "Meeting " + category, "visibility": category,
+            "starts_at": instant.isoformat(timespec="minutes"),
+            "ends_at": (instant + timedelta(hours=1)).isoformat(timespec="minutes"),
+        }).status == 200
+    original = page.request.get(origin + "/api/workspace").json()
+    work = page.get_by_role("checkbox", name="Рабочее", exact=True)
+    personal = page.get_by_role("checkbox", name="Личное", exact=True)
+    expect(work).to_be_checked()
+    expect(personal).to_be_checked()
+    for section, container, kind in (("home", "#day-tasks", "Filter"),
+                                     ("schedule", "#calendar-grid", "Meeting"),
+                                     ("tasks", "#task-groups", "Filter")):
+        page.locator(f"#{section}-tab").click()
+        listing = page.locator(container)
+        for work_on, personal_on in ((True, True), (True, False), (False, True), (False, False)):
+            work.set_checked(work_on)
+            personal.set_checked(personal_on)
+            for label, enabled in (("work", work_on), ("personal", personal_on)):
+                task = listing.get_by_text(f"{kind} {label}", exact=True)
+                if enabled:
+                    expect(task).to_be_visible()
+                else:
+                    expect(task).to_have_count(0)
+        work.check()
+        personal.check()
+    page.locator("#task-filters summary").click()
+    page.locator("#task-grouping").select_option("source")
+    assert not page.locator("#task-filters").evaluate("(node) => node.open")
+    expect(page.locator("#task-grouping-label")).to_have_text("Группировка: по источнику")
+    group = page.locator("#task-groups").get_by_role("button", name="Neuroday", exact=True)
+    group.click()
+    expect(group).to_have_attribute("aria-expanded", "false")
+    expect(page.locator("#task-groups").get_by_text("Filter personal", exact=True)).to_be_hidden()
+    group.click()
+    expect(page.locator("#task-groups").get_by_text("Filter personal", exact=True)).to_be_visible()
+    page.locator("#task-filters summary").click()
+    page.locator("#task-source").select_option("MYmeet")
+    expect(page.locator("#task-groups").get_by_text("Filter personal", exact=True)).to_have_count(0)
+    page.locator("#task-source").select_option("")
+    page.locator("#task-grouping").select_option("due")
+    expect(page.locator("#task-grouping-label")).to_have_text("По срокам")
+    page.locator("#task-search").fill("Filter personal")
+    expect(page.locator("#task-groups").get_by_text("Filter work", exact=True)).to_have_count(0)
+    expect(page.locator("#task-groups").get_by_text("Filter personal", exact=True)).to_be_visible()
+    page.locator("#task-search").fill("")
 
 
 def check(browser, origin, mailbox):
@@ -25,6 +83,7 @@ def check(browser, origin, mailbox):
     page.get_by_role("button", name="Выбрать внешность").click()
     page.get_by_role("button", name="Продолжить").click()
     page.get_by_role("button", name="Готово").click()
+    check_space_filters(page, origin)
     page.locator("#tasks-tab").click()
     page.get_by_role("button", name="Требует верификации").click()
     page.get_by_role("button", name="Проверить").first.click()
@@ -139,7 +198,7 @@ def main():
                     check(browser, origin, mailbox)
             finally:
                 server.terminate()
-    print("PASS protocol fields, inline editing, conflict review, offline draft and cross-view status")
+    print("PASS space filters, grouping, source and search, inline editor and cross-view status")
 
 
 if __name__ == "__main__":

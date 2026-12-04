@@ -165,11 +165,23 @@ async function changeDayTask(item, checkbox) {
   if (state.section === "home" && state.csrf) await loadDay();
 }
 
+function visibleSpace(item) {
+  const category = item.visibility === "work" ? "work" : "personal";
+  return byId("space-" + category)?.checked ?? true;
+}
+
+for (const id of ["space-work", "space-personal"]) {
+  byId(id)?.addEventListener("change", () => {
+    if (state.section === "home") void loadDay();
+    else void loadRows();
+  });
+}
+
 async function loadDay() {
   const version = ++state.dayVersion;
   try {
     const [calendar, tasks] = byId("workspace-portrait")
-      ? await request("/api/workday").then(({ schedule, tasks }) => [{ items: schedule }, { items: tasks }])
+      ? await request("/api/workspace").then(({ schedule, tasks }) => [{ items: schedule.filter(visibleSpace) }, { items: tasks.filter(visibleSpace) }])
       : await Promise.all([request("/api/schedule"), request("/api/tasks")]);
     if (version !== state.dayVersion) return;
     const instant = new Date();
@@ -233,7 +245,7 @@ function renderCalendar(items) {
   weekEnd.setDate(weekEnd.getDate() + 7);
   const visible = items.filter(item => {
     const start = new Date(item.starts_at);
-    return start >= monday && start < weekEnd;
+    return visibleSpace(item) && start >= monday && start < weekEnd;
   });
   const firstHour = Math.min(8, ...visible.map(item => new Date(item.starts_at).getHours()));
   const lastHour = Math.max(18, ...visible.map(item => new Date(item.starts_at).getHours() + 1));
@@ -305,6 +317,11 @@ function setSection(section) {
   byId("schedule-tab").setAttribute("aria-pressed", String(section === "schedule"));
   byId("workspace-heading").textContent = home ? "Мой день" : tasks ? "Поручения" : "Календарь";
   byId("day-overview").hidden = !home;
+  if (byId("workspace-filters")) {
+    byId("workspace-filters").hidden = section === "protocols";
+    byId("create-task").hidden = !tasks;
+    byId("today-label").hidden = !home;
+  }
   const calendar = byId("calendar-view");
   if (calendar) calendar.hidden = section !== "schedule";
   if (byId("task-view")) {

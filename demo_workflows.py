@@ -12,6 +12,9 @@ def prepare(workspace):
             event INTEGER PRIMARY KEY REFERENCES schedule(id) ON DELETE CASCADE,
             ends_at TEXT NOT NULL, attendees TEXT NOT NULL, venue TEXT NOT NULL,
             description TEXT NOT NULL)""")
+        db.execute("""CREATE TABLE IF NOT EXISTS demo_meeting_spaces (
+            event INTEGER PRIMARY KEY REFERENCES schedule(id) ON DELETE CASCADE,
+            visibility TEXT NOT NULL CHECK(visibility IN ('personal','work')))""")
         db.execute("""CREATE TABLE IF NOT EXISTS demo_task_details (
             task INTEGER PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
             due TEXT NOT NULL, assigner TEXT NOT NULL, source TEXT NOT NULL,
@@ -53,8 +56,10 @@ def snapshot(workspace, account):
         db.execute("BEGIN")
         space = workspace.actor(db, account)["space"]
         schedule = [dict(row) for row in db.execute("""
-            SELECT s.id,s.title,s.starts_at,s.version,d.ends_at,d.attendees,d.venue,d.description
+            SELECT s.id,s.title,s.starts_at,s.version,d.ends_at,d.attendees,d.venue,d.description,
+                   COALESCE(ms.visibility,'personal') AS visibility
             FROM schedule s LEFT JOIN demo_meeting_details d ON d.event=s.id
+            LEFT JOIN demo_meeting_spaces ms ON ms.event=s.id
             WHERE s.space=? ORDER BY s.starts_at,s.id""", (space,))]
         tasks = [dict(row) for row in db.execute("""
             SELECT t.id,t.title,t.status,t.version,COALESCE(d.due,'') AS due,
@@ -92,9 +97,14 @@ def meeting(workspace, account, data):
     with workspace.connect(write=True) as db:
         space = workspace.actor(db, account)["space"]
         if item_id is None:
+            visibility = data.get("visibility", "personal")
+            if visibility not in ("personal", "work"):
+                raise Rejected(400, "Недопустимый контекст.")
             item_id = db.execute("""
                 INSERT INTO schedule(space,title,starts_at,external_id) VALUES(?,?,?,?) RETURNING id""",
                 (space, title, start, "neuroday:" + uuid4().hex)).fetchone()[0]
+            db.execute("INSERT INTO demo_meeting_spaces(event,visibility) VALUES(?,?)",
+                       (item_id, visibility))
         else:
             existing = row_for_update(db, "schedule", space, item_id, data.get("version"))
             detail = db.execute("SELECT ends_at FROM demo_meeting_details WHERE event=?", (item_id,)).fetchone()

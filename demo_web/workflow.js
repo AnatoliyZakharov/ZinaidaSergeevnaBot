@@ -1,6 +1,6 @@
 "use strict";
 
-const workflow = { data: null, tab: "current", protocol: "" };
+const workflow = { data: null, tab: "current", protocol: "", collapsed: new Set() };
 const pendingStatus = "Требует верификации";
 const doneStatus = "Выполнено";
 const workflowDialog = byId("workflow-dialog");
@@ -13,6 +13,8 @@ function displayTaskDate(value) {
 function clearWorkflow() {
   workflow.data = null;
   workflow.protocol = "";
+  workflow.collapsed.clear();
+  byId("space-work").checked = byId("space-personal").checked = true;
   for (const id of ["task-groups", "protocol-groups", "protocol-filters", "calendar-grid"]) {
     byId(id).replaceChildren();
   }
@@ -89,7 +91,8 @@ function showMeetingEditor(item = null) {
     field("Место / сервис", "venue", item?.venue),
     field("Описание", "description", item?.description, "textarea"),
   ], [control("Сохранить", null, { submit: true })],
-  (values) => sendWorkflow("meeting", { ...values, id: item?.id, version: item?.version }));
+  (values) => sendWorkflow("meeting", { ...values, id: item?.id, version: item?.version,
+    visibility: !item && byId("space-work").checked && !byId("space-personal").checked ? "work" : undefined }));
 }
 
 function openMeeting(item) {
@@ -309,6 +312,12 @@ function table(columns, rows) {
     headerRow.append(label);
   }
   head.append(headerRow);
+  result.append(head, tableBody(rows));
+  wrapper.append(result);
+  return wrapper;
+}
+
+function tableBody(rows) {
   const body = element("tbody");
   for (const values of rows) {
     const row = element("tr");
@@ -319,9 +328,38 @@ function table(columns, rows) {
     }
     body.append(row);
   }
-  result.append(head, body);
-  wrapper.append(result);
-  return wrapper;
+  return body;
+}
+
+function dueGroup(due, today, tomorrow) {
+  if (!due) return ["3", "Без срока"];
+  if (due < today) return ["0", "Просроченные"];
+  if (due === today) return ["1", "Сегодня"];
+  if (due === tomorrow) return ["2", "Завтра"];
+  return ["2:" + due, displayTaskDate(due)];
+}
+
+function taskGroupBody(columns, key, label, rows) {
+  const body = tableBody(rows);
+  const heading = element("tr");
+  heading.className = "task-group-heading";
+  const cell = element("th");
+  cell.colSpan = columns;
+  const update = () => {
+    const open = !workflow.collapsed.has(key);
+    button.setAttribute("aria-expanded", String(open));
+    for (const row of body.rows) if (row !== heading) row.hidden = !open;
+  };
+  const button = control(label, () => {
+    if (!workflow.collapsed.delete(key)) workflow.collapsed.add(key);
+    update();
+  });
+  button.setAttribute("aria-label", label);
+  cell.append(button);
+  heading.append(cell);
+  body.prepend(heading);
+  update();
+  return body;
 }
 
 function renderTasks() {
@@ -332,25 +370,38 @@ function renderTasks() {
   const search = byId("task-search").value.trim().toLowerCase();
   const source = byId("task-source").value;
   const groups = new Map();
+  const bySource = byId("task-grouping").value === "source";
+  const date = new Date();
+  const today = localTimestamp(date).slice(0, 10);
+  date.setDate(date.getDate() + 1);
+  const tomorrow = localTimestamp(date).slice(0, 10);
+  const sourceOrder = ["Google Tasks", "Telegram", "MYmeet", "Neuroday"];
   for (const item of workflow.data.tasks) {
-    if ((!byId("show-personal-tasks").checked && item.visibility === "personal")
-        || source && item.source !== source || !item.title.toLowerCase().includes(search)) continue;
+    if (!visibleSpace(item) || source && item.source !== source || !item.title.toLowerCase().includes(search)) continue;
     if (workflow.tab === "current" && item.status !== "В работе"
         || workflow.tab === "pending" && item.status !== pendingStatus
         || workflow.tab === "undated" && (item.due || item.status !== "В работе")) continue;
-    const group = byId("task-grouping").value === "source" ? item.source : item.due || "Без срока";
-    if (!groups.has(group)) groups.set(group, []);
-    groups.get(group).push([statusCheck(item), taskTitle(item), displayTaskDate(item.due),
+    const rank = sourceOrder.indexOf(item.source);
+    const [key, label] = bySource
+      ? [(rank < 0 ? sourceOrder.length : rank) + ":" + item.source, item.source]
+      : dueGroup(item.due, today, tomorrow);
+    if (!groups.has(key)) groups.set(key, { label, rows: [] });
+    groups.get(key).rows.push([statusCheck(item), taskTitle(item), displayTaskDate(item.due),
       item.assigner || "—", item.source, taskActions(item)]);
   }
-  for (const [group, rows] of groups) {
-    const details = element("details");
-    details.className = "table-group";
-    details.open = true;
-    details.append(element("summary", group), table(["Статус","Задача","Срок","Поручитель","Источник","Действия"], rows));
-    target.append(details);
+  if (!groups.size) {
+    target.append(element("p", "Подходящих задач пока нет."));
+    return;
   }
-  if (!groups.size) target.append(element("p", "Подходящих задач пока нет."));
+  const columns = ["Статус","Задача","Срок","Поручитель","Источник","Действия"];
+  const wrapper = table(columns, []);
+  const result = wrapper.querySelector("table");
+  result.tBodies[0].remove();
+  for (const key of [...groups.keys()].sort()) {
+    const { label, rows } = groups.get(key);
+    result.append(taskGroupBody(columns.length, (bySource ? "source:" : "due:") + key, label, rows));
+  }
+  target.append(wrapper);
 }
 
 function renderProtocols() {
@@ -411,9 +462,21 @@ byId("create-meeting").addEventListener("click", () => showMeetingEditor());
 byId("create-task").addEventListener("click", () => showTaskEditor());
 byId("protocols-tab").addEventListener("click", () => { workflow.protocol = ""; void setSection("protocols"); });
 byId("include-completed").addEventListener("change", renderProtocols);
-for (const id of ["show-personal-tasks", "task-search", "task-source", "task-grouping"]) {
+for (const id of ["task-search", "task-source"]) {
   byId(id).addEventListener("input", renderTasks);
 }
+byId("task-grouping").addEventListener("change", () => {
+  byId("task-grouping-label").textContent = byId("task-grouping").value === "source"
+    ? "Группировка: по источнику" : "По срокам";
+  byId("task-filters").open = false;
+  renderTasks();
+});
+byId("task-filters").addEventListener("keydown", event => {
+  if (event.key === "Escape" && byId("task-filters").open) {
+    byId("task-filters").open = false;
+    byId("task-filters").querySelector("summary").focus();
+  }
+});
 for (const button of document.querySelectorAll("[data-task-tab]")) {
   button.addEventListener("click", () => {
     workflow.tab = button.dataset.taskTab;

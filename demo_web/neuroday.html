@@ -106,11 +106,14 @@
       </nav>
       <div class="workspace-main">
       <div class="workday-heading">
-        <div class="space-switch" aria-label="Пространство">
-          <button type="button" disabled title="Рабочее пространство пока недоступно">Рабочее</button>
-          <span>Личное</span>
+        <div class="space-filters" id="workspace-filters" role="group" aria-label="Пространство">
+          <label class="inline-check"><input id="space-work" type="checkbox" checked>Рабочее</label>
+          <label class="inline-check"><input id="space-personal" type="checkbox" checked>Личное</label>
         </div>
-        <h1 id="workspace-heading">Мой день</h1>
+        <div class="workspace-title">
+          <h1 id="workspace-heading">Мой день</h1>
+          <button id="create-task" type="button" class="quiet workflow-create" hidden>+ Создать</button>
+        </div>
         <p id="today-label" class="today-label"></p>
       </div>
       <div id="day-overview">
@@ -140,22 +143,21 @@
         <div class="calendar-scroll"><div class="calendar-grid" id="calendar-grid"></div></div>
       </section>
       <section id="task-view" aria-label="Мои задачи" hidden>
-        <div class="workflow-toolbar">
-          <label class="inline-check"><input id="show-personal-tasks" type="checkbox">Показывать личные задачи</label>
-          <button id="create-task" type="button" class="quiet workflow-create">+ Создать</button>
-        </div>
         <div class="workflow-tabs" aria-label="Вкладки задач">
           <button type="button" data-task-tab="current" aria-pressed="true">Текущие</button>
           <button type="button" data-task-tab="pending" aria-pressed="false">Требует верификации</button>
           <button type="button" data-task-tab="undated" aria-pressed="false">Без срока</button>
           <button type="button" data-task-tab="all" aria-pressed="false">Все</button>
         </div>
-        <div class="workflow-toolbar">
+        <div class="workflow-toolbar task-toolbar">
           <input id="task-search" type="search" aria-label="Поиск задач" placeholder="Поиск задач">
-          <details class="task-filter"><summary>Фильтры</summary>
-            <label>Источник <select id="task-source"><option value="">Все источники</option><option>MYmeet</option><option>Neuroday</option><option>Telegram</option><option>Google Tasks</option></select></label>
+          <details class="task-filter" id="task-filters">
+            <summary aria-label="Фильтры и группировка задач"><span id="task-grouping-label">По срокам</span></summary>
+            <div class="task-filter-menu">
+              <label>Группировка <select id="task-grouping"><option value="due">По срокам</option><option value="source">По источнику</option></select></label>
+              <label>Источник <select id="task-source"><option value="">Все источники</option><option>Google Tasks</option><option>Telegram</option><option>MYmeet</option><option>Neuroday</option></select></label>
+            </div>
           </details>
-          <select id="task-grouping" aria-label="Группировка задач"><option value="due">Группировка: по дате</option><option value="source">Группировка: по источнику</option></select>
         </div>
         <div id="task-groups"></div>
       </section>

@@ -75,3 +75,20 @@
 .workflow-table tr[data-editing] input:not([type="checkbox"]) { width: 100%; min-width: 6rem; }
 .workflow-table tr[data-editing] form { flex-wrap: wrap; }
 .workflow-table .row-edit-feedback { flex-basis: 100%; min-width: 10rem; white-space: normal; }
+
+.space-filters { display: flex; flex-wrap: wrap; gap: .45rem 3rem; margin-bottom: .9rem; }
+.space-filters[hidden], .workspace-title > [hidden] { display: none; }
+.space-filters label { color: var(--ink); }
+.workspace-title { display: flex; align-items: center; justify-content: space-between; gap: .75rem; }
+.task-toolbar { justify-content: space-between; }
+.task-toolbar input[type="search"] { flex: 0 1 38%; min-width: 9rem; }
+.task-filter { width: min(17rem, 100%); }
+.task-filter summary { background: white; list-style: none; }
+.task-filter summary::-webkit-details-marker { display: none; }
+.task-filter summary::after { content: " ▾"; }
+.task-filter-menu { position: absolute; top: 100%; right: 0; width: 100%; padding: .55rem; background: white; border: 1px solid var(--line); border-radius: .4rem; z-index: 2; }
+.task-filter-menu label { position: static; border: 0; gap: .25rem; padding: .25rem; }
+.task-group-heading .quiet { padding: 0; border: 0; background: transparent; min-height: 0; color: var(--ink); font-weight: 650; }
+.task-group-heading button::before { content: "› "; }
+.task-group-heading button[aria-expanded="true"]::before { content: "⌄ "; }
+.workflow-table tr[hidden] { display: none; }

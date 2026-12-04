@@ -95,8 +95,6 @@
 
 #production-today { color: var(--muted); font-size: .9rem; margin: -.2rem 0 .65rem; }
 .production-day-label { display: block; font-size: .72rem; font-weight: 500; line-height: 1.15; overflow-wrap: anywhere; }
-.calendar-day-off h2 { background: #f0e9ec; }
-.calendar-day-off { background-color: #f4edf030; }
 .calendar-settings { padding: 1rem; }
 .calendar-settings form { max-width: 30rem; }
 .calendar-settings button { margin-top: .75rem; }
@@ -108,3 +106,6 @@
 }
 .calendar-grid section h2 { padding-top: .4rem; }
 .production-day-label { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+
+.calendar-grid .calendar-day-off { background-color: #fbeef0; }
+.calendar-grid .calendar-day-off h2 { background-color: #f6e0e5; }

@@ -16,6 +16,9 @@ def prepare(workspace):
             task INTEGER PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
             due TEXT NOT NULL, assigner TEXT NOT NULL, source TEXT NOT NULL,
             visibility TEXT NOT NULL, protocol INTEGER REFERENCES demo_protocols(id))""")
+        db.execute("""CREATE TABLE IF NOT EXISTS demo_task_assignees (
+            task INTEGER PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+            assignee TEXT NOT NULL)""")
         db.execute("""CREATE TABLE IF NOT EXISTS demo_protocols (
             id INTEGER PRIMARY KEY, space INTEGER NOT NULL REFERENCES spaces(id),
             series TEXT NOT NULL, title TEXT NOT NULL, organizer TEXT NOT NULL, meeting_date TEXT NOT NULL,
@@ -55,9 +58,11 @@ def snapshot(workspace, account):
             WHERE s.space=? ORDER BY s.starts_at,s.id""", (space,))]
         tasks = [dict(row) for row in db.execute("""
             SELECT t.id,t.title,t.status,t.version,COALESCE(d.due,'') AS due,
-                   COALESCE(d.assigner,'') AS assigner,COALESCE(d.source,'Neuroday') AS source,
+                   COALESCE(d.assigner,'') AS assigner,COALESCE(a.assignee,'') AS assignee,
+                   COALESCE(d.source,'Neuroday') AS source,
                    COALESCE(d.visibility,'personal') AS visibility,p.id AS protocol
             FROM tasks t LEFT JOIN demo_task_details d ON d.task=t.id
+            LEFT JOIN demo_task_assignees a ON a.task=t.id
             LEFT JOIN demo_protocols p ON p.id=d.protocol AND p.space=t.space
             WHERE t.space=? ORDER BY t.id""", (space,))]
         protocols = [dict(row) for row in db.execute("""
@@ -122,7 +127,8 @@ def task(workspace, account, action, data):
                        (data["status"], space, item_id))
             return item_id
         title = text(data.get("title"), required=True)
-        assigner = text(data.get("assigner", ""), required=action == "verify")
+        assigner = text(data.get("assigner", detail["assigner"] if detail else ""), required=action == "verify")
+        assignee = text(data["assignee"]) if "assignee" in data else None
         due = data.get("due", "")
         if due:
             parsed_date(due)
@@ -142,11 +148,14 @@ def task(workspace, account, action, data):
         visibility = data.get("visibility", detail["visibility"] if detail else "personal")
         if visibility not in ("personal", "work"):
             raise Rejected(400, "Недопустимый контекст.")
-        db.execute("""INSERT INTO demo_task_details VALUES(?,?,?,?,?,?)
+        db.execute("""INSERT INTO demo_task_details(task,due,assigner,source,visibility,protocol) VALUES(?,?,?,?,?,?)
             ON CONFLICT(task) DO UPDATE SET due=excluded.due,assigner=excluded.assigner,
             visibility=excluded.visibility""",
                    (item_id, due, assigner, detail["source"] if detail else "Neuroday",
                     visibility, detail["protocol"] if detail else None))
+        if assignee is not None:
+            db.execute("""INSERT INTO demo_task_assignees(task,assignee) VALUES(?,?)
+                ON CONFLICT(task) DO UPDATE SET assignee=excluded.assignee""", (item_id, assignee))
     return item_id
 
 
@@ -172,5 +181,5 @@ def seed(workspace, account, *, now=None):
             task_id = db.execute("""
                 INSERT INTO tasks(space,title,status,external_id) VALUES(?,?,?,?) RETURNING id""",
                 (space, task_title, ST_UNVERIFIED, f"fixture:protocol:{protocol[0]}")).fetchone()[0]
-            db.execute("INSERT INTO demo_task_details VALUES(?,?,?,?,?,?)",
+            db.execute("INSERT INTO demo_task_details(task,due,assigner,source,visibility,protocol) VALUES(?,?,?,?,?,?)",
                        (task_id, "", "", "MYmeet", "work", protocol[0]))

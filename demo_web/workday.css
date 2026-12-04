@@ -74,3 +74,4 @@
 .task-icon { display: inline-grid; place-items: center; padding: .25rem; }
 .workflow-table tr[data-editing] input:not([type="checkbox"]) { width: 100%; min-width: 6rem; }
 .workflow-table tr[data-editing] form { flex-wrap: wrap; }
+.workflow-table .row-edit-feedback { flex-basis: 100%; min-width: 10rem; white-space: normal; }

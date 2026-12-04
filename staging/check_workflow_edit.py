@@ -1,0 +1,146 @@
+"""Browser regression for the isolated Neuroday row editor. No external calls."""
+import socket
+import ssl
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+from playwright.sync_api import expect, sync_playwright
+
+
+def check(browser, origin, mailbox):
+    page = browser.new_page(ignore_https_errors=True, viewport={"width": 1648, "height": 928})
+    page.goto(origin)
+    page.get_by_role("button", name="Начать работу").click()
+    email = "workflow-regression@neuroday.test"
+    page.locator("#entry-email").fill(email)
+    page.get_by_role("button", name="Получить код").click()
+    expect(page.locator("#entry-code")).to_be_visible()
+    page.locator("#entry-code").fill(next(mailbox.glob(email + "-*.txt")).read_text().strip())
+    page.locator("#verify-code button[type=submit]").click()
+    page.get_by_role("button", name="Выбрать внешность").click()
+    page.get_by_role("button", name="Продолжить").click()
+    page.get_by_role("button", name="Готово").click()
+    page.locator("#tasks-tab").click()
+    page.get_by_role("button", name="Требует верификации").click()
+    page.get_by_role("button", name="Проверить").first.click()
+    row = page.locator("#task-groups tr[data-editing]")
+    row.get_by_role("textbox", name="Название задачи").fill("Аудит редактора")
+    row.get_by_role("textbox", name="Поручитель").fill("Поручитель QA")
+    row.get_by_role("checkbox", name="Подтверждаю отсутствие срока").check()
+    row.get_by_role("button", name="Подтвердить задачу").click()
+    expect(row).to_have_count(0)
+
+    page.locator("#protocols-tab").click()
+    expect(page.get_by_role("columnheader", name="Дата встречи")).to_have_count(0)
+    expect(page.locator("#protocol-groups h3").filter(has_text=" · ")).to_have_count(3)
+    block = page.locator("#protocol-groups tr").filter(has_text="Аудит редактора")
+    expect(block.get_by_role("button", name="Удалить")).to_have_count(0)
+    expect(block.locator("td").nth(2)).to_have_text("—")
+    block.get_by_role("button", name="Редактировать").click()
+    row = page.locator("#protocol-groups tr[data-editing]")
+    title = row.get_by_role("textbox", name="Название задачи")
+    assignee = row.get_by_role("textbox", name="Исполнитель")
+    title.fill("Локальный черновик")
+    assignee.fill("Исполнитель QA")
+
+    snapshot = page.request.get(origin + "/api/workspace").json()
+    item = next(task for task in snapshot["tasks"] if task["title"] == "Аудит редактора")
+    csrf = page.request.get(origin + "/api/session").json()["csrf"]
+    changed = page.request.post(origin + "/api/workspace/edit", headers={
+        "Origin": origin, "X-CSRF-Token": csrf,
+    }, data={"id": item["id"], "version": item["version"], "title": "Правка на сервере",
+             "due": "2026-12-10", "assigner": "Поручитель QA"})
+    assert changed.status == 200
+    row.get_by_role("button", name="Сохранить").click()
+    expect(row.get_by_text("Название задачи: Правка на сервере")).to_be_visible()
+    expect(title).to_have_value("Локальный черновик")
+    expect(assignee).to_have_value("Исполнитель QA")
+    expect(row.get_by_role("button", name="Сохранить")).to_be_disabled()
+    page.locator("#include-completed").check()
+    expect(title).to_have_value("Локальный черновик")
+    page.locator("#tasks-tab").click()
+    page.locator("#protocols-tab").click()
+    expect(title).to_have_value("Локальный черновик")
+    row.get_by_role("button", name="Продолжить с актуальной версией").click()
+    expect(row.locator('[name="due"]')).to_have_value("2026-12-10")
+    page.route("**/api/workspace/edit", lambda route: route.abort())
+    row.get_by_role("button", name="Сохранить").click()
+    expect(row.get_by_role("status")).not_to_be_empty()
+    expect(title).to_have_value("Локальный черновик")
+    expect(assignee).to_have_value("Исполнитель QA")
+    page.unroute("**/api/workspace/edit")
+    row.get_by_role("button", name="Сохранить").click()
+    expect(row).to_have_count(0)
+    block = page.locator("#protocol-groups tr").filter(has_text="Локальный черновик")
+    expect(block.locator("td").nth(2)).to_have_text("Исполнитель QA")
+    expect(block.locator("td").nth(3)).to_have_text("10 декабря")
+    page.locator("#tasks-tab").click()
+    page.locator('[data-task-tab="all"]').click()
+    block = page.locator("#task-groups tr").filter(has_text="Локальный черновик")
+    expect(block.get_by_text("Поручитель QA")).to_be_visible()
+    expect(block.get_by_role("button", name="Удалить")).to_be_visible()
+    block.get_by_text("Локальный черновик").dblclick()
+    row = page.locator("#task-groups tr[data-editing]")
+    row.get_by_role("textbox", name="Название задачи").fill("Правка для отмены")
+    row.get_by_role("button", name="Отмена").click()
+    expect(block).to_be_visible()
+
+    label = "Выполнено: Локальный черновик"
+    with page.expect_response(lambda response: response.url.endswith("/api/workspace/status")) as done:
+        block.get_by_role("checkbox", name=label).check()
+    assert done.value.status == 200
+    page.locator("#protocols-tab").click()
+    checkbox = page.locator("#protocol-groups").get_by_role("checkbox", name=label)
+    expect(checkbox).to_be_checked()
+    with page.expect_response(lambda response: response.url.endswith("/api/workspace/status")) as reopened:
+        checkbox.uncheck()
+    assert reopened.value.status == 200
+    expect(checkbox).not_to_be_checked()
+
+
+def main():
+    repo = Path(__file__).resolve().parent.parent
+    with tempfile.TemporaryDirectory() as directory, socket.socket() as listener:
+        root = Path(directory)
+        mailbox = root / "mail"
+        mailbox.mkdir(mode=0o700)
+        cert, key = root / "test.crt", root / "test.key"
+        db = root / "test.sqlite"
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+                        "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1",
+                        "-keyout", str(key), "-out", str(cert)], check=True, capture_output=True)
+        subprocess.run([sys.executable, "-m", "saas_demo", "init", "--db", str(db)], cwd=repo, check=True)
+        listener.bind(("127.0.0.1", 0))
+        port = listener.getsockname()[1]
+        listener.close()
+        origin = f"https://127.0.0.1:{port}"
+        with subprocess.Popen([sys.executable, "-m", "saas_demo", "serve", "--db", str(db),
+                               "--cert", str(cert), "--key", str(key), "--port", str(port),
+                               "--test-mailbox", str(mailbox)], cwd=repo, stdout=subprocess.DEVNULL) as server:
+            try:
+                context = ssl.create_default_context(cafile=str(cert))
+                for _ in range(100):
+                    try:
+                        with urllib.request.urlopen(origin + "/api/session", context=context, timeout=1):
+                            break
+                    except urllib.error.URLError:
+                        if server.poll() is not None:
+                            raise
+                        time.sleep(0.05)
+                else:
+                    raise RuntimeError("Synthetic server did not start")
+                with sync_playwright() as playwright:
+                    browser = playwright.chromium.launch(headless=True)
+                    check(browser, origin, mailbox)
+            finally:
+                server.terminate()
+    print("PASS protocol fields, inline editing, conflict review, offline draft and cross-view status")
+
+
+if __name__ == "__main__":
+    main()

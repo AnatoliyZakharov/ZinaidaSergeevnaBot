@@ -4,6 +4,11 @@ const workflow = { data: null, tab: "current", protocol: "" };
 const pendingStatus = "Требует верификации";
 const doneStatus = "Выполнено";
 const workflowDialog = byId("workflow-dialog");
+const taskDate = new Intl.DateTimeFormat("ru", { day: "numeric", month: "long", timeZone: "UTC" });
+
+function displayTaskDate(value) {
+  return value ? taskDate.format(new Date(value + "T00:00:00Z")) : "—";
+}
 
 function clearWorkflow() {
   workflow.data = null;
@@ -128,7 +133,7 @@ function taskIcon(action, label, callback) {
 }
 
 function editTaskRow(row, item, { protocol = false, titleOnly = false } = {}) {
-  if (row.closest("section").querySelector("[data-editing]")) {
+  if (document.querySelector(".workflow-table tr[data-editing]")) {
     showNotice("Сохраните или отмените текущее редактирование.");
     return;
   }
@@ -147,17 +152,21 @@ function editTaskRow(row, item, { protocol = false, titleOnly = false } = {}) {
   const form = element("form");
   form.className = "row-actions";
   form.id = "task-row-edit-" + item.id;
+  let base = item;
+  const entries = new Map();
   const input = (index, label, name, value, type = "text", required = false) => {
     const entry = field(label, name, value, type, required).querySelector("input");
     entry.setAttribute("aria-label", label);
     entry.setAttribute("form", form.id);
     cells[index].replaceChildren(entry);
+    entries.set(name, entry);
     return entry;
   };
   const title = input(1, "Название задачи", "title", item.title, "text", true);
   if (!titleOnly) {
     const due = input(protocol ? 3 : 2, "Срок исполнения", "due", item.due, "date");
-    if (!protocol) input(3, "Поручитель", "assigner", item.assigner, "text", verify);
+    if (protocol) input(2, "Исполнитель", "assignee", item.assignee);
+    else input(3, "Поручитель", "assigner", item.assigner, "text", verify);
     if (verify) {
       const noDue = field("Подтверждаю отсутствие срока", "no_due", false, "checkbox");
       const box = noDue.querySelector("input");
@@ -167,28 +176,77 @@ function editTaskRow(row, item, { protocol = false, titleOnly = false } = {}) {
     }
   }
   const save = control(verify ? "Подтвердить задачу" : "Сохранить", null, { submit: true });
-  const cancel = control("Отмена", restore);
-  form.append(save, cancel);
+  const refresh = () => {
+    if (state.section === "home") return loadDay();
+    return loadRows();
+  };
+  const cancel = control("Отмена", () => {
+    restore();
+    void refresh();
+  });
+  const feedback = element("div");
+  feedback.setAttribute("role", "status");
+  feedback.className = "row-edit-feedback";
+  form.append(save, cancel, feedback);
+  const noDue = form.querySelector('[name="no_due"]');
+  let needsReview = false;
+  async function reviewConflict() {
+    feedback.textContent = "Задача изменилась. Ваш черновик сохранён. Получаем актуальную версию…";
+    try {
+      const result = await request("/api/workspace");
+      const latest = result.tasks.find(task => task.id === item.id);
+      if (!latest || verify && latest.status !== pendingStatus) {
+        feedback.textContent = "Задача недоступна для этого действия. Черновик оставлен в строке.";
+        return;
+      }
+      const summary = element("p", "Актуальная версия на сервере:");
+      const values = element("ul");
+      for (const [name, entry] of entries) {
+        values.append(element("li", entry.getAttribute("aria-label") + ": " + (latest[name] || "—")));
+      }
+      const continueEditing = control("Продолжить с актуальной версией", () => {
+        for (const [name, entry] of entries) {
+          if (entry.value === base[name] && !(name === "due" && noDue?.checked)) entry.value = latest[name];
+        }
+        base = latest;
+        needsReview = false;
+        save.disabled = false;
+        feedback.textContent = "Проверьте черновик и нажмите «Сохранить» или «Отмена».";
+      });
+      feedback.replaceChildren(summary, values, continueEditing);
+    } catch {
+      feedback.replaceChildren(element("p", "Не удалось загрузить актуальную версию. Черновик сохранён."),
+        control("Повторить загрузку", () => void reviewConflict()));
+    }
+  }
   form.onsubmit = async (event) => {
     event.preventDefault();
+    if (save.disabled || needsReview) return;
     const values = new FormData(form);
+    for (const entry of entries.values()) entry.readOnly = true;
     save.disabled = cancel.disabled = true;
+    if (noDue) noDue.disabled = true;
+    feedback.textContent = "";
     try {
       await sendWorkflow(verify ? "verify" : "edit", {
-        id: item.id, version: item.version, title: values.get("title"),
-        due: values.get("due") ?? item.due, assigner: values.get("assigner") ?? item.assigner,
-        visibility: item.visibility, no_due: values.has("no_due"),
+        id: item.id, version: base.version, title: values.get("title"),
+        due: values.get("due") ?? base.due, assigner: values.get("assigner") ?? base.assigner,
+        assignee: values.get("assignee") ?? base.assignee, no_due: values.has("no_due"),
       });
       restore();
-      await loadRows();
+      await refresh();
     } catch (error) {
-      showNotice(error.message);
       if (error.status === 409) {
-        restore();
-        await loadRows();
+        needsReview = true;
+        await reviewConflict();
+      } else {
+        feedback.textContent = error.message;
       }
     } finally {
-      save.disabled = cancel.disabled = false;
+      for (const entry of entries.values()) entry.readOnly = false;
+      save.disabled = needsReview;
+      cancel.disabled = false;
+      if (noDue) noDue.disabled = false;
     }
   };
   cells.at(-1).replaceChildren(form);
@@ -268,6 +326,7 @@ function table(columns, rows) {
 
 function renderTasks() {
   const target = byId("task-groups");
+  if (target.querySelector("[data-editing]")) return;
   target.replaceChildren();
   if (!workflow.data) return;
   const search = byId("task-search").value.trim().toLowerCase();
@@ -281,7 +340,7 @@ function renderTasks() {
         || workflow.tab === "undated" && (item.due || item.status !== "В работе")) continue;
     const group = byId("task-grouping").value === "source" ? item.source : item.due || "Без срока";
     if (!groups.has(group)) groups.set(group, []);
-    groups.get(group).push([statusCheck(item), taskTitle(item), item.due || "—",
+    groups.get(group).push([statusCheck(item), taskTitle(item), displayTaskDate(item.due),
       item.assigner || "—", item.source, taskActions(item)]);
   }
   for (const [group, rows] of groups) {
@@ -296,6 +355,7 @@ function renderTasks() {
 
 function renderProtocols() {
   const target = byId("protocol-groups");
+  if (target.querySelector("[data-editing]")) return;
   const navigation = byId("protocol-filters");
   target.replaceChildren();
   navigation.replaceChildren();
@@ -319,12 +379,12 @@ function renderProtocols() {
     }
     const block = element("section");
     block.className = "protocol-block";
-    block.append(element("h3", protocol.series || protocol.title),
-                 element("p", `Организатор: ${protocol.organizer} · ${protocol.meeting_date}`));
+    block.append(element("h3", (protocol.series || protocol.title) + " · " + displayTaskDate(protocol.meeting_date)),
+                 element("p", `Организатор: ${protocol.organizer}`));
     const tasks = workflow.data.tasks.filter(item => item.protocol === protocol.id && (includeDone || item.status !== doneStatus));
     if (tasks.length) {
-      block.append(table(["","Задача","Исполнитель","Срок","Дата встречи","Действия"], tasks.map(item => [
-        statusCheck(item), taskTitle(item, true), item.assigner || "—", item.due || "—", protocol.meeting_date, taskActions(item, true),
+      block.append(table(["","Задача","Исполнитель","Срок","Действия"], tasks.map(item => [
+        statusCheck(item), taskTitle(item, true), item.assignee || "—", displayTaskDate(item.due), taskActions(item, true),
       ])));
     } else block.append(element("p", "Задач для этого фильтра нет."));
     target.append(block);

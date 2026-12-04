@@ -39,6 +39,40 @@ class WorkflowTests(unittest.TestCase):
             flow.meeting(self.workspace, 1, {**fields, "id": past_id, "version": 1})
         self.assertEqual(finished.exception.status, 409)
 
+    def test_assignee_migration_keeps_assigner_and_protocol(self):
+        flow.seed(self.workspace, 1)
+        before = flow.snapshot(self.workspace, 1)
+        item = next(row for row in before["tasks"] if row["protocol"] is not None)
+        task_id = item["id"]
+        with self.workspace.connect(write=True) as db:
+            db.execute("UPDATE demo_task_details SET assigner=? WHERE task=?", ("Поручитель", task_id))
+            db.execute("DROP TABLE demo_task_assignees")
+        flow.prepare(self.workspace)
+        flow.prepare(self.workspace)
+
+        def current():
+            return next(row for row in flow.snapshot(self.workspace, 1)["tasks"] if row["id"] == task_id)
+
+        migrated = current()
+        self.assertEqual((migrated["protocol"], migrated["assigner"], migrated["assignee"]),
+                         (item["protocol"], "Поручитель", ""))
+        update = {"id": task_id, "version": migrated["version"], "title": migrated["title"],
+                  "assignee": "Исполнитель", "due": "2026-12-10"}
+        with self.assertRaises(Rejected) as denied:
+            flow.task(self.workspace, 2, "edit", update)
+        self.assertEqual(denied.exception.status, 404)
+        flow.task(self.workspace, 1, "edit", update)
+        with self.assertRaises(Rejected) as stale:
+            flow.task(self.workspace, 1, "edit", {**update, "assignee": "Чужой черновик"})
+        self.assertEqual(stale.exception.status, 409)
+        changed = current()
+        self.assertEqual((changed["assigner"], changed["assignee"], changed["protocol"], changed["due"]),
+                         ("Поручитель", "Исполнитель", item["protocol"], "2026-12-10"))
+        flow.task(self.workspace, 1, "edit", {"id": task_id, "version": changed["version"],
+                  "title": "Новое название", "due": changed["due"]})
+        self.assertEqual(current()["assignee"], "Исполнитель")
+        self.assertEqual(flow.snapshot(self.workspace, 1)["protocols"], before["protocols"])
+
     def test_mymeet_verification_and_protocol_scope(self):
         flow.seed(self.workspace, 1)
         flow.seed(self.workspace, 1)

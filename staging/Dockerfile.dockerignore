@@ -12,3 +12,4 @@
 !production_calendar.py
 !calendar_data/
 !calendar_data/**
+!neuroday_integrations.py

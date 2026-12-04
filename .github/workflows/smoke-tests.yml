@@ -41,7 +41,7 @@ jobs:
         run: |
           pip install --quiet -r requirements.txt pytest==9.2.0 pytest-asyncio==1.5.0
           env -i PATH="$PATH" python -m pytest -q \
-            test_google_errors.py test_mymeet_calendar_identity.py test_mymeet_workspace.py \
+            test_neuroday_imports.py test_google_errors.py test_mymeet_calendar_identity.py test_mymeet_workspace.py \
             test_gt_hierarchy_links.py test_full_sync_atomic.py test_log_security.py
 
       - name: Run smoke tests

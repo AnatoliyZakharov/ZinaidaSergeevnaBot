@@ -71,6 +71,26 @@ def check_space_filters(page, origin):
     assert page.request.get(origin + "/api/workspace").json() == original
 
 
+def check_integrations(page, origin):
+    page.locator("#integrations-tab").click()
+    expect(page.locator("#workspace-heading")).to_have_text("Интеграции")
+    view = page.locator("#integrations-view")
+    expect(view.get_by_role("heading")).to_have_text(
+        ["Google Calendar", "Google Tasks", "Telegram", "MYmeet"])
+    expect(view.locator(".integration-card")).to_have_count(4)
+    buttons = view.locator('button[data-action="connect"]:disabled')
+    expect(buttons).to_have_count(4)
+    expect(view.get_by_text("Подключена", exact=True)).to_have_count(0)
+    expect(page.locator("#workspace-filters")).to_be_hidden()
+
+    page.goto(origin + "/?section=integrations&google=failed")
+    expect(page.locator("#workspace-heading")).to_have_text("Интеграции")
+    assert "google=" not in page.url
+    page.locator("#home-tab").click()
+    expect(view).to_be_hidden()
+    expect(page.locator("#workspace-heading")).to_have_text("Мой день")
+
+
 def check_production_calendar(page, origin):
     page.locator("#settings-tab").click()
     region = page.locator("#calendar-region")
@@ -120,6 +140,7 @@ def check(browser, origin, mailbox):
     page.get_by_role("button", name="Выбрать внешность").click()
     page.get_by_role("button", name="Продолжить").click()
     page.get_by_role("button", name="Готово").click()
+    check_integrations(page, origin)
     check_space_filters(page, origin)
     page.locator("#tasks-tab").click()
     page.get_by_role("button", name="Требует верификации").click()

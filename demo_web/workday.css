@@ -109,3 +109,26 @@
 
 .calendar-grid .calendar-day-off { background-color: #fbeef0; }
 .calendar-grid .calendar-day-off h2 { background-color: #f6e0e5; }
+
+.workspace-service-nav { display: flex; padding-top: .65rem; border-top: 1px solid var(--line); gap: .3rem; }
+.integrations-intro { margin: -0.75rem 0 1.1rem; font-size: 1rem; color: var(--muted); }
+#integration-cards { display: grid; gap: .875rem; }
+#integrations-feedback, #reload-integrations { margin-bottom: .875rem; }
+.integration-card { min-height: 142px; padding: 1rem 1.4rem 1.15rem; background: white; border: 1px solid #d3d6dc; border-radius: .625rem; }
+.integration-card h2 { font-size: 1.25rem; letter-spacing: normal; }
+.integration-description { margin-top: .38rem; color: #666a70; font-size: .9375rem; }
+.integration-card-footer { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: end; gap: .5rem 1rem; margin-top: .65rem; }
+.integration-status, .integration-last-sync { color: #666a70; font-size: .875rem; }
+.integration-actions { display: flex; flex-wrap: wrap; gap: .45rem; margin-left: auto; }
+.integration-actions .quiet { background: #f6f7f9; border-color: #d3d6dc; color: var(--ink); border-radius: .5rem; min-height: 36px; padding: .4rem .875rem; font-size: .875rem; }
+.integration-actions .quiet:only-child { min-width: min(174px, 100%); text-align: left; }
+.integration-actions .quiet:disabled { cursor: default; }
+.integration-card-feedback { font-size: .875rem; margin-top: .45rem; color: var(--muted); overflow-wrap: anywhere; }
+@media (min-width: 591px) {
+  .workspace-nav:has(.workspace-service-nav) { display: flex; flex-direction: column; }
+  .workspace-service-nav { flex-direction: column; margin-top: auto; }
+}
+@media (max-width: 590px) {
+  .workspace-service-nav { border-top: 0; padding: 0; }
+  .integration-card { padding-inline: .8rem; }
+}

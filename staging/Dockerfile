@@ -2,10 +2,10 @@ FROM python:3.11-slim-bookworm
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir \
-    $(grep -E '^(aiohttp|python-telegram-bot)==' requirements.txt)
+    $(grep -E '^(aiohttp|python-telegram-bot|cryptography)==' requirements.txt)
 ARG STAGING_UID=10001
 ARG STAGING_GID=10001
-COPY --chown=${STAGING_UID}:${STAGING_GID} production_calendar.py demo_core.py demo_otp.py demo_workflows.py my_tasks.py saas_demo.py ./
+COPY --chown=${STAGING_UID}:${STAGING_GID} production_calendar.py demo_core.py demo_otp.py demo_workflows.py neuroday_integrations.py my_tasks.py saas_demo.py ./
 COPY --chown=${STAGING_UID}:${STAGING_GID} calendar_data ./calendar_data
 COPY --chown=${STAGING_UID}:${STAGING_GID} demo_web ./demo_web
 COPY --chown=${STAGING_UID}:${STAGING_GID} staging/backup.py ./staging/backup.py

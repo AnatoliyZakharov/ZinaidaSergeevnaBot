@@ -45,11 +45,24 @@ async function showSession(session) {
   byId("account-name").textContent = session.linked ? session.name || "" : "";
   if (session.linked) {
     if (typeof applyEntryProfile === "function" && applyEntryProfile(session)) return;
-    await setSection("home");
+    if (byId("integrations-view") && new URLSearchParams(location.search).get("section") === "integrations") {
+      const url = new URL(location.href);
+      const failed = url.searchParams.get("google") === "failed";
+      url.searchParams.delete("section");
+      url.searchParams.delete("google");
+      history.replaceState(null, "", url);
+      await setSection("integrations");
+      if (failed && state.section === "integrations" && state.csrf) {
+        showNotice("Не удалось завершить подключение Google. Попробуйте ещё раз.");
+      }
+    } else {
+      await setSection("home");
+    }
   } else {
     state.loadVersion++;
     state.dayVersion++;
     if (typeof clearWorkflow === "function") clearWorkflow();
+    byId("integration-cards")?.replaceChildren();
     byId("day-events").replaceChildren();
     byId("day-tasks").replaceChildren();
     byId("day-summary").textContent = "";
@@ -316,13 +329,14 @@ function setSection(section) {
   const home = section === "home";
   const tasks = section === "tasks";
   const settings = section === "settings";
+  const integrations = section === "integrations";
   byId("home-tab").setAttribute("aria-pressed", String(home));
   byId("tasks-tab").setAttribute("aria-pressed", String(tasks));
   byId("schedule-tab").setAttribute("aria-pressed", String(section === "schedule"));
   byId("workspace-heading").textContent = home ? "Мой день" : tasks ? "Поручения" : "Календарь";
   byId("day-overview").hidden = !home;
   if (byId("workspace-filters")) {
-    byId("workspace-filters").hidden = settings || section === "protocols";
+    byId("workspace-filters").hidden = settings || integrations || section === "protocols";
     byId("create-task").hidden = !tasks;
     byId("today-label").hidden = !home;
   }
@@ -331,18 +345,160 @@ function setSection(section) {
   if (byId("task-view")) {
     byId("task-view").hidden = !tasks;
     byId("settings-view").hidden = !settings;
+    byId("integrations-view").hidden = !integrations;
+    byId("integrations-tab").setAttribute("aria-pressed", String(integrations));
     byId("settings-tab").setAttribute("aria-pressed", String(settings));
     byId("protocol-view").hidden = section !== "protocols";
     byId("protocol-navigation").hidden = section !== "protocols";
     byId("protocols-tab").setAttribute("aria-pressed", String(section === "protocols"));
     byId("workspace-heading").textContent = home ? "Мой день" : tasks ? "Мои задачи" :
-      settings ? "Настройки" : section === "protocols" ? "Протоколы" : "Календарь";
+      settings ? "Настройки" : integrations ? "Интеграции" : section === "protocols" ? "Протоколы" : "Календарь";
   }
-  byId("records").hidden = home || settings || Boolean(calendar && ["schedule", "tasks", "protocols"].includes(section));
+  byId("records").hidden = home || settings || integrations || Boolean(calendar && ["schedule", "tasks", "protocols"].includes(section));
   byId("detail-heading").textContent = tasks ? "Статус" : "Начало";
   byId("status-field").hidden = !tasks;
   showNotice("");
+  if (integrations) return loadIntegrations();
   return settings ? loadCalendarSettings() : home ? loadDay() : loadRows();
+}
+
+const integrationServices = [
+  ["google-calendar", "Google Calendar", "Встречи, расписание и приглашения участников."],
+  ["google-tasks", "Google Tasks", "Синхронизация задач и статусов выполнения."],
+  ["telegram", "Telegram", "Передача задач и взаимодействие с нейросекретарём."],
+  ["mymeet", "MYmeet", "Получение протоколов совещаний и поручений."],
+];
+const integrationDate = new Intl.DateTimeFormat("ru", { dateStyle: "short", timeStyle: "short" });
+
+function integrationViewIsCurrent(version) {
+  return version === state.loadVersion && state.section === "integrations" && Boolean(state.csrf);
+}
+
+async function integrationSessionExpired() {
+  await showSession({ linked: false });
+  if (typeof showEntry === "function") showEntry("email");
+  showNotice("Сессия истекла. Подтвердите вход заново.");
+}
+
+function integrationElement(tag, className, message) {
+  const element = document.createElement(tag);
+  element.className = className;
+  element.textContent = message;
+  return element;
+}
+
+async function changeIntegration(id, action, feedback) {
+  const version = state.loadVersion;
+  const buttons = [...byId("integration-cards").querySelectorAll("button:enabled")];
+  buttons.forEach(button => { button.disabled = true; });
+  showNotice("", feedback);
+  try {
+    const result = await request(`/api/integrations/${id}/${action}`, { method: "POST", csrf: true });
+    if (!integrationViewIsCurrent(version)) return;
+    if (action === "connect") {
+      const target = new URL(result.url);
+      if (!id.startsWith("google-") || target.origin !== "https://accounts.google.com"
+          || target.pathname !== "/o/oauth2/v2/auth" || target.username || target.password) {
+        throw new Error("Не удалось открыть страницу подключения.");
+      }
+      location.assign(target.href);
+      return;
+    }
+    const message = action === "check" ? "Доступ подтверждён." : "Подключение в Neuroday отключено.";
+    await loadIntegrations({ id, action, message }, result);
+  } catch (error) {
+    if (!integrationViewIsCurrent(version)) return;
+    if (error.status === 401) {
+      await integrationSessionExpired();
+    } else if (action === "check") {
+      await loadIntegrations({ id, action, message: error.message });
+    } else {
+      showNotice(error.message, feedback);
+    }
+  } finally {
+    if (integrationViewIsCurrent(version)) buttons.forEach(button => { button.disabled = false; });
+  }
+}
+
+function renderIntegrationCard(service, connection, result) {
+  const [id, title, description] = service;
+  const labels = new Map([
+    ["not_configured", "Не подключена · подключение на стенде недоступно"],
+    ["disconnected", "Не подключена"],
+    ["connected", "Подключена"],
+    ["reauth_required", "Требуется повторное подключение"],
+  ]);
+  const status = connection?.status;
+  const card = document.createElement("article");
+  card.className = "integration-card";
+  const heading = integrationElement("h2", "", title);
+  heading.id = `integration-${id}`;
+  card.setAttribute("aria-labelledby", heading.id);
+  const footer = integrationElement("div", "integration-card-footer", "");
+  const details = document.createElement("div");
+  details.append(integrationElement("p", "integration-status", labels.get(status) || "Статус недоступен"));
+  const checked = connection?.lastChecked && new Date(connection.lastChecked);
+  if (checked && Number.isFinite(checked.getTime())) {
+    details.append(integrationElement("p", "integration-last-sync", `Последняя проверка: ${integrationDate.format(checked)}`));
+  }
+  const actions = integrationElement("div", "integration-actions", "");
+  const feedback = integrationElement("p", "integration-card-feedback", result?.message || "");
+  feedback.setAttribute("role", "status");
+  feedback.hidden = !result?.message;
+  const addAction = (action, label, disabled = false) => {
+    const button = integrationElement("button", "quiet", label);
+    button.type = "button";
+    button.disabled = disabled;
+    button.dataset.action = action;
+    button.setAttribute("aria-label", `${label} ${title}`);
+    button.addEventListener("click", () => void changeIntegration(id, action, feedback));
+    actions.append(button);
+  };
+  if (status === "connected") {
+    addAction("check", "Проверить доступ");
+  } else {
+    addAction("connect", status === "reauth_required" ? "Подключить заново" : "Подключить",
+      status !== "disconnected" && status !== "reauth_required");
+  }
+  if (status === "connected" || status === "reauth_required") addAction("disconnect", "Отключить");
+  footer.append(details, actions);
+  card.append(heading, integrationElement("p", "integration-description", description), footer, feedback);
+  return card;
+}
+
+async function loadIntegrations(result, snapshot) {
+  const version = ++state.loadVersion;
+  const cards = byId("integration-cards");
+  const feedback = byId("integrations-feedback");
+  const retry = byId("reload-integrations");
+  cards.replaceChildren();
+  cards.setAttribute("aria-busy", "true");
+  retry.hidden = true;
+  showNotice("Проверяем подключения…", feedback);
+  try {
+    const data = snapshot || await request("/api/integrations");
+    if (!integrationViewIsCurrent(version)) return;
+    const connections = new Map(data.integrations.map(item => [item.id, item]));
+    for (const service of integrationServices) {
+      cards.append(renderIntegrationCard(service, connections.get(service[0]), result?.id === service[0] ? result : null));
+    }
+    if (result) {
+      const card = byId(`integration-${result.id}`).parentElement;
+      (card.querySelector(`button[data-action="${result.action}"]:enabled`) ||
+        card.querySelector("button:enabled"))?.focus();
+    }
+    showNotice("", feedback);
+  } catch (error) {
+    if (!integrationViewIsCurrent(version)) return;
+    if (error.status === 401) {
+      await integrationSessionExpired();
+    } else {
+      showNotice("Не удалось загрузить подключения.", feedback);
+      retry.hidden = false;
+    }
+  } finally {
+    if (integrationViewIsCurrent(version)) cards.setAttribute("aria-busy", "false");
+  }
 }
 
 function openEditor(item) {
@@ -418,6 +574,8 @@ byId("open-tasks").addEventListener("click", () => setSection("tasks"));
 byId("open-schedule").addEventListener("click", () => setSection("schedule"));
 byId("tasks-tab").addEventListener("click", () => setSection("tasks"));
 byId("schedule-tab").addEventListener("click", () => setSection("schedule"));
+byId("integrations-tab")?.addEventListener("click", () => void setSection("integrations"));
+byId("reload-integrations")?.addEventListener("click", () => void loadIntegrations());
 byId("filters").addEventListener("submit", (event) => {
   event.preventDefault();
   showNotice("");

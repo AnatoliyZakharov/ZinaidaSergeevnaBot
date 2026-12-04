@@ -103,7 +103,10 @@
         <button id="protocols-tab" type="button" aria-pressed="false"><img src="/workday/imgIconDoc.svg" alt="" width="25" height="25">Протоколы</button>
         <section id="protocol-navigation" hidden><h2>Совещания</h2><div id="protocol-filters"></div></section>
         <button class="nav-secondary" type="button" disabled><img src="/workday/imgIconMoney.svg" alt="" width="25" height="25">Счета</button>
-        <button id="settings-tab" type="button" aria-pressed="false"><img src="/workday/imgIconSettings.svg" alt="" width="25" height="25">Настройки</button>
+        <div class="workspace-service-nav">
+          <button id="integrations-tab" type="button" aria-pressed="false"><img src="/workday/imgIconFile.svg" alt="" width="25" height="25">Интеграции</button>
+          <button id="settings-tab" type="button" aria-pressed="false"><img src="/workday/imgIconSettings.svg" alt="" width="25" height="25">Настройки</button>
+        </div>
       </nav>
       <div class="workspace-main">
       <div class="workday-heading">
@@ -163,6 +166,12 @@
           </details>
         </div>
         <div id="task-groups"></div>
+      </section>
+      <section id="integrations-view" aria-labelledby="workspace-heading" hidden>
+        <p class="integrations-intro">Подключайте сервисы для работы с нейросекретарём.</p>
+        <p id="integrations-feedback" role="status" hidden></p>
+        <button type="button" id="reload-integrations" class="quiet" hidden>Повторить</button>
+        <div id="integration-cards"></div>
       </section>
       <section id="settings-view" aria-label="Настройки" hidden>
         <div class="day-card calendar-settings">

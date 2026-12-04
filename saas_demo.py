@@ -18,6 +18,7 @@ from telegram.ext import CommandHandler
 
 import demo_otp
 import demo_workflows
+from neuroday_integrations import CALLBACK, CALLBACK_COOKIE, STATE_TTL, Integrations
 import production_calendar
 from demo_core import Rejected, SESSION_SECONDS, Workspace
 
@@ -70,7 +71,7 @@ async def demo_telegram(workspace, actor, text):
     return replies[0]
 
 
-def create_app(workspace, origin, *, deliver_code=None, private_preview=False):
+def create_app(workspace, origin, *, deliver_code=None, private_preview=False, integration_transport=None):
     neuroday = private_preview or deliver_code is not None
     workspace.prepare_email_auth()
     if neuroday:
@@ -78,6 +79,7 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False):
         demo_workflows.prepare(workspace)
         production_calendar.prepare(workspace)
     calendar = production_calendar.Calendar(Path(workspace.path).parent) if neuroday else None
+    integrations = Integrations(workspace, origin, transport=integration_transport) if neuroday else None
     otp_key = secrets.token_bytes(32)
     host = origin.removeprefix("https://")
     windows = defaultdict(deque)
@@ -251,6 +253,36 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False):
             item_id = demo_workflows.task(workspace, account, action, data)
         return web.json_response({"id": item_id})
 
+    async def integration_list(request):
+        account, _, _ = authenticate(request)
+        return web.json_response({"integrations": integrations.list(account)})
+
+    async def integration_action(request):
+        account, _, _ = authenticate(request, mutation=True)
+        provider = request.match_info["provider"]
+        action = request.match_info["action"]
+        if action == "connect":
+            url, browser = integrations.start(account, provider, request.cookies[COOKIE])
+            response = web.json_response({"url": url})
+            response.set_cookie(CALLBACK_COOKIE, browser, max_age=STATE_TTL, secure=True,
+                                httponly=True, samesite="Lax", path="/")
+            return response
+        if action == "check":
+            await integrations.check(account, provider)
+        else:
+            integrations.disconnect(account, provider)
+        return web.json_response({"integrations": integrations.list(account)})
+
+    async def integration_callback(request):
+        try:
+            await integrations.finish(request.cookies.get(CALLBACK_COOKIE),
+                                      request.query.get("state"), request.query.get("code"))
+        except Rejected:
+            result = "failed"
+        else:
+            result = "connected"
+        return web.Response(status=303, headers={"Location": "/?section=integrations&google=" + result})
+
     async def calendar_settings(request):
         account, _, _ = authenticate(request, mutation=request.method == "POST")
         if request.method == "POST":
@@ -288,6 +320,9 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False):
         app.router.add_get("/workday.css", asset("workday.css"))
         app.router.add_get("/workflow.js", asset("workflow.js"))
         app.router.add_get("/production-calendar.js", asset("production-calendar.js"))
+        app.router.add_get(CALLBACK, integration_callback, allow_head=False)
+        app.router.add_get("/api/integrations", integration_list)
+        app.router.add_post("/api/integrations/{provider}/{action:connect|check|disconnect}", integration_action)
         app.router.add_get("/api/production-calendar", production_days)
         app.router.add_get("/api/calendar-settings", calendar_settings)
         app.router.add_post("/api/calendar-settings", calendar_settings)
@@ -296,7 +331,7 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False):
         for image_name in ("img.png", "imgWindowControl.svg", "imgWindowControl1.svg",
                            "imgWindowControl2.svg", "imgIconHome.svg", "imgIconCalendar.svg",
                            "imgIconCheck.svg", "imgIconDoc.svg", "imgIconMoney.svg",
-                           "imgIconSettings.svg", "imgIconSend.svg", "imgFrame.svg",
+                           "imgIconSettings.svg", "imgIconFile.svg", "imgIconSend.svg", "imgFrame.svg",
                            "task-edit.svg", "task-delete.svg"):
             app.router.add_get(f"/workday/{image_name}", asset(f"assets/workday/{image_name}"))
         app.router.add_get("/api/workday", workday)

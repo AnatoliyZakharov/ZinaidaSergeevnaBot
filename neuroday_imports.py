@@ -1,0 +1,105 @@
+"""Normalize trusted provider responses before importing them into Neuroday.
+
+These functions accept data from server-side adapters only. They do not authenticate
+a webhook, resolve an account binding, read deployment credentials, or persist data.
+"""
+import hashlib
+import json
+from datetime import date, datetime, timezone
+
+from demo_core import Rejected
+from my_tasks import ST_IN_WORK, ST_UNVERIFIED, reject_deferred_mymeet_mode
+
+
+def _external_key(source, *parts):
+    encoded = json.dumps(parts, ensure_ascii=True, separators=(",", ":")).encode()
+    return f"{source}:{hashlib.sha256(encoded).hexdigest()}"
+
+
+def _clean(value, limit=160):
+    return value.strip()[:limit] if isinstance(value, str) else ""
+
+
+def _date_only(value):
+    try:
+        if len(value) == 10:
+            return date.fromisoformat(value).isoformat()
+        return datetime.fromisoformat(value.replace("Z", "+00:00")).date().isoformat()
+    except (TypeError, ValueError, AttributeError):
+        return ""
+
+
+def telegram_task(*, bot_id, bound_actor, private_chat, sender, update_id, title):
+    """Build a task from a verified private update and a server-resolved binding."""
+    if (type(bound_actor) is not int or bound_actor <= 0
+            or type(private_chat) is not int or type(sender) is not int
+            or private_chat != bound_actor or sender != bound_actor):
+        raise Rejected(403, "Привязка Telegram не подтверждена.")
+    if type(bot_id) is not int or bot_id <= 0 or type(update_id) is not int or update_id < 0:
+        raise Rejected(400, "Недопустимое событие Telegram.")
+    if not isinstance(title, str) or not title.strip() or len(title.strip()) > 160:
+        raise Rejected(400, "Недопустимое название задачи.")
+    return {"external_id": _external_key("telegram", bot_id, sender, update_id),
+            "title": title.strip(), "source": "Telegram", "status": ST_IN_WORK}
+
+
+def mymeet_protocol(meeting, owned_event, fetch_protocol, *, assigned_only=False):
+    """Fetch and normalize one owned meeting with an exact primary-calendar match.
+
+    The meeting, Calendar event and fetch function come from the authenticated
+    user's server-side connections. Missing or ambiguous ownership fails closed.
+    """
+    reject_deferred_mymeet_mode(assigned_only)
+    from mymeet_sync import _extract_gcal_event_id, _extract_tasks, _meeting_ts_ms
+
+    if not isinstance(meeting, dict):
+        raise Rejected(502, "MYmeet вернул встречу в неожиданном формате.")
+    event_id = _extract_gcal_event_id(meeting)
+    if (not event_id or not isinstance(owned_event, dict)
+            or owned_event.get("id") != event_id or owned_event.get("status") == "cancelled"):
+        return None
+    organizer = owned_event.get("organizer")
+    if not isinstance(organizer, dict) or organizer.get("self") is not True:
+        return None
+
+    meeting_id = meeting.get("id") or meeting.get("meetingId") or meeting.get("meeting_id")
+    title = _clean(meeting.get("name") or meeting.get("title") or meeting.get("meetingName"))
+    if not isinstance(meeting_id, str) or not 1 <= len(meeting_id) <= 256 or not title:
+        return None
+    try:
+        timestamp = _meeting_ts_ms(meeting)
+        if timestamp is None:
+            return None
+        meeting_date = datetime.fromtimestamp(timestamp / 1000, timezone.utc).date().isoformat()
+    except (ValueError, OverflowError, OSError):
+        return None
+
+    protocol = fetch_protocol(meeting_id)
+    if protocol is None:
+        return None
+    if not isinstance(protocol, dict):
+        raise Rejected(502, "MYmeet вернул протокол в неожиданном формате.")
+
+    tasks = {}
+    for task in _extract_tasks(protocol):
+        task_id = task["id"]
+        task_title = _clean(task["name"])
+        if not task_title or type(task_id) not in (str, int) or not 1 <= len(str(task_id)) <= 256:
+            continue
+        key = _external_key("mymeet", meeting_id, str(task_id))
+        normalized = {
+            "external_id": key, "title": task_title, "source": "MYmeet",
+            "status": ST_UNVERIFIED, "assignee": _clean(task["assignee"]),
+            "assigner": _clean(task["assigner"]), "due": _date_only(task["deadline"]),
+        }
+        if key in tasks and tasks[key] != normalized:
+            raise Rejected(502, "MYmeet вернул разные поручения с одним идентификатором.")
+        tasks[key] = normalized
+
+    return {
+        "external_id": _external_key("mymeet", meeting_id),
+        "title": title, "meeting_date": meeting_date, "calendar_event_id": event_id,
+        "series_id": _clean(owned_event.get("recurringEventId"), 256),
+        "organizer": _clean(organizer.get("displayName") or organizer.get("email")),
+        "tasks": list(tasks.values()),
+    }

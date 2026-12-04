@@ -10,6 +10,8 @@ on:
       - 'calendar_data/**'
       - 'test_production_calendar.py'
       - 'demo_workflows.py'
+      - 'neuroday_integrations.py'
+      - 'test_neuroday_integrations.py'
       - 'saas_demo.py'
       - 'my_tasks.py'
       - 'requirements.txt'
@@ -30,13 +32,13 @@ jobs:
         with:
           python-version: '3.11'
       - name: Install demo test dependencies
-        run: python -m pip install $(sed -n -E '/^(aiohttp|python-telegram-bot)==/p' requirements.txt)
+        run: python -m pip install $(sed -n -E '/^(aiohttp|python-telegram-bot|cryptography)==/p' requirements.txt)
       - name: Validate email codes, backup and shell entry points
         run: |
           bash -n staging/prepare.sh
           bash -n staging/check_egress.sh
           bash -n staging/release-neuroday-selectel.sh
-          python -m unittest -v test_demo_otp test_saas_demo test_staging_backup test_demo_workflows test_production_calendar
+          python -m unittest -v test_demo_otp test_saas_demo test_staging_backup test_demo_workflows test_production_calendar test_neuroday_integrations
       - name: Validate Selectel Compose configuration
         working-directory: staging
         run: |

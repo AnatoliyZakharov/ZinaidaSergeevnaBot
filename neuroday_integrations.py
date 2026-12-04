@@ -3,6 +3,7 @@ import base64
 from datetime import datetime, timezone
 import hashlib
 import os
+import re
 import secrets
 import time
 from urllib.parse import urlencode
@@ -25,7 +26,17 @@ GOOGLE = {
 PROVIDERS = (*GOOGLE, "telegram", "mymeet")
 CALLBACK = "/api/integrations/google/callback"
 STATE_TTL = 300
-CALLBACK_COOKIE = "__Host-neuroday_google"
+CALLBACK_COOKIES = {provider: "__Host-neuroday_" + provider for provider in GOOGLE}
+USERINFO = "https://openidconnect.googleapis.com/v1/userinfo"
+
+
+def google_scopes(provider):
+    return {"openid", GOOGLE[provider][0]}
+
+
+class SubjectMismatch(Rejected):
+    def __init__(self):
+        super().__init__(409, "Выберите Google-аккаунт, уже подключённый к этому пространству.")
 
 
 class GoogleTransport:
@@ -33,17 +44,30 @@ class GoogleTransport:
         return await self.request("https://oauth2.googleapis.com/token", fields=fields)
 
     async def check_access(self, url, token):
-        await self.request(url, token=token)
+        await self.request(url, token=token, params={"maxResults": 1, "fields": "nextPageToken"})
 
-    async def request(self, url, *, fields=None, token=None):
+    async def subject(self, token):
+        payload = await self.request(USERINFO, token=token)
+        return payload.get("sub") if isinstance(payload, dict) else None
+
+    async def request(self, url, *, fields=None, token=None, params=None):
         options = ({"data": fields} if fields is not None else {
-            "headers": {"Authorization": "Bearer " + token}, "params": {"maxResults": 1, "fields": "nextPageToken"},
+            "headers": {"Authorization": "Bearer " + token}, "params": params,
         })
         try:
             async with ClientSession(timeout=ClientTimeout(total=10), trust_env=False) as client:
                 async with client.request("POST" if fields is not None else "GET", url,
                                           allow_redirects=False, **options) as response:
-                    if response.status in {401, 403}:
+                    if response.status == 403 and token:
+                        body = await response.json()
+                        error = body.get("error") if isinstance(body, dict) else None
+                        errors = error.get("errors", []) if isinstance(error, dict) else []
+                        if isinstance(errors, list) and any(
+                            isinstance(item, dict) and item.get("reason") == "insufficientPermissions"
+                            for item in errors
+                        ):
+                            raise Rejected(409, "Google отклонил доступ. Подключите сервис повторно.")
+                    if response.status == 401 and token:
                         raise Rejected(409, "Google отклонил доступ. Подключите сервис повторно.")
                     if response.status == 400 and fields and fields.get("grant_type") == "refresh_token":
                         body = await response.json()
@@ -63,7 +87,8 @@ class Integrations:
         self.client_id = os.environ.get("NEURODAY_GOOGLE_CLIENT_ID")
         self.client_secret = os.environ.get("NEURODAY_GOOGLE_CLIENT_SECRET")
         key = os.environ.get("NEURODAY_INTEGRATIONS_KEY")
-        self.cipher = Fernet(key.encode()) if self.client_id and self.client_secret and key else None
+        approved = os.environ.get("NEURODAY_GOOGLE_OIDC_APPROVED") == "1"
+        self.cipher = Fernet(key.encode()) if approved and self.client_id and self.client_secret and key else None
         self.transport = transport or GoogleTransport()
         with workspace.connect(write=True) as db:
             db.execute("""CREATE TABLE IF NOT EXISTS web_google_state (
@@ -74,7 +99,11 @@ class Integrations:
             db.execute("""CREATE TABLE IF NOT EXISTS web_google_connections (
                 account INTEGER NOT NULL REFERENCES accounts(id), provider TEXT NOT NULL,
                 revision TEXT NOT NULL, refresh BLOB NOT NULL,
-                last_checked TEXT, retry INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(account, provider))""")
+                last_checked TEXT, retry INTEGER NOT NULL DEFAULT 0, subject BLOB,
+                PRIMARY KEY(account, provider))""")
+            columns = {row["name"] for row in db.execute("PRAGMA table_info(web_google_connections)")}
+            if "subject" not in columns:
+                db.execute("ALTER TABLE web_google_connections ADD COLUMN subject BLOB")
 
     def require_provider(self, provider):
         if provider not in PROVIDERS:
@@ -85,15 +114,15 @@ class Integrations:
     def list(self, account):
         with self.workspace.connect() as db:
             rows = {row["provider"]: row for row in db.execute(
-                "SELECT provider,last_checked,retry FROM web_google_connections WHERE account=?", (account,))}
+                "SELECT provider,last_checked,retry,subject IS NOT NULL AS verified FROM web_google_connections WHERE account=?", (account,))}
         results = []
         for provider in PROVIDERS:
             row = rows.get(provider)
             status = "not_configured"
             if self.cipher and provider in GOOGLE:
-                status = "disconnected" if row is None else ("reauth_required" if row["retry"] else "connected")
+                status = "disconnected" if row is None else ("reauth_required" if row["retry"] or not row["verified"] else "connected")
             results.append({"id": provider, "status": status,
-                            "lastChecked": row["last_checked"] if row else None, "lastSync": None})
+                            "lastChecked": row["last_checked"] if row and row["verified"] else None, "lastSync": None})
         return results
 
     def start(self, account, provider, session):
@@ -111,22 +140,24 @@ class Integrations:
         challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
         url = "https://accounts.google.com/o/oauth2/v2/auth?" + urlencode({
             "client_id": self.client_id, "redirect_uri": self.callback, "response_type": "code",
-            "scope": GOOGLE[provider][0], "access_type": "offline", "prompt": "consent select_account",
+            "scope": "openid " + GOOGLE[provider][0], "access_type": "offline", "prompt": "consent select_account",
             "state": state, "code_challenge": challenge, "code_challenge_method": "S256",
             "include_granted_scopes": "false",
         })
 
         return url, browser
 
-    async def finish(self, browser, state, code):
+    async def finish(self, cookies, state, code, *, current_session=None):
         if self.cipher is None:
             raise Rejected(503, "Подключение Google пока недоступно.")
         with self.workspace.connect(write=True) as db:
             pending = db.execute("""SELECT p.* FROM web_google_state p
                 JOIN sessions s ON s.token=p.session AND s.account=p.account
-                WHERE p.state=? AND p.browser=? AND p.expires>? AND s.expires>? AND p.claimed=0""",
-                                 (digest(state), digest(browser), int(time.time()), int(time.time()))).fetchone()
-            if pending is None:
+                WHERE p.state=? AND p.expires>? AND s.expires>? AND p.claimed=0""",
+                                 (digest(state), int(time.time()), int(time.time()))).fetchone()
+            if (pending is None
+                    or digest(cookies.get(CALLBACK_COOKIES.get(pending["provider"]))) != pending["browser"]
+                    or (current_session and digest(current_session) != pending["session"])):
                 raise Rejected(400, "Запрос Google истёк или уже использован.")
             db.execute("UPDATE web_google_state SET claimed=1 WHERE state=?", (pending["state"],))
             account = pending["account"]
@@ -138,10 +169,12 @@ class Integrations:
         payload = await self.exchange({"grant_type": "authorization_code", "code": code,
                                        "redirect_uri": self.callback,
                                        "code_verifier": self.decrypt(pending["verifier"])})
-        if str(payload.get("scope", "")).split() != [GOOGLE[provider][0]]:
+        if set(str(payload.get("scope", "")).split()) != google_scopes(provider):
             raise Rejected(403, "Разрешения Google не соответствуют этому подключению.")
         refresh = self.token(payload, "refresh_token")
-        await self.transport.check_access(GOOGLE[provider][1], self.token(payload, "access_token"))
+        access = self.token(payload, "access_token")
+        subject = await self.verified_subject(access)
+        await self.transport.check_access(GOOGLE[provider][1], access)
         with self.workspace.connect(write=True) as db:
             current = db.execute("SELECT revision FROM web_google_connections WHERE account=? AND provider=?",
                                  (account, provider)).fetchone()
@@ -151,11 +184,26 @@ class Integrations:
                                 (pending["state"], int(time.time()), int(time.time()))).fetchone()
             if current != previous or not active:
                 raise Rejected(409, "Подключение изменилось. Повторите запрос.")
+            # SQLite serializes finish transactions, including Calendar and Tasks in different tabs.
+            bindings = db.execute("""SELECT subject FROM web_google_connections
+                WHERE account=? AND subject IS NOT NULL""", (account,))
+            if any(self.decrypt(row["subject"]) != subject for row in bindings):
+                raise SubjectMismatch()
             db.execute("DELETE FROM web_google_state WHERE state=?", (pending["state"],))
-            db.execute("""INSERT INTO web_google_connections VALUES (?,?,?,?,?,0)
+            db.execute("""INSERT INTO web_google_connections
+                          (account,provider,revision,refresh,last_checked,retry,subject)
+                          VALUES (?,?,?,?,?,0,?)
                           ON CONFLICT(account,provider) DO UPDATE SET revision=excluded.revision,
-                          refresh=excluded.refresh, last_checked=excluded.last_checked, retry=0""",
-                       (account, provider, secrets.token_hex(16), self.cipher.encrypt(refresh.encode()), timestamp()))
+                          refresh=excluded.refresh, last_checked=excluded.last_checked, retry=0,
+                          subject=excluded.subject""",
+                       (account, provider, secrets.token_hex(16), self.cipher.encrypt(refresh.encode()),
+                        timestamp(), self.cipher.encrypt(subject.encode())))
+
+    async def verified_subject(self, access):
+        subject = await self.transport.subject(access)
+        if not isinstance(subject, str) or not re.fullmatch(r"[!-~]{1,255}", subject):
+            raise Rejected(502, "Не удалось подтвердить Google-аккаунт.")
+        return subject
 
     async def exchange(self, fields):
         result = await self.transport.exchange({**fields, "client_id": self.client_id,
@@ -177,34 +225,41 @@ class Integrations:
         except InvalidToken:
             raise Rejected(409, "Подключите Google повторно.") from None
 
-    async def check(self, account, provider):
+    async def check(self, account, provider, session):
         self.require_provider(provider)
         with self.workspace.connect() as db:
             row = db.execute("SELECT * FROM web_google_connections WHERE account=? AND provider=?",
                              (account, provider)).fetchone()
         if row is None:
             raise Rejected(409, "Сначала подключите сервис.")
+        if row["subject"] is None:
+            raise Rejected(409, "Подключите Google повторно.")
         replacement = None
         try:
             payload = await self.exchange({"grant_type": "refresh_token",
                                            "refresh_token": self.decrypt(row["refresh"])})
-            if "scope" in payload and str(payload["scope"]).split() != [GOOGLE[provider][0]]:
+            if "scope" in payload and set(str(payload["scope"]).split()) != google_scopes(provider):
                 raise Rejected(409, "Разрешения Google изменились. Подключите сервис повторно.")
             if "refresh_token" in payload:
                 replacement = self.cipher.encrypt(self.token(payload, "refresh_token").encode())
-            await self.transport.check_access(GOOGLE[provider][1], self.token(payload, "access_token"))
+            access = self.token(payload, "access_token")
+            if await self.verified_subject(access) != self.decrypt(row["subject"]):
+                raise Rejected(409, "Google-аккаунт изменился. Подключите сервис повторно.")
+            await self.transport.check_access(GOOGLE[provider][1], access)
         except Rejected as exc:
             if exc.status == 409:
-                self.update_check(account, provider, row["revision"], retry=1)
+                self.update_check(account, provider, row["revision"], session, retry=1)
             raise
-        self.update_check(account, provider, row["revision"], checked=timestamp(), refresh=replacement)
+        self.update_check(account, provider, row["revision"], session, checked=timestamp(), refresh=replacement)
 
-    def update_check(self, account, provider, revision, *, checked=None, retry=0, refresh=None):
+    def update_check(self, account, provider, revision, session, *, checked=None, retry=0, refresh=None):
         with self.workspace.connect(write=True) as db:
             result = db.execute("""UPDATE web_google_connections SET last_checked=COALESCE(?,last_checked), retry=?,
                                    refresh=COALESCE(?,refresh), revision=?
-                                   WHERE account=? AND provider=? AND revision=?""",
-                                (checked, retry, refresh, secrets.token_hex(16), account, provider, revision))
+                                   WHERE account=? AND provider=? AND revision=?
+                                   AND EXISTS (SELECT 1 FROM sessions WHERE token=? AND account=? AND expires>?)""",
+                                (checked, retry, refresh, secrets.token_hex(16), account, provider, revision,
+                                 digest(session), account, int(time.time())))
             if not result.rowcount:
                 raise Rejected(409, "Подключение изменилось. Повторите запрос.")
 

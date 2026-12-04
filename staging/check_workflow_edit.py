@@ -80,13 +80,69 @@ def check_integrations(page, origin):
     expect(view.locator(".integration-card")).to_have_count(4)
     buttons = view.locator('button[data-action="connect"]:disabled')
     expect(buttons).to_have_count(4)
-    expect(view.get_by_text("Подключена", exact=True)).to_have_count(0)
+    expect(view.get_by_text("Доступ подтверждён", exact=True)).to_have_count(0)
+    expect(view.get_by_text("Синхронизация пока не реализована.")).to_have_count(2)
     expect(page.locator("#workspace-filters")).to_be_hidden()
 
     page.goto(origin + "/?section=integrations&google=failed")
     expect(page.locator("#workspace-heading")).to_have_text("Интеграции")
+    expect(page.locator("#notice")).to_have_text("Ошибка подключения Google. Попробуйте ещё раз.")
     assert "google=" not in page.url
-    page.locator("#home-tab").click()
+    page.goto(origin + "/?section=integrations&google=mismatch")
+    expect(page.locator("#notice")).to_contain_text("Выберите тот же аккаунт Google")
+    assert "google=" not in page.url
+
+    calendar_status = "connected"
+    stale_session = False
+    expected_csrf = page.request.get(origin + "/api/session").json()["csrf"]
+    status_path = "**/api/integrations"
+    check_path = "**/api/integrations/google-calendar/check"
+    private_marker = "fixture-private-provider-response"
+
+    def integration_status(route):
+        assert route.request.headers["x-csrf-token"] == expected_csrf
+        if stale_session:
+            route.fulfill(status=403, json={"error": private_marker})
+            return
+        route.fulfill(json={"integrations": [
+            {"id": "google-calendar", "status": calendar_status, "lastChecked": "2026-12-03T12:00:00Z"},
+            {"id": "google-tasks", "status": "disconnected"},
+            {"id": "telegram", "status": "not_configured"},
+            {"id": "mymeet", "status": "not_configured"},
+        ]})
+
+    def revoke_access(route):
+        nonlocal calendar_status
+        calendar_status = "reauth_required"
+        route.fulfill(status=409, json={"error": private_marker})
+
+    page.route(status_path, integration_status)
+    page.route(check_path, revoke_access)
+    try:
+        page.locator("#home-tab").click()
+        page.locator("#integrations-tab").click()
+        calendar = view.get_by_role("article", name="Google Calendar", exact=True)
+        tasks = view.get_by_role("article", name="Google Tasks", exact=True)
+        expect(calendar.get_by_text("Доступ подтверждён", exact=True)).to_be_visible()
+        expect(calendar.get_by_text("Последняя проверка:")).to_be_visible()
+        expect(tasks.get_by_text("Не подключена", exact=True)).to_be_visible()
+        calendar.get_by_role("button", name="Проверить доступ Google Calendar").click()
+        expect(calendar.get_by_text("Требуется повторная авторизация", exact=True)).to_be_visible()
+        expect(calendar.get_by_text("Ошибка проверки доступа. Попробуйте ещё раз.")).to_be_visible()
+        expect(page.get_by_text(private_marker)).to_have_count(0)
+        expect(calendar.get_by_role("button", name="Подключить заново Google Calendar")).to_be_visible()
+
+        stale_session = True
+        page.locator("#home-tab").click()
+        page.locator("#integrations-tab").click()
+        expect(page.locator("#workspace")).to_be_hidden()
+        expect(page.locator("#notice")).to_contain_text("Сессия изменилась или истекла")
+        expect(page.get_by_text(private_marker)).to_have_count(0)
+    finally:
+        page.unroute(status_path)
+        page.unroute(check_path)
+
+    page.goto(origin)
     expect(view).to_be_hidden()
     expect(page.locator("#workspace-heading")).to_have_text("Мой день")
 
@@ -125,6 +181,10 @@ def check_production_calendar(page, origin):
         page.locator("#logout").click()
     assert logout.value.status == 200
     assert page.request.get(query).status == 401
+
+    page.goto(origin + "/?section=integrations&google=failed")
+    expect(page.locator("#notice")).to_have_text("Войдите в Neuroday и начните подключение Google заново.")
+    assert "google=" not in page.url
 
 
 def check(browser, origin, mailbox):
@@ -257,7 +317,7 @@ def main():
                     check(browser, origin, mailbox)
             finally:
                 server.terminate()
-    print("PASS space filters, grouping, source and search, inline editor, cross-view status and production calendar")
+    print("PASS integration statuses, OAuth feedback, space filters, inline editor and production calendar")
 
 
 if __name__ == "__main__":

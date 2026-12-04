@@ -43,6 +43,10 @@ def copy_workspace(source, destination, *, restore=False):
                     snapshot.execute("PRAGMA secure_delete = ON")
                     snapshot.execute("DELETE FROM links")
                     snapshot.execute("DELETE FROM sessions")
+                    if snapshot.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='web_google_state'"
+                    ).fetchone():
+                        snapshot.execute("DELETE FROM web_google_state")
 
             # The private temporary file and destination are on the same filesystem.
             # Publishing by hard link is atomic and refuses even a dangling symlink.

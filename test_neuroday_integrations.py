@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import hashlib
 import os
@@ -5,13 +6,14 @@ from pathlib import Path
 import tempfile
 import unittest
 from urllib.parse import parse_qs, urlsplit
-from unittest.mock import patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from cryptography.fernet import Fernet
 from aiohttp.test_utils import TestClient, TestServer
 
 from demo_core import Rejected, Workspace
-from neuroday_integrations import CALLBACK, CALLBACK_COOKIE, GOOGLE, Integrations
+from neuroday_integrations import CALLBACK, CALLBACK_COOKIES, GOOGLE, GoogleTransport, Integrations, SubjectMismatch
+from staging.backup import copy_workspace
 from saas_demo import COOKIE, create_app
 
 PROVIDER = "google-tasks"
@@ -23,7 +25,8 @@ class FakeGoogle:
         self.calls = []
         self.error = None
         self.on_check = None
-        self.scope = GOOGLE[PROVIDER][0]
+        self.scope = GOOGLE[PROVIDER][0] + " openid"
+        self.subject_value = "synthetic-subject"
 
     async def exchange(self, fields):
         self.calls.append(fields)
@@ -31,6 +34,9 @@ class FakeGoogle:
             raise self.error
         return {"token_type": "Bearer", "access_token": "synthetic-access",
                 "refresh_token": "synthetic-refresh", "scope": self.scope}
+
+    async def subject(self, token):
+        return self.subject_value
 
     async def check_access(self, url, token):
         if self.on_check:
@@ -45,26 +51,27 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.workspace.initialize()
         with self.workspace.connect(write=True) as db:
             self.session = self.workspace.issue_session(db, 1)
-        self.env = {"NEURODAY_GOOGLE_CLIENT_ID": "synthetic-client",
+        self.env = {"NEURODAY_GOOGLE_OIDC_APPROVED": "1",
+                    "NEURODAY_GOOGLE_CLIENT_ID": "synthetic-client",
                     "NEURODAY_GOOGLE_CLIENT_SECRET": "synthetic-secret",
                     "NEURODAY_INTEGRATIONS_KEY": Fernet.generate_key().decode()}
         self.google = FakeGoogle()
         with patch.dict(os.environ, self.env, clear=True):
             self.integration = Integrations(self.workspace, ORIGIN, transport=self.google)
 
-    def begin(self):
-        url, proof = self.integration.start(1, PROVIDER, self.session)
+    def begin(self, provider=PROVIDER):
+        url, proof = self.integration.start(1, provider, self.session)
         self.assertEqual(urlsplit(url).hostname, "accounts.google.com")
         params = parse_qs(urlsplit(url).query)
-        self.assertEqual(params["scope"], [GOOGLE[PROVIDER][0]])
+        self.assertEqual(params["scope"], ["openid " + GOOGLE[provider][0]])
         self.assertEqual(params["redirect_uri"], [ORIGIN + "/api/integrations/google/callback"])
-        return params, proof
+        return params, {CALLBACK_COOKIES[provider]: proof}
 
     async def test_state_pkce_isolation_and_replay(self):
         params, proof = self.begin()
         state = params["state"][0]
         with self.assertRaises(Rejected):
-            await self.integration.finish("wrong-browser", state, "code")
+            await self.integration.finish({CALLBACK_COOKIES[PROVIDER]: "wrong-browser"}, state, "code")
         self.assertFalse(self.google.calls)
         await self.integration.finish(proof, state, "code")
         verifier = self.google.calls[0]["code_verifier"]
@@ -91,16 +98,16 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(Rejected):
             await self.integration.finish(proof, params["state"][0], "code")
         self.assertEqual(self.integration.list(1)[1]["status"], "disconnected")
-        self.google.scope = GOOGLE[PROVIDER][0]
+        self.google.scope = GOOGLE[PROVIDER][0] + " openid"
         params, proof = self.begin()
         await self.integration.finish(proof, params["state"][0], "code")
         self.google.error = Rejected(502, "Temporary")
         with self.assertRaises(Rejected):
-            await self.integration.check(1, PROVIDER)
+            await self.integration.check(1, PROVIDER, self.session)
         self.assertEqual(self.integration.list(1)[1]["status"], "connected")
         self.google.error = Rejected(409, "Revoked")
         with self.assertRaises(Rejected):
-            await self.integration.check(1, PROVIDER)
+            await self.integration.check(1, PROVIDER, self.session)
         self.assertEqual(self.integration.list(1)[1]["status"], "reauth_required")
         self.integration.disconnect(1, PROVIDER)
         self.assertEqual(self.integration.list(1)[1]["status"], "disconnected")
@@ -125,12 +132,17 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
             path = "/api/integrations"
             self.assertEqual((await client.get(path, headers=headers)).status, 401)
             headers["Cookie"] = f"{COOKIE}={self.session}"
+            self.assertEqual((await client.get(path, headers=headers)).status, 403)
+            csrf = self.workspace.session(self.session)[1]
+            headers["X-CSRF-Token"] = csrf
             response = await client.get(path, headers=headers)
             self.assertEqual(response.status, 200)
             self.assertEqual([row["status"] for row in (await response.json())["integrations"]],
                              ["not_configured"] * 4)
+            headers["X-CSRF-Token"] = "stale-tab"
+            self.assertEqual((await client.get(path, headers=headers)).status, 403)
             self.assertEqual((await client.post(path + "/telegram/connect", headers=headers)).status, 403)
-            headers["X-CSRF-Token"] = self.workspace.session(self.session)[1]
+            headers["X-CSRF-Token"] = csrf
             self.assertEqual((await client.post(path + "/telegram/connect", headers=headers)).status, 503)
             self.assertEqual((await client.post(path + "/speechkit/connect", headers=headers)).status, 404)
             self.assertEqual(self.google.calls, [])
@@ -145,7 +157,7 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
                        "X-CSRF-Token": self.workspace.session(self.session)[1]}
             response = await client.post(f"/api/integrations/{PROVIDER}/connect", headers=headers)
             self.assertEqual(response.status, 200)
-            proof = response.cookies[CALLBACK_COOKIE]
+            proof = response.cookies[CALLBACK_COOKIES[PROVIDER]]
             self.assertEqual((proof["path"], proof["samesite"]), ("/", "Lax"))
             self.assertTrue(proof["secure"] and proof["httponly"])
             url = (await response.json())["url"]
@@ -155,10 +167,160 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(response.headers["Location"], "/?section=integrations&google=failed")
             self.assertFalse(self.google.calls)
             # A cross-site top-level redirect carries the Lax proof, without the Strict session cookie.
-            callback_headers = {"Host": host, "Cookie": f"{CALLBACK_COOKIE}={proof.value}"}
+            callback_headers = {"Host": host, "Cookie": f"{CALLBACK_COOKIES[PROVIDER]}={proof.value}"}
             response = await client.get(CALLBACK, headers=callback_headers, params=query, allow_redirects=False)
             self.assertEqual(response.status, 303)
             self.assertEqual(response.headers["Location"], "/?section=integrations&google=connected")
             self.assertEqual(response.headers["Referrer-Policy"], "no-referrer")
             response = await client.get("/api/integrations", headers=headers)
             self.assertEqual((await response.json())["integrations"][1]["status"], "connected")
+
+    async def test_two_tabs_same_subject_and_conflicting_subject(self):
+        calendar = "google-calendar"
+        old, old_proof = self.begin(calendar)
+        tasks, tasks_proof = self.begin()
+        meetings, meeting_proof = self.begin(calendar)
+        cookies = {**tasks_proof, **meeting_proof}
+        with self.assertRaises(Rejected):
+            await self.integration.finish(old_proof, old["state"][0], "old")
+        self.assertEqual(self.google.calls, [])
+
+        await self.integration.finish(cookies, tasks["state"][0], "tasks")
+        self.google.scope = GOOGLE[calendar][0] + " openid"
+        self.google.subject_value = "different-google-account"
+        with self.assertRaises(SubjectMismatch):
+            await self.integration.finish(cookies, meetings["state"][0], "calendar")
+        self.assertEqual([row["status"] for row in self.integration.list(1)[:2]],
+                         ["disconnected", "connected"])
+        meetings, meeting_proof = self.begin(calendar)
+        self.google.subject_value = "synthetic-subject"
+        await self.integration.finish(meeting_proof, meetings["state"][0], "calendar")
+        self.assertTrue(all(row["status"] == "connected" for row in self.integration.list(1)[:2]))
+
+    async def test_concurrent_finish_commits_only_one_of_two_google_subjects(self):
+        calendar = "google-calendar"
+        tasks, tasks_proof = self.begin()
+        meetings, meeting_proof = self.begin(calendar)
+        entered = asyncio.Event()
+        release = asyncio.Event()
+
+        async def exchange(fields):
+            is_calendar = fields["code"] == "calendar"
+            if is_calendar:
+                entered.set()
+                await release.wait()
+            provider = calendar if is_calendar else PROVIDER
+            return {"token_type": "Bearer", "access_token": provider, "refresh_token": "test-refresh",
+                    "scope": GOOGLE[provider][0] + " openid"}
+
+        async def subject(token):
+            return token  # distinct verified principals for this test
+
+        self.google.exchange = exchange
+        self.google.subject = subject
+        pending = asyncio.create_task(self.integration.finish(meeting_proof, meetings["state"][0], "calendar"))
+        await entered.wait()
+        await self.integration.finish(tasks_proof, tasks["state"][0], "tasks")
+        release.set()
+        with self.assertRaises(SubjectMismatch):
+            await pending
+        self.assertEqual([row["status"] for row in self.integration.list(1)[:2]],
+                         ["disconnected", "connected"])
+
+    async def test_account_switch_and_expired_session_reject_before_exchange(self):
+        params, proof = self.begin()
+        with self.workspace.connect(write=True) as db:
+            other_session = self.workspace.issue_session(db, 2)
+        with self.assertRaises(Rejected):
+            await self.integration.finish(proof, params["state"][0], "code", current_session=other_session)
+        with self.workspace.connect(write=True) as db:
+            db.execute("UPDATE sessions SET expires=0 WHERE account=1")
+        with self.assertRaises(Rejected):
+            await self.integration.finish(proof, params["state"][0], "code")
+        self.assertFalse(self.google.calls)
+
+    async def test_refresh_identity_mismatch_and_logout_during_check(self):
+        params, proof = self.begin()
+        await self.integration.finish(proof, params["state"][0], "code")
+        self.google.on_check = lambda: self.workspace.logout(self.session)
+        with self.assertRaises(Rejected):
+            await self.integration.check(1, PROVIDER, self.session)
+        self.assertEqual(self.integration.list(1)[1]["status"], "connected")
+        with self.workspace.connect(write=True) as db:
+            self.session = self.workspace.issue_session(db, 1)
+        self.google.subject_value = "different-google-account"
+        with self.assertRaises(Rejected):
+            await self.integration.check(1, PROVIDER, self.session)
+        self.assertEqual(self.integration.list(1)[1]["status"], "reauth_required")
+
+    async def test_backup_restores_binding_and_removes_pending_oauth(self):
+        params, proof = self.begin()
+        await self.integration.finish(proof, params["state"][0], "code")
+        self.begin("google-calendar")
+        backup = self.workspace.path.with_name("backup.sqlite")
+        restored = self.workspace.path.with_name("restored.sqlite")
+        copy_workspace(self.workspace.path, backup)
+        copy_workspace(backup, restored, restore=True)
+        with Workspace(backup).connect() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM web_google_state").fetchone()[0], 1)
+        with Workspace(restored).connect() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM web_google_state").fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM sessions").fetchone()[0], 0)
+        with patch.dict(os.environ, self.env, clear=True):
+            copied = Integrations(Workspace(restored), ORIGIN, transport=self.google)
+        self.assertEqual(copied.list(1), self.integration.list(1))
+        self.assertNotIn(b"synthetic-subject", restored.read_bytes())
+        self.assertNotIn(b"synthetic-refresh", restored.read_bytes())
+
+    def test_approval_required_even_with_all_credentials(self):
+        env = dict(self.env)
+        del env["NEURODAY_GOOGLE_OIDC_APPROVED"]
+        with patch.dict(os.environ, env, clear=True):
+            disabled = Integrations(self.workspace, ORIGIN, transport=self.google)
+        self.assertEqual(disabled.list(1)[1]["status"], "not_configured")
+        with self.assertRaises(Rejected):
+            disabled.start(1, PROVIDER, self.session)
+
+    async def test_old_credentials_are_preserved_but_cannot_verify_without_subject(self):
+        with self.workspace.connect(write=True) as db:
+            db.execute("ALTER TABLE web_google_connections DROP COLUMN subject")
+            db.execute("INSERT INTO web_google_connections VALUES (?,?,?,?,?,0)",
+                       (1, PROVIDER, "old-revision", b"old-encrypted-token", "old-check"))
+        with patch.dict(os.environ, self.env, clear=True):
+            migrated = Integrations(self.workspace, ORIGIN, transport=self.google)
+        self.assertEqual(migrated.list(1)[1]["status"], "reauth_required")
+        self.assertIsNone(migrated.list(1)[1]["lastChecked"])
+        with self.assertRaises(Rejected):
+            await migrated.check(1, PROVIDER, self.session)
+        self.assertFalse(self.google.calls)
+        with self.workspace.connect() as db:
+            self.assertEqual(db.execute("SELECT refresh FROM web_google_connections").fetchone()[0],
+                             b"old-encrypted-token")
+
+    async def test_google_errors_redact_response_and_quota_does_not_revoke(self):
+        response = MagicMock()
+        response.status = 403
+        marker = "synthetic-sensitive-provider-message"
+        response.json = AsyncMock(return_value={
+            "error": {"message": marker, "errors": [{"reason": "rateLimitExceeded"}]},
+        })
+        request = MagicMock()
+        request.__aenter__.return_value = response
+        client = MagicMock()
+        client.request.return_value = request
+        transport = GoogleTransport()
+        with patch("neuroday_integrations.ClientSession") as factory:
+            factory.return_value.__aenter__.return_value = client
+            with self.assertRaises(Rejected) as error:
+                await transport.check_access(GOOGLE[PROVIDER][1], "synthetic-access")
+            self.assertEqual(error.exception.status, 502)
+            self.assertNotIn(marker, str(error.exception))
+            self.assertFalse(client.request.call_args.kwargs["allow_redirects"])
+
+            response.json.return_value = {
+                "error": {"message": marker, "errors": [{"reason": "insufficientPermissions"}]},
+            }
+            with self.assertRaises(Rejected) as error:
+                await transport.check_access(GOOGLE[PROVIDER][1], "synthetic-access")
+            self.assertEqual(error.exception.status, 409)
+            self.assertNotIn(marker, str(error.exception))

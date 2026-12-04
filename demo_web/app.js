@@ -35,25 +35,39 @@ async function request(path, { method = "GET", data, csrf = false } = {}) {
 }
 
 async function showSession(session) {
+  const returnUrl = new URL(location.href);
+  const returnedToIntegrations = Boolean(byId("integrations-view")
+    && returnUrl.searchParams.get("section") === "integrations");
+  const googleResult = returnedToIntegrations ? returnUrl.searchParams.get("google") : null;
+  if (returnedToIntegrations) {
+    returnUrl.searchParams.delete("section");
+    returnUrl.searchParams.delete("google");
+    history.replaceState(null, "", returnUrl);
+  }
   if (session.passwordLogin) enablePreviewPassword();
   showNotice("");
   if (byId("email-password")) byId("email-password").value = "";
-  state.csrf = session.linked ? session.csrf : "";
+  const nextCsrf = session.linked ? session.csrf : "";
+  if (session.linked && state.csrf !== nextCsrf) {
+    state.loadVersion++;
+    byId("integration-cards")?.replaceChildren();
+  }
+  state.csrf = nextCsrf;
   byId("link-screen").hidden = Boolean(session.linked);
   byId("workspace").hidden = !session.linked;
   byId("account").hidden = !session.linked;
   byId("account-name").textContent = session.linked ? session.name || "" : "";
   if (session.linked) {
     if (typeof applyEntryProfile === "function" && applyEntryProfile(session)) return;
-    if (byId("integrations-view") && new URLSearchParams(location.search).get("section") === "integrations") {
-      const url = new URL(location.href);
-      const failed = url.searchParams.get("google") === "failed";
-      url.searchParams.delete("section");
-      url.searchParams.delete("google");
-      history.replaceState(null, "", url);
+    if (returnedToIntegrations) {
+      const csrf = state.csrf;
       await setSection("integrations");
-      if (failed && state.section === "integrations" && state.csrf) {
-        showNotice("Не удалось завершить подключение Google. Попробуйте ещё раз.");
+      if (state.section === "integrations" && state.csrf === csrf) {
+        if (googleResult === "failed") {
+          showNotice("Ошибка подключения Google. Попробуйте ещё раз.");
+        } else if (googleResult === "mismatch") {
+          showNotice("Выберите тот же аккаунт Google для Calendar и Tasks. Чтобы сменить аккаунт, отключите оба сервиса.");
+        }
       }
     } else {
       await setSection("home");
@@ -72,6 +86,7 @@ async function showSession(session) {
     byId("rows").replaceChildren();
     byId("search").value = "";
     byId("status-filter").value = "";
+    if (googleResult) showNotice("Войдите в Neuroday и начните подключение Google заново.");
   }
 }
 
@@ -377,7 +392,7 @@ function integrationViewIsCurrent(version) {
 async function integrationSessionExpired() {
   await showSession({ linked: false });
   if (typeof showEntry === "function") showEntry("email");
-  showNotice("Сессия истекла. Подтвердите вход заново.");
+  showNotice("Сессия изменилась или истекла. Подтвердите вход заново.");
 }
 
 function integrationElement(tag, className, message) {
@@ -411,9 +426,10 @@ async function changeIntegration(id, action, feedback) {
     if (error.status === 401) {
       await integrationSessionExpired();
     } else if (action === "check") {
-      await loadIntegrations({ id, action, message: error.message });
+      await loadIntegrations({ id, action, message: "Ошибка проверки доступа. Попробуйте ещё раз." });
     } else {
-      showNotice(error.message, feedback);
+      showNotice(action === "connect" ? "Ошибка подключения. Попробуйте ещё раз." :
+        "Ошибка отключения. Попробуйте ещё раз.", feedback);
     }
   } finally {
     if (integrationViewIsCurrent(version)) buttons.forEach(button => { button.disabled = false; });
@@ -425,8 +441,8 @@ function renderIntegrationCard(service, connection, result) {
   const labels = new Map([
     ["not_configured", "Не подключена · подключение на стенде недоступно"],
     ["disconnected", "Не подключена"],
-    ["connected", "Подключена"],
-    ["reauth_required", "Требуется повторное подключение"],
+    ["connected", "Доступ подтверждён"],
+    ["reauth_required", "Требуется повторная авторизация"],
   ]);
   const status = connection?.status;
   const card = document.createElement("article");
@@ -440,6 +456,9 @@ function renderIntegrationCard(service, connection, result) {
   const checked = connection?.lastChecked && new Date(connection.lastChecked);
   if (checked && Number.isFinite(checked.getTime())) {
     details.append(integrationElement("p", "integration-last-sync", `Последняя проверка: ${integrationDate.format(checked)}`));
+  }
+  if (id.startsWith("google-")) {
+    details.append(integrationElement("p", "integration-last-sync", "Синхронизация пока не реализована."));
   }
   const actions = integrationElement("div", "integration-actions", "");
   const feedback = integrationElement("p", "integration-card-feedback", result?.message || "");
@@ -476,7 +495,7 @@ async function loadIntegrations(result, snapshot) {
   retry.hidden = true;
   showNotice("Проверяем подключения…", feedback);
   try {
-    const data = snapshot || await request("/api/integrations");
+    const data = snapshot || await request("/api/integrations", { csrf: true });
     if (!integrationViewIsCurrent(version)) return;
     const connections = new Map(data.integrations.map(item => [item.id, item]));
     for (const service of integrationServices) {
@@ -490,7 +509,7 @@ async function loadIntegrations(result, snapshot) {
     showNotice("", feedback);
   } catch (error) {
     if (!integrationViewIsCurrent(version)) return;
-    if (error.status === 401) {
+    if (error.status === 401 || error.status === 403) {
       await integrationSessionExpired();
     } else {
       showNotice("Не удалось загрузить подключения.", feedback);

@@ -18,7 +18,7 @@ from telegram.ext import CommandHandler
 
 import demo_otp
 import demo_workflows
-from neuroday_integrations import CALLBACK, CALLBACK_COOKIE, STATE_TTL, Integrations
+from neuroday_integrations import CALLBACK, CALLBACK_COOKIES, STATE_TTL, Integrations, SubjectMismatch
 import production_calendar
 from demo_core import Rejected, SESSION_SECONDS, Workspace
 
@@ -254,7 +254,7 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
         return web.json_response({"id": item_id})
 
     async def integration_list(request):
-        account, _, _ = authenticate(request)
+        account, _, _ = authenticate(request, mutation=True)
         return web.json_response({"integrations": integrations.list(account)})
 
     async def integration_action(request):
@@ -264,19 +264,26 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
         if action == "connect":
             url, browser = integrations.start(account, provider, request.cookies[COOKIE])
             response = web.json_response({"url": url})
-            response.set_cookie(CALLBACK_COOKIE, browser, max_age=STATE_TTL, secure=True,
+            response.set_cookie(CALLBACK_COOKIES[provider], browser, max_age=STATE_TTL, secure=True,
                                 httponly=True, samesite="Lax", path="/")
             return response
         if action == "check":
-            await integrations.check(account, provider)
+            await integrations.check(account, provider, request.cookies[COOKIE])
         else:
             integrations.disconnect(account, provider)
         return web.json_response({"integrations": integrations.list(account)})
 
     async def integration_callback(request):
         try:
-            await integrations.finish(request.cookies.get(CALLBACK_COOKIE),
-                                      request.query.get("state"), request.query.get("code"))
+            state = request.query.getall("state", [])
+            code = request.query.getall("code", [])
+            if len(state) != 1:
+                raise Rejected(400, "Недействительный ответ Google.")
+            await integrations.finish(request.cookies, state[0],
+                                      code[0] if len(code) == 1 and "error" not in request.query else None,
+                                      current_session=request.cookies.get(COOKIE))
+        except SubjectMismatch:
+            result = "mismatch"
         except Rejected:
             result = "failed"
         else:

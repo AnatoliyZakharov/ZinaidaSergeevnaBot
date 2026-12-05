@@ -354,6 +354,21 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(self.integration.list(1)[1]["lastSync"])
         before = demo_workflows.snapshot(self.workspace, 1)
         self.assertEqual(self.integration.list(2)[1]["status"], "disconnected")
+        status_before = self.integration.list(1)
+
+        async def incomplete(endpoint, **kwargs):
+            if endpoint.endswith("/lists"):
+                return await feed(endpoint, **kwargs)
+            if kwargs["params"].get("pageToken"):
+                return {"error": {"message": "synthetic truncated response"}}
+            return {"items": [{"id": "item", "deleted": True, "updated": "2026-12-03T10:00:00Z"}],
+                    "nextPageToken": "last"}
+
+        self.google.request = incomplete
+        with self.assertRaises(Rejected):
+            await self.integration.sync_google_tasks(1)
+        self.assertEqual(demo_workflows.snapshot(self.workspace, 1), before)
+        self.assertEqual(self.integration.list(1), status_before)
 
         async def disconnected(endpoint, **kwargs):
             if endpoint.endswith("/tasks"):

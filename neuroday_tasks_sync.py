@@ -9,7 +9,7 @@ PAGE_LIMIT = 500
 ITEM_LIMIT = 20000
 
 
-async def pages(transport, token, endpoint, parameters, budget):
+async def pages(transport, token, endpoint, parameters, budget, *, kind):
     results, seen = [], set()
     cursor = None
     while budget[0]:
@@ -18,7 +18,10 @@ async def pages(transport, token, endpoint, parameters, budget):
         if cursor is not None:
             query["pageToken"] = cursor
         payload = await transport.request(endpoint, token=token, params=query)
-        if not isinstance(payload, dict) or not isinstance(payload.get("items", []), list):
+        if (not isinstance(payload, dict) or "error" in payload
+                or ("kind" in payload and payload["kind"] != kind)
+                or ("items" not in payload and payload.get("kind") != kind)
+                or not isinstance(payload.get("items", []), list)):
             raise Rejected(502, "Google Tasks вернул некорректную страницу.")
         batch = payload.get("items", [])
         if any(not isinstance(item, dict) for item in batch) or len(results) + len(batch) > ITEM_LIMIT:
@@ -38,7 +41,7 @@ async def complete_snapshot(transport, token):
     try:
         async with asyncio.timeout(90):
             lists = await pages(transport, token, BASE + "/users/@me/lists",
-                                {"maxResults": 100}, budget)
+                                {"maxResults": 100}, budget, kind="tasks#taskLists")
             result, seen = [], set()
             for item in lists:
                 list_id = item.get("id")
@@ -47,7 +50,7 @@ async def complete_snapshot(transport, token):
                 seen.add(list_id)
                 tasks = await pages(transport, token, BASE + "/lists/" + quote(list_id, safe="") + "/tasks",
                                     {"maxResults": 100, "showCompleted": "true", "showHidden": "true",
-                                     "showDeleted": "true"}, budget)
+                                     "showDeleted": "true"}, budget, kind="tasks#tasks")
                 if len(result) + len(tasks) > ITEM_LIMIT:
                     raise Rejected(502, "Ответ Google Tasks превышает предел синхронизации.")
                 result.extend({**task, "_listId": list_id} for task in tasks)
@@ -68,6 +71,8 @@ async def write_statuses(writer, subject, changes, *, allowed, is_current, limit
         raise Rejected(409, "Слишком много изменений статуса для одного запуска.")
     if await writer.subject() != subject:
         raise Rejected(409, "Google-аккаунт изменился.")
+    if any(not is_current(change) for change in changes):
+        raise Rejected(409, "Локальная задача уже изменилась.")
     for change in changes:
         if not is_current(change):
             raise Rejected(409, "Локальная задача уже изменилась.")

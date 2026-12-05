@@ -37,7 +37,8 @@ class GoogleTasksSyncTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_network_failure_and_replayed_cursor_yield_no_snapshot(self):
         for feed in (Feed([{"items": [{"id": "list"}]}, Rejected(502, "Synthetic outage")]),
-                     Feed([{"nextPageToken": "same"}, {"nextPageToken": "same"}])):
+                     Feed([{"kind": "tasks#taskLists", "nextPageToken": "same"},
+                           {"kind": "tasks#taskLists", "nextPageToken": "same"}])):
             with self.assertRaises(Rejected):
                 await complete_snapshot(feed, "fixture")
 
@@ -62,3 +63,26 @@ class GoogleTasksSyncTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await write_statuses(writer, "verified", changes, allowed=True,
                                               is_current=lambda _: True), 2)
         self.assertEqual(writer.changes, changes)
+
+    async def test_untyped_empty_or_error_envelope_is_not_a_complete_snapshot(self):
+        for terminal in ({}, {"error": {}}, {"kind": "tasks#taskLists"}, {"items": None}):
+            feed = Feed([
+                {"items": [{"id": "list"}]},
+                {"items": [{"id": "deleted", "deleted": True}], "nextPageToken": "last"},
+                terminal,
+            ])
+            with self.assertRaises(Rejected):
+                await complete_snapshot(feed, "fixture")
+        self.assertEqual(await complete_snapshot(Feed([{"kind": "tasks#taskLists"}]), "fixture"), [])
+        self.assertEqual(await complete_snapshot(Feed([
+            {"items": [{"id": "empty"}]}, {"kind": "tasks#tasks"},
+        ]), "fixture"), [])
+
+    async def test_stale_second_status_change_prevents_first_write(self):
+        from unittest.mock import AsyncMock
+
+        writer = AsyncMock()
+        writer.subject.return_value = "verified"
+        with self.assertRaises(Rejected):
+            await write_statuses(writer, "verified", [1, 2], allowed=True, is_current=lambda item: item == 1)
+        writer.compare_and_set_status.assert_not_awaited()

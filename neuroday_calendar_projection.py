@@ -40,7 +40,7 @@ def _checkpoint(db, space):
         WHERE space=?""", (space,)).fetchone()
 
 
-def refresh(workspace, account, calendar):
+def refresh(workspace, account, calendar, *, guard=None):
     """Read all pages outside the DB transaction and commit by checkpoint CAS."""
     subject, calendar_id = calendar.subject, calendar.calendar_id
     binding = _external_key("google-calendar-binding", subject, calendar_id)
@@ -58,6 +58,8 @@ def refresh(workspace, account, calendar):
         raise Rejected(502, "Календарь вернул снимок для другой привязки.")
 
     with workspace.connect(write=True) as db:
+        if guard is not None:
+            guard(db)
         if workspace.actor(db, account)["space"] != space or _checkpoint(db, space) != current:
             raise Rejected(409, "Данные календаря уже обновились. Повторите синхронизацию.")
         if current is None:

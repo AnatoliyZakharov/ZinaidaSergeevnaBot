@@ -22,13 +22,14 @@ import neuroday_commands
 import neuroday_analytics
 import neuroday_telegram_link
 import neuroday_calendar_projection
+from neuroday_google_calendar import ProviderError
 import neuroday_preferences
 import neuroday_contacts
 import neuroday_google_tasks
 import neuroday_task_ingest
 from neuroday_integrations import CALLBACK, CALLBACK_COOKIES, STATE_TTL, Integrations, SubjectMismatch
 import production_calendar
-from demo_core import Rejected, SESSION_SECONDS, Workspace
+from demo_core import Rejected, SESSION_SECONDS, Workspace, digest
 
 ASSETS = Path(__file__).with_name("demo_web")
 COOKIE = "__Host-zina_session"
@@ -389,6 +390,44 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
             raise Rejected(403, "Сессия изменилась.")
         return web.json_response({"transcript": demo_workflows.text(transcript, maximum=200, required=True)})
 
+    async def fixture_calendar_command(request):
+        account, _, _ = authenticate(request, mutation=True)
+        adapter = calendar_fixture.get(account)
+        if adapter is None:
+            raise Rejected(403, "Тестовый календарь не привязан.")
+        action = request.match_info["action"]
+        payload = await body(request)
+        if payload.get("confirmed") is not True:
+            raise Rejected(400, "Подтвердите операцию с тестовым календарём.")
+
+        def guard(db):
+            session = request.cookies.get(COOKIE)
+            active = db.execute("SELECT 1 FROM sessions WHERE token=? AND account=? AND expires>?",
+                                (digest(session), account, int(time.time()))).fetchone()
+            if active is None or calendar_fixture.get(account) is not adapter:
+                raise Rejected(409, "Сессия или привязка тестового календаря изменилась.")
+
+        try:
+            if action == "refresh":
+                return web.json_response(neuroday_calendar_projection.refresh(workspace, account, adapter, guard=guard))
+            event_id = payload.get("eventId")
+            revision = payload.get("revision")
+            if action == "create":
+                event = adapter.create(payload.get("operationId"), title=payload.get("title"),
+                                       start=payload.get("start"), end=payload.get("end"), confirmed=True)
+            elif action == "update":
+                event = adapter.update(event_id, revision, title=payload.get("title"),
+                                       start=payload.get("start"), end=payload.get("end"), confirmed=True)
+            elif action == "invite":
+                event = adapter.invite_fixture(event_id, revision, payload.get("addresses"), confirmed=True)
+            else:
+                adapter.cancel(event_id, revision, confirmed=True)
+                return web.json_response({"cancelled": True})
+        except ProviderError as error:
+            status = 409 if error.status in {404, 409, 412} else 502
+            raise Rejected(status, "Тестовый календарь не смог выполнить операцию.") from None
+        return web.json_response({"eventId": event.id, "revision": event.version})
+
     async def workflow_snapshot(request):
         account, _, _ = authenticate(request)
         result = demo_workflows.snapshot(workspace, account)
@@ -540,6 +579,9 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
         if fixture_channels:
             app.router.add_get("/api/fixture/telegram-link", fixture_telegram_link)
             app.router.add_post("/api/fixture/telegram-link/{action:start|finish|disconnect}", fixture_telegram_link)
+        if calendar_fixture is not None:
+            app.router.add_post("/api/fixture/calendar/{action:refresh|create|update|invite|cancel}",
+                                fixture_calendar_command)
         app.router.add_get("/api/workspace", workflow_snapshot)
         app.router.add_post("/api/workspace/{action:meeting|create|edit|verify|delete|status}", workflow_command)
         for image_name in ("img.png", "imgWindowControl.svg", "imgWindowControl1.svg",

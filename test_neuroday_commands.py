@@ -117,7 +117,6 @@ class SharedCommandTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_authenticated_web_reads_only_bound_calendar_projection(self):
         from aiohttp.test_utils import TestClient, TestServer
-        from neuroday_calendar_projection import refresh
         from neuroday_google_calendar import OwnedCalendar
         from saas_demo import COOKIE, create_app
         from test_neuroday_google_calendar import CalendarFixture, event
@@ -130,12 +129,15 @@ class SharedCommandTests(unittest.IsolatedAsyncioTestCase):
         adapter = OwnedCalendar(transport, subject=subject, calendar_id=calendar_id)
         transport.pages[(None, None)] = {"items": [event("projected")], "nextSyncToken": "first"}
         app = create_app(fixture, origin, deliver_code=lambda email, code: None, calendar_fixture={1: adapter})
-        refresh(fixture, 1, adapter)
         with fixture.connect(write=True) as db:
             sessions = [fixture.issue_session(db, index) for index in (1, 2)]
         async with TestClient(TestServer(app)) as client:
             for index, session in enumerate(sessions):
                 headers = {"Host": "preview.example.test", "Cookie": f"{COOKIE}={session}"}
+                headers.update({"Origin": origin, "X-CSRF-Token": fixture.session(session)[1]})
+                response = await client.post("/api/fixture/calendar/refresh", headers=headers,
+                                             json={"confirmed": True})
+                self.assertEqual(response.status, 200 if index == 0 else 403)
                 response = await client.get("/api/workspace", headers=headers)
                 schedule = (await response.json())["schedule"]
                 projected = [row for row in schedule if row.get("source") == "Google Calendar"]
@@ -178,3 +180,45 @@ class SharedCommandTests(unittest.IsolatedAsyncioTestCase):
                     fixture.email_auth("registered@example.test", "synthetic-password", register=True)
                     updated = await client.get("/api/fixture/admin/analytics?days=7", headers=headers)
                     self.assertEqual((await updated.json())["registeredAccounts"], 1)
+
+    async def test_fixture_calendar_commands_require_confirmation_and_account_binding(self):
+        from aiohttp.test_utils import TestClient, TestServer
+        from neuroday_google_calendar import OwnedCalendar
+        from saas_demo import COOKIE, create_app
+        from test_neuroday_google_calendar import CalendarFixture
+
+        fixture = Workspace(self.workspace.path.with_name("calendar-commands.sqlite"))
+        fixture.initialize(allow_fixtures=True)
+        origin = "https://preview.example.test"
+        transport = CalendarFixture()
+        transport.fixture_notifications = True
+        subject, calendar_id, _ = transport.identity
+        adapter = OwnedCalendar(transport, subject=subject, calendar_id=calendar_id)
+        app = create_app(fixture, origin, deliver_code=lambda email, code: None, calendar_fixture={1: adapter})
+        with fixture.connect(write=True) as db:
+            session = fixture.issue_session(db, 1)
+        headers = {"Host": "preview.example.test", "Origin": origin,
+                   "Cookie": f"{COOKIE}={session}", "X-CSRF-Token": fixture.session(session)[1]}
+        base = "/api/fixture/calendar/"
+        data = {"confirmed": True, "operationId": "0000000000000001", "title": "Synthetic",
+                "start": {"dateTime": "2027-01-05T10:00:00+03:00"},
+                "end": {"dateTime": "2027-01-05T10:30:00+03:00"}}
+        async with TestClient(TestServer(app)) as client:
+            response = await client.post(base + "create", headers=headers, json={**data, "confirmed": False})
+            self.assertEqual(response.status, 400)
+            self.assertFalse(transport.writes)
+            created = await client.post(base + "create", headers=headers, json=data)
+            repeated = await client.post(base + "create", headers=headers, json=data)
+            self.assertEqual(created.status, 200)
+            result = await created.json()
+            self.assertEqual(await repeated.json(), result)
+            changed = await client.post(base + "update", headers=headers,
+                                        json={**data, **result, "title": "Обновление"})
+            self.assertEqual(changed.status, 200)
+            stale = await client.post(base + "cancel", headers=headers, json={**result, "confirmed": True})
+            self.assertEqual(stale.status, 409)
+            invited = await client.post(base + "invite", headers=headers,
+                                        json={**(await changed.json()), "confirmed": True,
+                                              "addresses": ["invite@example.test"]})
+            self.assertEqual(invited.status, 200)
+            self.assertEqual(len(transport.writes), 3)

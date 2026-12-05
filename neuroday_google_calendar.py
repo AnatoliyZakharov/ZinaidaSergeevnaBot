@@ -98,19 +98,20 @@ def _bounds(start, end):
     return first.isoformat(), last.isoformat(), all_day, start_zone or end_zone
 
 
-def _belongs_to_primary(item):
-    organizer = item.get("organizer")
-    return isinstance(organizer, dict) and organizer.get("self") is True
-
-
 def normalize(item):
     """Project an owned occurrence and preserve exclusive all-day end dates."""
     if not isinstance(item, dict):
         raise Rejected(502, "Календарь вернул недопустимое событие.")
     event_id = _event_id(item.get("id"))
-    if item.get("status") == "cancelled" or not _belongs_to_primary(item):
+    if item.get("status") == "cancelled":
         return None
-    if item.get("status") not in {"confirmed", "tentative"}:
+    organizer = item.get("organizer")
+    owns = organizer.get("self") if isinstance(organizer, dict) else None
+    if owns is False:
+        return None
+    if owns is not True:
+        raise Rejected(502, "Календарь не подтвердил организатора события.")
+    if item.get("status") not in ("confirmed", "tentative"):
         raise Rejected(502, "Календарь вернул недопустимый статус.")
     version = _provider_value(item.get("etag"), 255)
     if not _ETAG.fullmatch(version):

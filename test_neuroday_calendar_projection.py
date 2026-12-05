@@ -77,6 +77,28 @@ class ProjectionTest(unittest.TestCase):
         self.assertEqual(len(self.items()), 1)
         self.assertEqual(len(snapshot(self.workspace, 1)["schedule"]), 2)
 
+    def test_missing_ownership_in_rebuild_and_delta_cannot_erase_the_snapshot(self):
+        pages = self.transport.pages
+        pages[(None, None)] = {"items": [event("original")], "nextSyncToken": "first"}
+        refresh(self.workspace, 1, self.calendar)
+        saved = self.items()
+        pages[("first", None)] = {
+            "items": [event("original", organizer={})], "nextSyncToken": "bad-delta",
+        }
+        with self.assertRaises(Rejected):
+            refresh(self.workspace, 1, self.calendar)
+        self.assertEqual(self.items(), saved)
+        pages[("first", None)] = ProviderError(410)
+        pages[(None, None)] = {
+            "items": [event("original", organizer={"self": "false"})], "nextSyncToken": "bad-rebuild",
+        }
+        with self.assertRaises(Rejected):
+            refresh(self.workspace, 1, self.calendar)
+        self.assertEqual(self.items(), saved)
+        pages[(None, None)] = {"items": [event("original")], "nextSyncToken": "recovered"}
+        self.assertEqual(refresh(self.workspace, 1, self.calendar), {"events": 1})
+        self.assertEqual(self.items(), saved)
+
     def test_wrong_binding_and_losing_sync_cannot_replace_rows(self):
         self.transport.pages[(None, None)] = {"items": [], "nextSyncToken": "one"}
         refresh(self.workspace, 1, self.calendar)

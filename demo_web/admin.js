@@ -48,10 +48,8 @@ async function loadAdminAnalytics() {
   }
   const panels = analyticsElement("div", undefined, "admin-panels");
   const activity = analyticsElement("section", undefined, "admin-card admin-panel");
-  activity.append(
-    analyticsElement("h2", "Динамика регистраций и активности"),
-    analyticsElement("p", "Нет данных для отображения", "admin-empty"),
-  );
+  const activityRows = analyticsElement("div", undefined, "admin-features");
+  activity.append(analyticsElement("h2", "Активность по дням"), activityRows);
   const usage = analyticsElement("section", undefined, "admin-card admin-panel");
   const features = analyticsElement("div", undefined, "admin-features");
   usage.append(analyticsElement("h2", "Использование функций"), features);
@@ -70,6 +68,7 @@ async function loadAdminAnalytics() {
     const days = Number(period.value);
     for (const node of Object.values(counts)) node.textContent = "—";
     features.replaceChildren();
+    activityRows.replaceChildren();
     view.setAttribute("aria-busy", "true");
     showNotice("Загружаем данные…", notice);
     try {
@@ -84,6 +83,18 @@ async function loadAdminAnalytics() {
         rows.append(row);
       }
       features.replaceChildren(rows);
+      const measured = Array.isArray(report.activity) ? report.activity : [];
+      if (measured.length) {
+        const activityList = analyticsElement("dl");
+        for (const point of measured) {
+          const row = analyticsElement("div");
+          row.append(analyticsElement("dt", point.day), analyticsElement("dd", count(point.accounts)));
+          activityList.append(row);
+        }
+        activityRows.replaceChildren(activityList);
+      } else {
+        activityRows.replaceChildren(analyticsElement("p", "Нет данных за выбранный период", "admin-empty"));
+      }
       showNotice("", notice);
     } catch (error) {
       if (!current() || version !== requestVersion) return;

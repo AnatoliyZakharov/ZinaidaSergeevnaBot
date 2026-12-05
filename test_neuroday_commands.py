@@ -167,5 +167,14 @@ class SharedCommandTests(unittest.IsolatedAsyncioTestCase):
                 response = await client.get("/api/fixture/admin/analytics?days=7", headers=headers)
                 self.assertEqual(response.status, 200 if index == 0 else 403)
                 if index == 0:
-                    self.assertEqual(await response.json(), {"days": 7, "registeredAccounts": 2,
-                        "activeAccounts": 1, "firstValue": 1, "features": {"tasks_used": 0, "calendar_used": 0}})
+                    result = await response.json()
+                    self.assertEqual(result["registeredAccounts"], 0)
+                    self.assertEqual(result["activeAccounts"], 1)
+                    self.assertEqual(result["firstValue"], 1)
+                    self.assertEqual(result["features"], {"tasks_used": 0, "calendar_used": 0})
+                    point, = result["activity"]
+                    self.assertEqual(point["accounts"], 1)
+                    self.assertEqual(set(point), {"day", "accounts"})
+                    fixture.email_auth("registered@example.test", "synthetic-password", register=True)
+                    updated = await client.get("/api/fixture/admin/analytics?days=7", headers=headers)
+                    self.assertEqual((await updated.json())["registeredAccounts"], 1)

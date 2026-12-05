@@ -31,9 +31,14 @@ def report(workspace, days, *, now=None):
     since = (today - timedelta(days=days - 1)).isoformat()
     with workspace.connect() as db:
         db.execute("BEGIN")
-        total = db.execute("SELECT COUNT(*) FROM accounts").fetchone()[0]
+        total = db.execute("""SELECT COUNT(*) FROM (
+            SELECT account FROM demo_email_credentials UNION SELECT account FROM demo_otp_accounts
+        )""").fetchone()[0]
         counts = dict(db.execute("""SELECT event,COUNT(DISTINCT account) FROM web_fixture_activity
             WHERE day BETWEEN ? AND ? GROUP BY event""", (since, today.isoformat())))
-    return {"days": days, "registeredAccounts": total,
+        activity = [dict(row) for row in db.execute("""SELECT day,COUNT(*) AS accounts
+            FROM web_fixture_activity WHERE event='user_active' AND day BETWEEN ? AND ?
+            GROUP BY day ORDER BY day""", (since, today.isoformat()))]
+    return {"days": days, "registeredAccounts": total, "activity": activity,
             "activeAccounts": counts.get("user_active", 0), "firstValue": counts.get("first_value", 0),
             "features": {key: counts.get(key, 0) for key in ("tasks_used", "calendar_used")}}

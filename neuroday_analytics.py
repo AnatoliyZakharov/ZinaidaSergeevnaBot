@@ -1,0 +1,39 @@
+"""Aggregate analytics for the isolated Web fixture, without content or identifiers in reports."""
+from datetime import datetime, timedelta, timezone
+
+from demo_core import Rejected
+
+EVENTS = {"user_active", "tasks_used", "calendar_used", "first_value"}
+
+
+def prepare(workspace):
+    with workspace.connect(write=True) as db:
+        db.execute("""CREATE TABLE IF NOT EXISTS web_fixture_activity (
+            account INTEGER NOT NULL REFERENCES accounts(id), day TEXT NOT NULL,
+            event TEXT NOT NULL, PRIMARY KEY (account, day, event))""")
+
+
+def record(workspace, account, event, *, now=None):
+    if event not in EVENTS:
+        raise ValueError("Unsupported fixture analytics event")
+    day = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).date().isoformat()
+    with workspace.connect(write=True) as db:
+        db.execute("""INSERT OR IGNORE INTO web_fixture_activity
+            SELECT ?,?,? WHERE ? <> 'first_value' OR NOT EXISTS (
+                SELECT 1 FROM web_fixture_activity WHERE account=? AND event='first_value'
+            )""", (account, day, event, event, account))
+
+
+def report(workspace, days, *, now=None):
+    if type(days) is not int or days not in (1, 7, 30):
+        raise Rejected(400, "Выберите период: 1, 7 или 30 дней.")
+    today = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).date()
+    since = (today - timedelta(days=days - 1)).isoformat()
+    with workspace.connect() as db:
+        db.execute("BEGIN")
+        total = db.execute("SELECT COUNT(*) FROM accounts").fetchone()[0]
+        counts = dict(db.execute("""SELECT event,COUNT(DISTINCT account) FROM web_fixture_activity
+            WHERE day BETWEEN ? AND ? GROUP BY event""", (since, today.isoformat())))
+    return {"days": days, "registeredAccounts": total,
+            "activeAccounts": counts.get("user_active", 0), "firstValue": counts.get("first_value", 0),
+            "features": {key: counts.get(key, 0) for key in ("tasks_used", "calendar_used")}}

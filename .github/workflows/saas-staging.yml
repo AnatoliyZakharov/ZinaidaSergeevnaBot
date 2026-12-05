@@ -16,6 +16,7 @@ on:
       - 'neuroday_google_tasks.py'
       - 'neuroday_tasks_sync.py'
       - 'neuroday_commands.py'
+      - 'neuroday_analytics.py'
       - 'neuroday_telegram_link.py'
       - 'neuroday_calendar_projection.py'
       - 'neuroday_daily_jobs.py'

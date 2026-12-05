@@ -143,3 +143,29 @@ class SharedCommandTests(unittest.IsolatedAsyncioTestCase):
                 if projected:
                     self.assertTrue(projected[0]["read_only"])
                     self.assertTrue(projected[0]["canonical_start"].endswith("+00:00"))
+
+    async def test_admin_fixture_analytics_exposes_aggregate_only(self):
+        from aiohttp.test_utils import TestClient, TestServer
+        from neuroday_analytics import record
+        from saas_demo import COOKIE, create_app
+
+        fixture = Workspace(self.workspace.path.with_name("analytics.sqlite"))
+        fixture.initialize(allow_fixtures=True)
+        origin = "https://preview.example.test"
+        with self.assertRaises(Rejected):
+            create_app(self.workspace, origin, deliver_code=lambda email, code: None, admin_fixture_accounts={1})
+        app = create_app(fixture, origin, deliver_code=lambda email, code: None, admin_fixture_accounts={1})
+        with fixture.connect(write=True) as db:
+            sessions = [fixture.issue_session(db, index) for index in (1, 2)]
+        record(fixture, 2, "user_active")
+        record(fixture, 2, "first_value")
+        record(fixture, 2, "first_value")
+        async with TestClient(TestServer(app)) as client:
+            for index, token in enumerate(sessions):
+                headers = {"Host": "preview.example.test", "Cookie": f"{COOKIE}={token}",
+                           "X-CSRF-Token": fixture.session(token)[1]}
+                response = await client.get("/api/fixture/admin/analytics?days=7", headers=headers)
+                self.assertEqual(response.status, 200 if index == 0 else 403)
+                if index == 0:
+                    self.assertEqual(await response.json(), {"days": 7, "registeredAccounts": 2,
+                        "activeAccounts": 1, "firstValue": 1, "features": {"tasks_used": 0, "calendar_used": 0}})

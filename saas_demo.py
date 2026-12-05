@@ -19,6 +19,7 @@ from telegram.ext import CommandHandler
 import demo_otp
 import demo_workflows
 import neuroday_commands
+import neuroday_analytics
 import neuroday_telegram_link
 import neuroday_calendar_projection
 import neuroday_preferences
@@ -139,12 +140,12 @@ async def demo_telegram(workspace, actor, text):
     return replies[0]
 
 
-def create_app(workspace, origin, *, deliver_code=None, private_preview=False, integration_transport=None, calendar_fixture=None, voice_fixture=None):
+def create_app(workspace, origin, *, deliver_code=None, private_preview=False, integration_transport=None, calendar_fixture=None, voice_fixture=None, admin_fixture_accounts=()):
     if private_preview:
         workspace.require_private_preview()
     neuroday = private_preview or deliver_code is not None
     fixture_channels = neuroday and workspace.fixture_writes_enabled()
-    if (calendar_fixture is not None or voice_fixture is not None) and not fixture_channels:
+    if (calendar_fixture is not None or voice_fixture is not None or admin_fixture_accounts) and not fixture_channels:
         raise Rejected(403, "Имитатор интеграций требует отдельную SQLite для фикстур.")
     workspace.prepare_email_auth()
     if neuroday:
@@ -156,6 +157,9 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
         neuroday_task_ingest.prepare(workspace)
     if fixture_channels:
         neuroday_telegram_link.prepare(workspace)
+    admin_fixture_accounts = frozenset(admin_fixture_accounts)
+    if admin_fixture_accounts:
+        neuroday_analytics.prepare(workspace)
     if calendar_fixture is not None:
         neuroday_calendar_projection.prepare(workspace)
     calendar = production_calendar.Calendar(Path(workspace.path).parent) if neuroday else None
@@ -243,6 +247,8 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
             result["assistant"] = demo_otp.assistant_profile(workspace, account)
             if voice_fixture is not None:
                 result["voiceFixture"] = True
+            if admin_fixture_accounts:
+                neuroday_analytics.record(workspace, account, "user_active")
         return web.json_response(result)
 
     async def start(request):
@@ -335,8 +341,12 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
     async def assistant_command(request):
         account, _, _ = authenticate(request, mutation=True)
         data = await body(request)
-        return web.json_response(neuroday_commands.execute(workspace, account, data.get("command"),
-                                                            data.get("requestId")))
+        result = neuroday_commands.execute(workspace, account, data.get("command"), data.get("requestId"))
+        if admin_fixture_accounts and (result.get("created") or result.get("meeting")):
+            feature = "tasks_used" if result.get("created") else "calendar_used"
+            neuroday_analytics.record(workspace, account, feature)
+            neuroday_analytics.record(workspace, account, "first_value")
+        return web.json_response(result)
 
     async def fixture_telegram_link(request):
         account, _, _ = authenticate(request, mutation=True)
@@ -350,6 +360,15 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
         if action == "disconnect":
             neuroday_telegram_link.disconnect(workspace, account, session)
         return web.json_response(neuroday_telegram_link.status(workspace, account, session))
+
+    async def fixture_analytics(request):
+        account, _, _ = authenticate(request, mutation=True)
+        if account not in admin_fixture_accounts:
+            raise Rejected(403, "Недостаточно прав.")
+        values = request.query.getall("days", [])
+        if len(values) != 1 or values[0] not in {"1", "7", "30"}:
+            raise Rejected(400, "Выберите период: 1, 7 или 30 дней.")
+        return web.json_response(neuroday_analytics.report(workspace, int(values[0])))
 
     async def fixture_voice(request):
         account, _, _ = authenticate(request, mutation=True)
@@ -509,6 +528,8 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
         app.router.add_get("/api/production-calendar", production_days)
         app.router.add_get("/api/calendar-settings", calendar_settings)
         app.router.add_post("/api/calendar-settings", calendar_settings)
+        if admin_fixture_accounts:
+            app.router.add_get("/api/fixture/admin/analytics", fixture_analytics)
         if voice_fixture is not None:
             app.router.add_post("/api/fixture/voice", fixture_voice)
         if fixture_channels:

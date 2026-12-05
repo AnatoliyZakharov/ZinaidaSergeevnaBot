@@ -18,9 +18,9 @@ sudo -v
 compose() {
   local revision=$1 mode=$2
   shift 2
-  local overlays=(-f "$PWD/releases/$release/staging/compose.neuroday-selectel.yml")
+  local overlays=(-f "$PWD/releases/$revision/staging/compose.neuroday-selectel.yml")
   if [[ -n "$mode" ]]; then
-    overlays+=(-f "$PWD/releases/$release/staging/compose.neuroday-domain.yml")
+    overlays+=(-f "$PWD/releases/$revision/staging/compose.neuroday-domain.yml")
   fi
   sudo "NEURODAY_DOMAIN=$mode" "NEURODAY_RELEASE=$revision" "NEURODAY_ROOT=$PWD" docker compose \
     -p neuroday-web-test --env-file "$PWD/runtime/.env" \
@@ -31,10 +31,26 @@ previous= previous_domain=
 [[ ! -f active-release ]] || read -r previous previous_domain < active-release
 [[ -z "$previous" || "$previous" =~ ^[0-9a-f]{40}$ ]]
 if [[ -n "$previous" ]]; then
-  backup="/data/pre-update-$(date -u +%Y%m%dT%H%M%SZ).sqlite"
+  stamp=$(date -u +%Y%m%dT%H%M%SZ)
+  backup="/data/pre-update-$stamp.sqlite"
+  recovered="/data/pre-update-$stamp-restored.sqlite"
+  compose "$previous" "$previous_domain" config --quiet
   compose "$previous" "$previous_domain" exec -T workspace python -m staging.backup backup /data/workspace.sqlite "$backup"
+  compose "$previous" "$previous_domain" exec -T workspace python -m staging.backup restore "$backup" "$recovered"
+  compose "$previous" "$previous_domain" exec -T workspace python -c '
+import os, sys
+from demo_core import Workspace
+from saas_demo import create_app
+
+assert not any(name.startswith(("NEURODAY_GOOGLE_", "NEURODAY_INTEGRATIONS_", "GOOGLE_", "TELEGRAM_", "MYMEET_"))
+               for name in os.environ)
+domain = sys.argv[2]
+create_app(Workspace(sys.argv[1]), "https://" + (domain or "127.0.0.1:8460"),
+           private_preview=bool(domain))
+' "$recovered" "$previous_domain"
 fi
 compose "$release" "$domain" build workspace
+sudo -v
 if [[ ! -f runtime/data/workspace.sqlite ]]; then
   compose "$release" "$domain" run --rm --no-deps workspace python -m saas_demo init --db /data/workspace.sqlite
 fi

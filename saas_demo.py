@@ -116,13 +116,31 @@ def telegram_handlers(workspace):
                                            context.args[0], guard=guard)
         await update.effective_message.reply_text(json.dumps(result, ensure_ascii=False))
 
+    async def linked_forward(update, context):
+        workspace.require_fixture_writes()
+        if len(context.args) < 2 or not re.fullmatch(r"[0-9]{1,18}", context.args[0]):
+            raise Rejected(400, "Команда стенда: /linked_forward UPDATE_ID НАЗВАНИЕ")
+        actor = update.effective_user.id
+        account, generation = neuroday_telegram_link.resolve_binding(workspace, bot_id=1, sender=actor,
+                                                                    private_chat=actor)
+
+        def guard(db):
+            neuroday_telegram_link.assert_binding(db, account, bot_id=1, sender=actor, private_chat=actor,
+                                                 generation=generation)
+
+        result = neuroday_task_ingest.ingest_telegram_task(
+            workspace, account, bot_id=1, bound_actor=actor, private_chat=actor, sender=actor,
+            update_id=int(context.args[0]), title=" ".join(context.args[1:]), guard=guard)
+        await update.effective_message.reply_text(json.dumps(result, ensure_ascii=False))
+
     return {"web_link": CommandHandler("web_link", link), "task_status": CommandHandler("task_status", edit),
             "workday": CommandHandler("workday", workday), "contacts": CommandHandler("contacts", contacts),
             "add_contact": CommandHandler("add_contact", add_contact),
             "forward_fixture": CommandHandler("forward_fixture", forward_fixture),
             "assistant_fixture": CommandHandler("assistant_fixture", command_fixture),
             "telegram_confirm": CommandHandler("telegram_confirm", confirm_fixture_link),
-            "linked_assistant": CommandHandler("linked_assistant", linked_command)}
+            "linked_assistant": CommandHandler("linked_assistant", linked_command),
+            "linked_forward": CommandHandler("linked_forward", linked_forward)}
 
 
 async def demo_telegram(workspace, actor, text):

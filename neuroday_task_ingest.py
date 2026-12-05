@@ -45,7 +45,7 @@ def _origin_reference(normalized, channel_origin, bot_id, sender):
 
 
 def ingest_telegram_task(workspace, account, *, bot_id, bound_actor, private_chat, sender,
-                         update_id, title, assigner="", assigned_at=None, due="", channel_origin=None):
+                         update_id, title, assigner="", assigned_at=None, due="", channel_origin=None, guard=None):
     """Persist a private update from an authenticated adapter with a resolved account binding.
 
     The adapter must pair account with bound_actor server-side. Only a trusted
@@ -64,6 +64,8 @@ def ingest_telegram_task(workspace, account, *, bot_id, bound_actor, private_cha
         parsed_date(due)
 
     with workspace.connect(write=True) as db:
+        if guard is not None:
+            guard(db)
         space = workspace.actor(db, account)["space"]
         receipt = db.execute("SELECT task FROM web_telegram_task_receipts WHERE space=? AND external_id=?",
                              (space, key)).fetchone()

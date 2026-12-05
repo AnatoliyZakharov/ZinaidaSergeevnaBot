@@ -72,11 +72,23 @@ class SharedCommandTests(unittest.IsolatedAsyncioTestCase):
             response = await client.get("/api/workspace", headers=headers)
             self.assertTrue(any(row["id"] == created for row in (await response.json())["tasks"]))
             self.assertFalse(any(row["id"] == created for row in demo_workflows.snapshot(fixture, 1)["tasks"]))
+            forward = "/linked_forward 42 Пересланная задача"
+            forwarded = json.loads(await demo_telegram(fixture, 1, forward))
+            replay = json.loads(await demo_telegram(fixture, 1, forward))
+            self.assertTrue(forwarded["created"])
+            self.assertEqual(replay, {"id": forwarded["id"], "created": False})
+            response = await client.get("/api/workspace", headers=headers)
+            self.assertTrue(any(row["id"] == forwarded["id"] and row["source"] == "Telegram"
+                                for row in (await response.json())["tasks"]))
+            self.assertFalse(any(row["id"] == forwarded["id"]
+                                 for row in demo_workflows.snapshot(fixture, 1)["tasks"]))
             from neuroday_telegram_link import assert_binding, resolve_binding
             account, stale = resolve_binding(fixture, bot_id=1, sender=1, private_chat=1)
             await client.post(base + "/disconnect", headers=headers)
             with self.assertRaises(Rejected):
                 await demo_telegram(fixture, 1, request)
+            with self.assertRaises(Rejected):
+                await demo_telegram(fixture, 1, forward)
             response = await client.post(base + "/start", headers=headers)
             await demo_telegram(fixture, 1, "/telegram_confirm " + (await response.json())["code"])
             await client.post(base + "/finish", headers=headers, json={"actor": "1"})

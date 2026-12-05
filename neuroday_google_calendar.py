@@ -17,6 +17,7 @@ from demo_core import Rejected
 
 PRIMARY = "primary"
 MAX_PAGES = 100
+MAX_EVENTS = 25000
 _ID = re.compile(r"[A-Za-z0-9._~-]{1,1024}\Z")
 _ETAG = re.compile(r'"[!#-~]{1,253}"\Z')
 _OPERATION = re.compile(r"[A-Za-z0-9_-]{16,128}\Z")
@@ -182,6 +183,7 @@ class OwnedCalendar:
         visited = set()
         events = dict(existing)
         received = {}
+        total_rows = 0
         for _ in range(MAX_PAGES):
             response = self.transport.list_events(
                 PRIMARY, sync_token=cursor, page_token=next_page,
@@ -189,7 +191,11 @@ class OwnedCalendar:
             )
             if not isinstance(response, dict) or not isinstance(response.get("items", []), list):
                 raise Rejected(502, "Календарь вернул неполную страницу.")
-            for item in response.get("items", []):
+            rows = response.get("items", [])
+            total_rows += len(rows)
+            if total_rows > MAX_EVENTS:
+                raise Rejected(502, "Календарь превысил лимит событий.")
+            for item in rows:
                 if not isinstance(item, dict):
                     raise Rejected(502, "Календарь вернул недопустимое событие.")
                 key = _event_id(item.get("id"))
@@ -204,6 +210,8 @@ class OwnedCalendar:
             next_page = response.get("nextPageToken")
             next_cursor = response.get("nextSyncToken")
             if next_page is None:
+                if len(events) > MAX_EVENTS:
+                    raise Rejected(502, "Календарь превысил лимит событий.")
                 return SyncState(self.subject, self.calendar_id, _provider_value(next_cursor),
                                  tuple(events[key] for key in sorted(events)))
             if next_cursor is not None or _provider_value(next_page) in visited:

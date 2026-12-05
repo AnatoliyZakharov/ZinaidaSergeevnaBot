@@ -1,6 +1,7 @@
 """SQLite Calendar projection regressions with synthetic Calendar pages."""
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 from demo_core import Rejected, Workspace
@@ -97,6 +98,36 @@ class ProjectionTest(unittest.TestCase):
         self.assertEqual(self.items(), saved)
         pages[(None, None)] = {"items": [event("original")], "nextSyncToken": "recovered"}
         self.assertEqual(refresh(self.workspace, 1, self.calendar), {"events": 1})
+        self.assertEqual(self.items(), saved)
+
+    def test_first_projection_rejects_revoked_guard_after_loading(self):
+        self.transport.pages[(None, None)] = {"items": [event("original")], "nextSyncToken": "first"}
+
+        def expired(db):
+            self.assertTrue(db.in_transaction)
+            self.assertEqual(len(self.transport.list_calls), 1)
+            raise Rejected(409, "Сессия истекла.")
+
+        with self.assertRaises(Rejected):
+            refresh(self.workspace, 1, self.calendar, guard=expired)
+        with self.workspace.connect() as db:
+            self.assertIsNone(db.execute("SELECT 1 FROM web_google_calendar_sync").fetchone())
+        self.assertEqual(self.items(), [])
+        self.assertEqual(refresh(self.workspace, 1, self.calendar), {"events": 1})
+
+    def test_cumulative_limit_rejects_partial_and_accumulated_overflow(self):
+        pages = self.transport.pages
+        pages[(None, None)] = {"items": [event("a")], "nextSyncToken": "first"}
+        refresh(self.workspace, 1, self.calendar)
+        saved = self.items()
+        with patch("neuroday_google_calendar.MAX_EVENTS", 1):
+            pages[("first", None)] = {"items": [event("b")], "nextSyncToken": "overflow"}
+            with self.assertRaises(Rejected):
+                refresh(self.workspace, 1, self.calendar)
+            pages[("first", None)] = {"items": [event("b")], "nextPageToken": "page"}
+            pages[("first", "page")] = {"items": [event("b")], "nextSyncToken": "overflow"}
+            with self.assertRaises(Rejected):
+                refresh(self.workspace, 1, self.calendar)
         self.assertEqual(self.items(), saved)
 
     def test_wrong_binding_and_losing_sync_cannot_replace_rows(self):

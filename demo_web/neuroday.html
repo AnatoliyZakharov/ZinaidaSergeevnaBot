@@ -138,13 +138,10 @@
         </section>
         <section class="day-card">
           <h2>Мои задачи</h2>
-          <ul id="day-tasks" class="day-list"></ul>
+          <ul id="day-tasks" class="day-list" tabindex="0" aria-label="Список задач"></ul>
           <p id="day-tasks-empty" class="day-empty" hidden>В пространстве пока нет поручений.</p>
         </section>
-        <section class="day-card">
-          <h2>Требует внимания</h2>
-          <p id="day-attention" class="day-empty"></p>
-        </section>
+
       </div>
       <section id="calendar-view" aria-label="Календарь на неделю" hidden>
         <div class="calendar-controls">
@@ -205,6 +202,7 @@
             <p id="calendar-settings-feedback" role="status"></p>
           </form>
         </div>
+        <a id="export" href="/api/export" download>Скачать данные JSON</a>
       </section>
       <section id="protocol-view" aria-label="Протоколы" hidden>
         <label class="inline-check"><input id="include-completed" type="checkbox">Показывать выполненные</label>
@@ -237,22 +235,21 @@
           <p id="next-meeting">Загружаем расписание…</p>
           <button id="open-schedule" type="button">Открыть календарь</button>
         </section>
-        <section class="assistant-card">
-          <h2>Оперативная сводка</h2>
-          <p id="day-summary">Загружаем данные…</p>
-        </section>
-        <div class="assistant-tools">
-          <button class="voice-icon" type="button" disabled aria-label="Голосовой ввод недоступен"><img src="/workday/imgFrame.svg" alt=""></button>
-          <details class="assistant-actions">
-            <summary>Контекстные действия</summary>
-            <button id="open-tasks" type="button">Открыть задачи</button>
-            <a id="export" href="/api/export" download>Скачать данные JSON</a>
-          </details>
-          <div class="assistant-message">
-            <input disabled aria-label="Сообщение нейросекретарю" placeholder="Введите сообщение или запрос…">
-            <img src="/workday/imgIconSend.svg" alt="">
+        <section class="assistant-dialog" aria-label="Диалог с Зиночкой">
+          <h2>Диалог</h2>
+          <div id="assistant-dialog-log" role="log" aria-live="polite">
+            <p id="assistant-dialog-empty">Здесь появятся ваши команды и ответы Зиночки.</p>
           </div>
-        </div>
+          <button class="assistant-speak" type="button" disabled title="Распознавание речи пока недоступно">
+            <img src="/workday/dialog-mic.svg" alt="" width="28" height="28">Говорить
+          </button>
+          <form id="assistant-dialog-form" class="assistant-message">
+            <input id="assistant-command" aria-label="Сообщение нейросекретарю" placeholder="Введите сообщение…" maxlength="200" required>
+            <button type="submit" class="quiet" aria-label="Отправить">
+              <img src="/workday/dialog-send.svg" alt="" width="24" height="24">
+            </button>
+          </form>
+        </section>
       </aside>
     </section>
   </main>

@@ -16,6 +16,7 @@ TABLES = {
     "schedule": ("title", "starts_at"),
 }
 SCHEMA_ID = 1514753601
+FIXTURE_SCHEMA_ID = 1514753602
 SESSION_SECONDS = 3600
 LINK_SECONDS = 300
 
@@ -52,7 +53,7 @@ class Workspace:
             if not create:
                 marker = connection.execute("PRAGMA application_id").fetchone()[0]
                 version = connection.execute("PRAGMA user_version").fetchone()[0]
-                if (marker, version) != (SCHEMA_ID, 1):
+                if marker not in {SCHEMA_ID, FIXTURE_SCHEMA_ID} or version != 1:
                     raise ValueError("Only a ZINA-SAAS-002 demo database is supported.")
             yield connection
             connection.commit()
@@ -62,13 +63,26 @@ class Workspace:
         finally:
             connection.close()
 
-    def initialize(self):
+    def fixture_writes_enabled(self):
+        with self.connect() as db:
+            return db.execute("PRAGMA application_id").fetchone()[0] == FIXTURE_SCHEMA_ID
+
+    def require_fixture_writes(self):
+        if not self.fixture_writes_enabled():
+            raise Rejected(403, "Команда требует отдельную SQLite, созданную с --allow-fixtures.")
+
+    def require_private_preview(self):
+        if self.fixture_writes_enabled():
+            raise Rejected(403, "Базу синтетических фикстур нельзя использовать на закрытом стенде.")
+
+    def initialize(self, *, allow_fixtures=False):
         # Exclusive creation guards against invoking setup on legacy SQLite.
         self.path.touch(mode=0o600, exist_ok=False)
+        marker = FIXTURE_SCHEMA_ID if allow_fixtures else SCHEMA_ID
         with self.connect(create=True) as db:
             db.executescript(f"""
                 BEGIN;
-                PRAGMA application_id = {SCHEMA_ID};
+                PRAGMA application_id = {marker};
                 PRAGMA user_version = 1;
                 CREATE TABLE accounts (id INTEGER PRIMARY KEY, name TEXT NOT NULL);
                 CREATE TABLE spaces (

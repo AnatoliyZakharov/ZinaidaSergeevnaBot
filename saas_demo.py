@@ -1,6 +1,7 @@
 """Loopback-only HTTPS prototype and offline Telegram command harness."""
 import argparse
 import asyncio
+import hashlib
 import hmac
 import json
 import re
@@ -104,6 +105,8 @@ async def demo_telegram(workspace, actor, text):
 
 
 def create_app(workspace, origin, *, deliver_code=None, private_preview=False, integration_transport=None):
+    if private_preview:
+        workspace.require_private_preview()
     neuroday = private_preview or deliver_code is not None
     workspace.prepare_email_auth()
     if neuroday:
@@ -155,6 +158,17 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
         return response
 
     app = web.Application(middlewares=[boundary], client_max_size=8192)
+
+    if private_preview and integrations is not None and integrations.tasks_sync_enabled:
+        async def tasks_sync_lifecycle(_app):
+            worker = asyncio.create_task(integrations.run_google_tasks_sync())
+            try:
+                yield
+            finally:
+                worker.cancel()
+                await asyncio.gather(worker, return_exceptions=True)
+
+        app.cleanup_ctx.append(tasks_sync_lifecycle)
 
     async def body(request):
         try:
@@ -273,6 +287,24 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
         account, _, _ = authenticate(request, mutation=True)
         demo_otp.save_assistant(workspace, account, data.get("portrait"), data.get("name"))
         return web.json_response({"ok": True})
+
+    async def assistant_command(request):
+        account, _, _ = authenticate(request, mutation=True)
+        data = await body(request)
+        command = demo_workflows.text(data.get("command"), maximum=200, required=True)
+        match = re.fullmatch(r"(?:создай|добавь) задачу[ :]+(.+)", command, flags=re.IGNORECASE)
+        if match:
+            request_id = data.get("requestId")
+            if not isinstance(request_id, str) or not re.fullmatch(r"[a-f0-9-]{36}", request_id):
+                raise Rejected(400, "Недопустимый идентификатор команды.")
+            receipt = (request_id, hashlib.sha256(command.encode()).hexdigest())
+            item_id = demo_workflows.task(workspace, account, "create", {"title": match.group(1)}, receipt=receipt)
+            return web.json_response({"created": item_id, "message": "Задача добавлена."})
+        if command.casefold() == "покажи задачи":
+            tasks = demo_workflows.snapshot(workspace, account)["tasks"]
+            count = sum(item["status"] == "В работе" for item in tasks)
+            return web.json_response({"message": f"Задач в работе: {count}."})
+        return web.json_response({"message": "Команда не выполнена. Доступны «Покажи задачи» и «Добавь задачу: название»."})
 
     async def workflow_snapshot(request):
         account, _, _ = authenticate(request)
@@ -413,7 +445,8 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
                            "imgWindowControl2.svg", "imgIconHome.svg", "imgIconCalendar.svg",
                            "imgIconCheck.svg", "imgIconDoc.svg", "imgIconMoney.svg",
                            "imgIconSettings.svg", "imgIconFile.svg", "imgIconSend.svg", "imgFrame.svg",
-                           "task-edit.svg", "task-delete.svg", "contact-edit.svg", "contact-book.svg"):
+                           "task-edit.svg", "task-delete.svg", "contact-edit.svg", "contact-book.svg",
+                           "dialog-send.svg", "dialog-mic.svg"):
             app.router.add_get(f"/workday/{image_name}", asset(f"assets/workday/{image_name}"))
         app.router.add_get("/api/workday", workday)
         app.router.add_get("/entry.js", asset("entry.js"))
@@ -422,6 +455,7 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
             app.router.add_post("/api/email/code", otp_start)
             app.router.add_post("/api/email/verify", otp_verify)
         app.router.add_post("/api/assistant", save_assistant)
+        app.router.add_post("/api/assistant/command", assistant_command)
         app.router.add_get("/assistant-female.png", asset("assets/assistant-female.png"))
         app.router.add_get("/assistant-male.png", asset("assets/assistant-male.png"))
     app.router.add_get("/app.css", asset("app.css"))
@@ -445,6 +479,8 @@ def main():
     for name in ("init", "serve", "telegram", "preview-account", "google-tasks-fixture"):
         command = commands.add_parser(name)
         command.add_argument("--db", required=True)
+        if name == "init":
+            command.add_argument("--allow-fixtures", action="store_true")
         if name == "serve":
             command.add_argument("--cert", required=True)
             command.add_argument("--key", required=True)
@@ -463,10 +499,14 @@ def main():
     args = parser.parse_args()
     workspace = Workspace(args.db)
     if args.command == "init":
-        workspace.initialize()
+        workspace.initialize(allow_fixtures=args.allow_fixtures)
     elif args.command == "preview-account":
         from getpass import getpass
 
+        try:
+            workspace.require_private_preview()
+        except Rejected as exc:
+            parser.exit(1, str(exc) + "\n")
         password = getpass("Preview password: ")
         if len(password) < 20 or password != getpass("Confirm preview password: "):
             parser.error("Use a unique password of at least 20 characters.")
@@ -478,6 +518,7 @@ def main():
             parser.exit(1, str(exc) + "\n")
     elif args.command == "google-tasks-fixture":
         try:
+            workspace.require_fixture_writes()
             with args.fixture.open("rb") as source:
                 raw = source.read(1024 * 1024 + 1)
             if len(raw) > 1024 * 1024:
@@ -490,13 +531,18 @@ def main():
             demo_workflows.prepare(workspace)
             neuroday_google_tasks.prepare(workspace)
             print(json.dumps(neuroday_google_tasks.project(workspace, args.actor, fixture["subject"], fixture["items"])))
-        except (OSError, ValueError, Rejected):
+        except Rejected as exc:
+            parser.exit(1, str(exc) + "\n")
+        except (OSError, ValueError, RecursionError):
             parser.exit(1, "Не удалось импортировать синтетический fixture Google Tasks.\n")
     elif args.command == "telegram":
         try:
+            workspace.require_fixture_writes()
             print(asyncio.run(demo_telegram(workspace, args.actor, args.text)))
         except Rejected as exc:
             parser.exit(1, str(exc) + "\n")
+        except (OSError, ValueError):
+            parser.exit(1, "Команда требует отдельную SQLite, созданную с --allow-fixtures.\n")
     else:
         with workspace.connect():
             pass

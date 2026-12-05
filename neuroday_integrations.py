@@ -1,4 +1,5 @@
 """Account-scoped integrations for the isolated Neuroday Web workspace."""
+import asyncio
 import base64
 from datetime import datetime, timezone
 import hashlib
@@ -12,6 +13,8 @@ from aiohttp import ClientError, ClientSession, ClientTimeout
 from cryptography.fernet import Fernet, InvalidToken
 
 from demo_core import Rejected, digest
+import neuroday_google_tasks
+from neuroday_tasks_sync import complete_snapshot
 
 GOOGLE = {
     "google-calendar": (
@@ -90,6 +93,8 @@ class Integrations:
         approved = os.environ.get("NEURODAY_GOOGLE_OIDC_APPROVED") == "1"
         self.cipher = Fernet(key.encode()) if approved and self.client_id and self.client_secret and key else None
         self.transport = transport or GoogleTransport()
+        self.tasks_sync_enabled = bool(self.cipher and os.environ.get("NEURODAY_GOOGLE_TASKS_SYNC_APPROVED") == "1")
+        self.tasks_sync_lock = asyncio.Lock()
         with workspace.connect(write=True) as db:
             db.execute("""CREATE TABLE IF NOT EXISTS web_google_state (
                 state TEXT PRIMARY KEY, account INTEGER NOT NULL REFERENCES accounts(id),
@@ -102,6 +107,8 @@ class Integrations:
                 last_checked TEXT, retry INTEGER NOT NULL DEFAULT 0, subject BLOB,
                 PRIMARY KEY(account, provider))""")
             columns = {row["name"] for row in db.execute("PRAGMA table_info(web_google_connections)")}
+            if "last_sync" not in columns:
+                db.execute("ALTER TABLE web_google_connections ADD COLUMN last_sync TEXT")
             if "subject" not in columns:
                 db.execute("ALTER TABLE web_google_connections ADD COLUMN subject BLOB")
 
@@ -114,7 +121,7 @@ class Integrations:
     def list(self, account):
         with self.workspace.connect() as db:
             rows = {row["provider"]: row for row in db.execute(
-                "SELECT provider,last_checked,retry,subject IS NOT NULL AS verified FROM web_google_connections WHERE account=?", (account,))}
+                "SELECT provider,last_checked,last_sync,retry,subject IS NOT NULL AS verified FROM web_google_connections WHERE account=?", (account,))}
         results = []
         for provider in PROVIDERS:
             row = rows.get(provider)
@@ -122,7 +129,9 @@ class Integrations:
             if self.cipher and provider in GOOGLE:
                 status = "disconnected" if row is None else ("reauth_required" if row["retry"] or not row["verified"] else "connected")
             results.append({"id": provider, "status": status,
-                            "lastChecked": row["last_checked"] if row and row["verified"] else None, "lastSync": None})
+                            "lastChecked": row["last_checked"] if row and row["verified"] else None,
+                            "lastSync": row["last_sync"] if row and row["verified"] else None,
+                            "syncEnabled": provider == "google-tasks" and self.tasks_sync_enabled})
         return results
 
     def start(self, account, provider, session):
@@ -195,7 +204,7 @@ class Integrations:
                           VALUES (?,?,?,?,?,0,?)
                           ON CONFLICT(account,provider) DO UPDATE SET revision=excluded.revision,
                           refresh=excluded.refresh, last_checked=excluded.last_checked, retry=0,
-                          subject=excluded.subject""",
+                          subject=excluded.subject,last_sync=NULL""",
                        (account, provider, secrets.token_hex(16), self.cipher.encrypt(refresh.encode()),
                         timestamp(), self.cipher.encrypt(subject.encode())))
 
@@ -262,6 +271,65 @@ class Integrations:
                                  digest(session), account, int(time.time())))
             if not result.rowcount:
                 raise Rejected(409, "Подключение изменилось. Повторите запрос.")
+
+    async def sync_google_tasks(self, account):
+        """Read a full provider snapshot and atomically recheck the account binding before import."""
+        provider = "google-tasks"
+        self.require_provider(provider)
+        if not self.tasks_sync_enabled:
+            raise Rejected(503, "Импорт Google Tasks выключен.")
+        async with self.tasks_sync_lock:
+            with self.workspace.connect() as db:
+                row = db.execute("""SELECT revision,refresh,subject FROM web_google_connections
+                    WHERE account=? AND provider=? AND subject IS NOT NULL AND retry=0""",
+                                 (account, provider)).fetchone()
+            if row is None:
+                raise Rejected(409, "Сначала подключите Google Tasks.")
+            try:
+                payload = await self.exchange({"grant_type": "refresh_token",
+                                               "refresh_token": self.decrypt(row["refresh"])})
+                if "scope" in payload and set(str(payload["scope"]).split()) != google_scopes(provider):
+                    raise Rejected(409, "Разрешения Google изменились.")
+                access = self.token(payload, "access_token")
+                subject = await self.verified_subject(access)
+                if subject != self.decrypt(row["subject"]):
+                    raise SubjectMismatch()
+                items = await complete_snapshot(self.transport, access)
+            except Rejected as exc:
+                if exc.status == 409:
+                    with self.workspace.connect(write=True) as db:
+                        db.execute("""UPDATE web_google_connections SET retry=1,revision=?
+                            WHERE account=? AND provider=? AND revision=?""",
+                                   (secrets.token_hex(16), account, provider, row["revision"]))
+                raise
+
+            def guard(db):
+                current = db.execute("""SELECT 1 FROM web_google_connections
+                    WHERE account=? AND provider=? AND revision=? AND retry=0""",
+                                     (account, provider, row["revision"])).fetchone()
+                if current is None:
+                    raise Rejected(409, "Подключение Google Tasks изменилось.")
+                replacement = (self.cipher.encrypt(self.token(payload, "refresh_token").encode())
+                               if "refresh_token" in payload else None)
+                db.execute("""UPDATE web_google_connections SET refresh=COALESCE(?,refresh),
+                    revision=?,last_sync=? WHERE account=? AND provider=?""",
+                           (replacement, secrets.token_hex(16), timestamp(), account, provider))
+
+            return neuroday_google_tasks.project(self.workspace, account, subject, items, complete=True, guard=guard)
+
+    async def run_google_tasks_sync(self):
+        neuroday_google_tasks.prepare(self.workspace)
+        while True:
+            with self.workspace.connect() as db:
+                accounts = [row[0] for row in db.execute("""SELECT account FROM web_google_connections
+                    WHERE provider='google-tasks' AND subject IS NOT NULL AND retry=0""")]
+            for account in accounts:
+                try:
+                    await self.sync_google_tasks(account)
+                except Rejected:
+                    # Do not log account identifiers, credentials or provider data.
+                    continue
+            await asyncio.sleep(900)
 
     def disconnect(self, account, provider):
         self.require_provider(provider)

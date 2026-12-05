@@ -82,7 +82,8 @@ def check_integrations(page, origin):
     buttons = view.locator('button[data-action="connect"]:disabled')
     expect(buttons).to_have_count(4)
     expect(view.get_by_text("Доступ подтверждён", exact=True)).to_have_count(0)
-    expect(view.get_by_text("Синхронизация пока не реализована.")).to_have_count(2)
+    expect(view.get_by_text("Синхронизация пока не реализована.")).to_have_count(1)
+    expect(view.get_by_text("Синхронизация выключена.")).to_have_count(1)
     expect(page.locator("#workspace-filters")).to_be_hidden()
 
     page.goto(origin + "/?section=integrations&google=failed")
@@ -188,6 +189,30 @@ def check_production_calendar(page, origin):
     assert "google=" not in page.url
 
 
+def check_assistant_dialog(page, origin):
+    page.locator("#home-tab").click()
+    expect(page.get_by_text("Требует внимания", exact=True)).to_have_count(0)
+    command = page.locator("#assistant-command")
+    log = page.locator("#assistant-dialog-log")
+    command.fill("Добавь задачу: Проверка диалога")
+    command.press("Enter")
+    expect(log).to_contain_text("Задача добавлена.")
+    expect(page.locator("#day-tasks")).to_contain_text("Проверка диалога")
+    command.fill("Отправь приглашение")
+    command.press("Enter")
+    expect(log).to_contain_text("Команда не выполнена.")
+    csrf = page.request.get(origin + "/api/session").json()["csrf"]
+    request_id = "00000000-0000-4000-8000-000000000001"
+    data = {"command": "Создай задачу: Повтор команды", "requestId": request_id}
+    endpoint = origin + "/api/assistant/command"
+    forbidden = page.request.post(endpoint, headers={"Origin": origin}, data=data)
+    assert forbidden.status == 403
+    headers = {"Origin": origin, "X-CSRF-Token": csrf}
+    first = page.request.post(endpoint, headers=headers, data=data)
+    second = page.request.post(endpoint, headers=headers, data=data)
+    assert first.status == second.status == 200 and first.json() == second.json()
+
+
 def check_workspace_tools(page, origin):
     page.locator("#home-tab").click()
     navigation = page.locator("#workspace-navigation")
@@ -249,6 +274,7 @@ def check(browser, origin, mailbox):
     page.get_by_role("button", name="Готово").click()
     check_integrations(page, origin)
     check_workspace_tools(page, origin)
+    check_assistant_dialog(page, origin)
     page.locator("#home-tab").click()
     check_space_filters(page, origin)
     page.locator("#tasks-tab").click()

@@ -51,6 +51,7 @@ async function showSession(session) {
   if (state.csrf !== nextCsrf) {
     if (typeof resetWorkspacePreferences === "function") resetWorkspacePreferences();
     if (typeof clearContacts === "function") clearContacts();
+    clearAssistantDialog();
   }
   if (session.linked && state.csrf !== nextCsrf) {
     state.loadVersion++;
@@ -84,7 +85,7 @@ async function showSession(session) {
     byId("integration-cards")?.replaceChildren();
     byId("day-events").replaceChildren();
     byId("day-tasks").replaceChildren();
-    byId("day-summary").textContent = "";
+    if (byId("day-summary")) byId("day-summary").textContent = "";
     byId("next-meeting").textContent = "";
     state.editing = null;
     if (byId("editor").open) byId("editor").close();
@@ -225,7 +226,10 @@ async function loadDay() {
     byId("next-meeting").textContent = upcoming
       ? eventTime.format(new Date(upcoming.starts_at)) + " · " + upcoming.title
       : "Предстоящих встреч нет.";
-    const events = calendar.items.map((item) => {
+    const scheduledToday = byId("workspace-portrait")
+      ? calendar.items.filter(item => new Date(item.starts_at).toDateString() === instant.toDateString())
+      : calendar.items;
+    const events = scheduledToday.map((item) => {
       const row = document.createElement("li");
       const time = document.createElement("time");
       time.dateTime = item.starts_at;
@@ -235,7 +239,7 @@ async function loadDay() {
       row.append(time, title);
       return row;
     });
-    byId("day-events").replaceChildren(...events.slice(0, 5));
+    byId("day-events").replaceChildren(...events);
     byId("day-events-empty").hidden = events.length > 0;
     const taskRows = tasks.items.map((item) => {
       const row = document.createElement("li");
@@ -251,11 +255,11 @@ async function loadDay() {
       row.append(label);
       return row;
     });
-    byId("day-tasks").replaceChildren(...taskRows.slice(0, 5));
+    byId("day-tasks").replaceChildren(...taskRows);
     byId("day-tasks-empty").hidden = taskRows.length > 0;
     const open = tasks.items.filter((item) => item.status === "В работе").length;
-    byId("day-summary").textContent = `Событий в расписании — ${events.length}. Поручений в работе — ${open}.`;
-    byId("day-attention").textContent = open ? `Открытые поручения — ${open}.` : "Открытых поручений нет.";
+    if (byId("day-summary")) byId("day-summary").textContent = `Событий в расписании — ${events.length}. Поручений в работе — ${open}.`;
+    if (byId("day-attention")) byId("day-attention").textContent = open ? `Открытые поручения — ${open}.` : "Открытых поручений нет.";
   } catch (error) {
     if (version !== state.dayVersion) return;
     if (error.status === 401) await showSession({ linked: false });
@@ -467,7 +471,13 @@ function renderIntegrationCard(service, connection, result) {
   if (checked && Number.isFinite(checked.getTime())) {
     details.append(integrationElement("p", "integration-last-sync", `Последняя проверка: ${integrationDate.format(checked)}`));
   }
-  if (id.startsWith("google-")) {
+  if (id === "google-tasks") {
+    const lastSync = connection?.lastSync && new Date(connection.lastSync);
+    const message = lastSync && Number.isFinite(lastSync.getTime())
+      ? `Последняя синхронизация: ${integrationDate.format(lastSync)}`
+      : connection?.syncEnabled ? "Синхронизация ещё не выполнялась." : "Синхронизация выключена.";
+    details.append(integrationElement("p", "integration-last-sync", message));
+  } else if (id === "google-calendar") {
     details.append(integrationElement("p", "integration-last-sync", "Синхронизация пока не реализована."));
   }
   const actions = integrationElement("div", "integration-actions", "");
@@ -599,7 +609,7 @@ async function logout() {
 
 byId("email-form")?.addEventListener("submit", submitEmail);
 byId("home-tab").addEventListener("click", () => setSection("home"));
-byId("open-tasks").addEventListener("click", () => setSection("tasks"));
+byId("open-tasks")?.addEventListener("click", () => setSection("tasks"));
 byId("open-schedule").addEventListener("click", () => setSection("schedule"));
 byId("tasks-tab").addEventListener("click", () => setSection("tasks"));
 byId("schedule-tab").addEventListener("click", () => setSection("schedule"));
@@ -619,3 +629,52 @@ request("/api/session").then(showSession).catch(() => {
 });
 
 byId("contacts-tab")?.addEventListener("click", () => void setSection("contacts"));
+
+let pendingAssistantCommand;
+
+function clearAssistantDialog() {
+  pendingAssistantCommand = null;
+  const log = byId("assistant-dialog-log");
+  if (!log) return;
+  const empty = byId("assistant-dialog-empty");
+  empty.hidden = false;
+  log.replaceChildren(empty);
+  byId("assistant-dialog-form").reset();
+}
+
+byId("assistant-dialog-form")?.addEventListener("submit", async event => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const input = byId("assistant-command");
+  const button = form.querySelector("button");
+  const csrf = state.csrf;
+  const command = input.value.trim();
+  if (!command || !csrf || button.disabled) return;
+  button.disabled = true;
+  if (pendingAssistantCommand?.command !== command) {
+    pendingAssistantCommand = {command, requestId: crypto.randomUUID()};
+  }
+  try {
+    const result = await request("/api/assistant/command", {
+      method: "POST", csrf: true, data: pendingAssistantCommand
+    });
+    if (state.csrf !== csrf) return;
+    const log = byId("assistant-dialog-log");
+    byId("assistant-dialog-empty").hidden = true;
+    for (const [label, value] of [["Вы", command], ["Зиночка", result.message]]) {
+      const row = document.createElement("p");
+      row.textContent = label + ": " + value;
+      log.append(row);
+    }
+    while (log.childElementCount > 41) log.children[1].remove();
+    log.scrollTop = log.scrollHeight;
+    pendingAssistantCommand = null;
+    if (input.value.trim() === command) input.value = "";
+    if (result.created && state.section === "home") void loadDay();
+    if (result.created && state.section === "tasks") void loadRows();
+  } catch (error) {
+    if (state.csrf === csrf) showNotice(error.message);
+  } finally {
+    button.disabled = false;
+  }
+});

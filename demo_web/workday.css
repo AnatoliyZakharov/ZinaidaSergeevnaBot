@@ -154,3 +154,13 @@
 @media (max-width: 590px) {
   .regional-clocks { flex: 0 0 13rem; margin: 0; }
 }
+
+#day-tasks { max-height: 15rem; overflow-y: auto; }
+.assistant-dialog { display: flex; flex-direction: column; min-width: 0; margin-top: auto; }
+.assistant-dialog #assistant-dialog-log { min-height: 8rem; max-height: 12rem; overflow-y: auto; overflow-wrap: anywhere; padding: .8rem; }
+.assistant-dialog #assistant-dialog-log p + p { margin-top: .5rem; }
+.assistant-dialog #assistant-dialog-empty { color: var(--muted); }
+.assistant-speak { display: flex; gap: .75rem; align-items: center; justify-content: center; min-height: 48px; border: 0; border-radius: 24px; background: #777b80; color: white; }
+.assistant-dialog .assistant-message { background: white; margin-top: .55rem; }
+.assistant-dialog .assistant-message button { padding: .3rem; border: 0; }
+.assistant-dialog img { display: block; }

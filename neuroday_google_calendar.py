@@ -1,0 +1,311 @@
+"""Owned-primary Calendar operations for an injected, synthetic transport.
+
+The caller supplies a server-verified binding. This module has no network
+client, credentials, or Web routes. The transport must apply If-Match, disable
+mutation retries, and expose list/get/insert/patch/delete on the given calendar.
+"""
+import hashlib
+import html
+import json
+import re
+from dataclasses import dataclass
+from datetime import date, datetime, timezone
+from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from demo_core import Rejected
+
+PRIMARY = "primary"
+MAX_PAGES = 100
+_ID = re.compile(r"[A-Za-z0-9._~-]{1,1024}\Z")
+_ETAG = re.compile(r'"[!#-~]{1,253}"\Z')
+_OPERATION = re.compile(r"[A-Za-z0-9_-]{16,128}\Z")
+_TELEMOST = (
+    "telemost.yandex.ru", "telemost.yandex.com", "telemost.yandex.net",
+    "telemost.360.yandex.ru", "telemost.360.yandex.com",
+)
+_MEETING_URL = re.compile(
+    r"https?://(?:" + "|".join(map(re.escape, _TELEMOST)) + r")/j/[0-9]+",
+    re.IGNORECASE,
+)
+
+
+class ProviderError(Exception):
+    """Transport failure with an HTTP-like status and no provider body."""
+
+    def __init__(self, status):
+        super().__init__(status)
+        self.status = status
+
+
+@dataclass(frozen=True)
+class Event:
+    id: str
+    version: str
+    title: str
+    start: str
+    end: str
+    all_day: bool
+    time_zone: str | None
+    recurring_id: str | None
+    original_start: str | None
+
+
+@dataclass(frozen=True)
+class SyncState:
+    subject: str
+    calendar_id: str
+    cursor: str
+    events: tuple[Event, ...]
+
+
+def _provider_value(value, maximum=2048):
+    if not isinstance(value, str) or not 1 <= len(value) <= maximum or not value.isprintable():
+        raise Rejected(502, "Календарь вернул недопустимое значение.")
+    return value
+
+
+def _event_id(value, *, status=502):
+    if not isinstance(value, str) or not _ID.fullmatch(value) or value in {".", ".."}:
+        raise Rejected(status, "Недопустимый идентификатор события.")
+    return value
+
+
+def _bound(point):
+    if not isinstance(point, dict) or ("date" in point) == ("dateTime" in point):
+        raise ValueError
+    zone = point.get("timeZone")
+    if zone is not None:
+        if not isinstance(zone, str) or not 1 <= len(zone) <= 128:
+            raise ValueError
+        ZoneInfo(zone)
+    if "date" in point:
+        day = date.fromisoformat(point["date"])
+        if day.isoformat() != point["date"]:
+            raise ValueError
+        return day, True, zone
+    instant = datetime.fromisoformat(point["dateTime"])
+    if instant.utcoffset() is None:
+        raise ValueError
+    return instant.astimezone(timezone.utc), False, zone
+
+
+def _bounds(start, end):
+    first, all_day, start_zone = _bound(start)
+    last, end_all_day, end_zone = _bound(end)
+    if all_day != end_all_day or last <= first:
+        raise ValueError
+    return first.isoformat(), last.isoformat(), all_day, start_zone or end_zone
+
+
+def _belongs_to_primary(item):
+    organizer = item.get("organizer")
+    return isinstance(organizer, dict) and organizer.get("self") is True
+
+
+def normalize(item):
+    """Project an owned occurrence and preserve exclusive all-day end dates."""
+    if not isinstance(item, dict):
+        raise Rejected(502, "Календарь вернул недопустимое событие.")
+    event_id = _event_id(item.get("id"))
+    if item.get("status") == "cancelled" or not _belongs_to_primary(item):
+        return None
+    if item.get("status") not in {"confirmed", "tentative"}:
+        raise Rejected(502, "Календарь вернул недопустимый статус.")
+    version = _provider_value(item.get("etag"), 255)
+    if not _ETAG.fullmatch(version):
+        raise Rejected(502, "Календарь вернул недопустимую версию события.")
+    title = item.get("summary", "Без названия")
+    if not isinstance(title, str):
+        raise Rejected(502, "Календарь вернул недопустимое название.")
+    try:
+        start, end, all_day, zone = _bounds(item["start"], item["end"])
+        recurring = item.get("recurringEventId")
+        anchor = item.get("originalStartTime")
+        if (recurring is None) != (anchor is None):
+            raise ValueError
+        if recurring is not None:
+            _event_id(recurring)
+            previous, original_all_day, _ = _bound(anchor)
+            if original_all_day != all_day:
+                raise ValueError
+            anchor = previous.isoformat()
+    except (KeyError, TypeError, ValueError, OverflowError, ZoneInfoNotFoundError):
+        raise Rejected(502, "Календарь вернул недопустимые границы события.") from None
+    return Event(event_id, version, title.strip()[:160] or "Без названия",
+                 start, end, all_day, zone, recurring, anchor)
+
+
+def _write_fields(title, start, end):
+    if not isinstance(title, str) or not 1 <= len(title.strip()) <= 160 or not title.strip().isprintable():
+        raise Rejected(400, "Введите название до 160 символов.")
+    try:
+        first, last, all_day, _ = _bounds(start, end)
+    except (TypeError, ValueError, OverflowError, ZoneInfoNotFoundError):
+        raise Rejected(400, "Проверьте начало и конец события.") from None
+    key = "date" if all_day else "dateTime"
+    fields = {"summary": title.strip(), "start": {key: first}, "end": {key: last}}
+    for field, original in (("start", start), ("end", end)):
+        if original.get("timeZone") is not None:
+            fields[field]["timeZone"] = original["timeZone"]
+    return fields
+
+
+def _telemost_url(link):
+    if not isinstance(link, str):
+        raise Rejected(400, "Проверьте ссылку Телемоста.")
+    try:
+        parsed = urlsplit(link)
+    except ValueError:
+        raise Rejected(400, "Проверьте ссылку Телемоста.") from None
+    if (parsed.netloc not in _TELEMOST or not re.fullmatch(r"/j/[0-9]{1,40}", parsed.path)
+            or link != f"https://{parsed.netloc}{parsed.path}"):
+        raise Rejected(400, "Проверьте ссылку Телемоста.")
+    return link
+
+
+class OwnedCalendar:
+    def __init__(self, transport, *, subject, calendar_id):
+        self.transport = transport
+        self.subject = _provider_value(subject, 255)
+        self.calendar_id = _provider_value(calendar_id, 255)
+
+    def _authorize(self):
+        # The transport verifies the credential subject and owns the mapping
+        # of its primary alias to the exact bound Calendar resource.
+        if self.transport.primary_identity() != (self.subject, self.calendar_id, True):
+            raise Rejected(403, "Основной календарь не соответствует подключённому аккаунту.")
+
+    def _pages(self, cursor, existing):
+        next_page = None
+        visited = set()
+        events = dict(existing)
+        received = {}
+        for _ in range(MAX_PAGES):
+            response = self.transport.list_events(
+                PRIMARY, sync_token=cursor, page_token=next_page,
+                single_events=True, show_deleted=True,
+            )
+            if not isinstance(response, dict) or not isinstance(response.get("items", []), list):
+                raise Rejected(502, "Календарь вернул неполную страницу.")
+            for item in response.get("items", []):
+                if not isinstance(item, dict):
+                    raise Rejected(502, "Календарь вернул недопустимое событие.")
+                key = _event_id(item.get("id"))
+                event = normalize(item)
+                if key in received and received[key] != event:
+                    raise Rejected(502, "Календарь вернул разные версии события.")
+                received[key] = event
+                if event is None:
+                    events.pop(key, None)
+                else:
+                    events[key] = event
+            next_page = response.get("nextPageToken")
+            next_cursor = response.get("nextSyncToken")
+            if next_page is None:
+                return SyncState(self.subject, self.calendar_id, _provider_value(next_cursor),
+                                 tuple(events[key] for key in sorted(events)))
+            if next_cursor is not None or _provider_value(next_page) in visited:
+                raise Rejected(502, "Календарь вернул неверную последовательность страниц.")
+            visited.add(next_page)
+        raise Rejected(502, "Календарь превысил лимит страниц.")
+
+    def sync(self, previous=None):
+        """Return a complete next mirror. A failed page never changes previous."""
+        self._authorize()
+        if previous is not None and (previous.subject, previous.calendar_id) != (
+            self.subject, self.calendar_id,
+        ):
+            raise Rejected(403, "Курсор принадлежит другому календарю.")
+        try:
+            result = self._pages(previous.cursor if previous else None,
+                                 {event.id: event for event in previous.events} if previous else {})
+        except ProviderError as error:
+            if previous is None or error.status != 410:
+                raise
+            result = self._pages(None, {})
+        self._authorize()
+        return result
+
+    @staticmethod
+    def _confirm(confirmed):
+        if confirmed is not True:
+            raise Rejected(400, "Подтвердите изменение календаря.")
+
+    @staticmethod
+    def _owned_result(raw, event_id):
+        event = normalize(raw)
+        if event is None or event.id != event_id:
+            raise Rejected(409, "Событие отсутствует в собственном основном календаре.")
+        return event
+
+    def _fresh(self, event_id, version):
+        self._authorize()
+        _event_id(event_id, status=400)
+        raw = self.transport.get_event(PRIMARY, event_id)
+        event = self._owned_result(raw, event_id)
+        if event.version != version:
+            raise Rejected(409, "Событие уже изменилось. Обновите календарь.")
+        if raw.get("recurrence") or raw.get("attendees") or raw.get("attendeesOmitted"):
+            raise Rejected(409, "Для серии или события с участниками нужен отдельный сценарий.")
+        return raw, event
+
+    def create(self, operation_id, *, title, start, end, confirmed=False):
+        self._confirm(confirmed)
+        if not isinstance(operation_id, str) or not _OPERATION.fullmatch(operation_id):
+            raise Rejected(400, "Недопустимый идентификатор операции.")
+        fields = _write_fields(title, start, end)
+        self._authorize()
+        scope = json.dumps([self.subject, self.calendar_id, operation_id], ensure_ascii=True)
+        event_id = hashlib.sha256(scope.encode()).hexdigest()
+        fingerprint = hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest()
+        body = {**fields, "id": event_id,
+                "extendedProperties": {"private": {"neurodayCreate": fingerprint}}}
+        try:
+            raw = self.transport.get_event(PRIMARY, event_id)
+        except ProviderError as error:
+            if error.status != 404:
+                raise
+            try:
+                raw = self.transport.insert_event(PRIMARY, body, send_updates="none")
+            except ProviderError as conflict:
+                if conflict.status != 409:
+                    raise
+                raw = self.transport.get_event(PRIMARY, event_id)
+        event = self._owned_result(raw, event_id)
+        if (raw.get("extendedProperties") or {}).get("private", {}).get("neurodayCreate") != fingerprint:
+            raise Rejected(409, "Идентификатор операции уже использован для другого события.")
+        return event
+
+    def update(self, event_id, version, *, title, start, end, confirmed=False):
+        self._confirm(confirmed)
+        body = _write_fields(title, start, end)
+        self._fresh(event_id, version)
+        raw = self.transport.patch_event(PRIMARY, event_id, body,
+                                         if_match=version, send_updates="none")
+        return self._owned_result(raw, event_id)
+
+    def cancel(self, event_id, version, *, confirmed=False):
+        self._confirm(confirmed)
+        self._fresh(event_id, version)
+        self.transport.delete_event(PRIMARY, event_id, if_match=version, send_updates="none")
+
+    def attach_telemost(self, event_id, version, link, *, confirmed=False):
+        self._confirm(confirmed)
+        safe = _telemost_url(link)
+        raw, event = self._fresh(event_id, version)
+        if raw.get("conferenceData") or raw.get("hangoutLink"):
+            raise Rejected(409, "У события уже настроена конференция.")
+        description = raw.get("description", "")
+        if not isinstance(description, str):
+            raise Rejected(502, "Календарь вернул недопустимое описание.")
+        previous = set(_MEETING_URL.findall(html.unescape(description)))
+        if previous == {safe}:
+            return event
+        if previous:
+            raise Rejected(409, "В событии уже есть другая ссылка Телемоста.")
+        addition = f'🔗 Яндекс Телемост: <a href="{safe}">{safe}</a>'
+        body = {"description": description + ("\n\n" if description else "") + addition}
+        updated = self.transport.patch_event(PRIMARY, event_id, body,
+                                             if_match=version, send_updates="none")
+        return self._owned_result(updated, event_id)

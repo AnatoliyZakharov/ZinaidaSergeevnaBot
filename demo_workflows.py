@@ -26,6 +26,10 @@ def prepare(workspace):
             id INTEGER PRIMARY KEY, space INTEGER NOT NULL REFERENCES spaces(id),
             series TEXT NOT NULL, title TEXT NOT NULL, organizer TEXT NOT NULL, meeting_date TEXT NOT NULL,
             UNIQUE(space, title, meeting_date))""")
+        db.execute("""CREATE TABLE IF NOT EXISTS demo_assistant_requests (
+            space INTEGER NOT NULL REFERENCES spaces(id), request_id TEXT NOT NULL,
+            command_hash TEXT NOT NULL, task INTEGER REFERENCES tasks(id) ON DELETE SET NULL,
+            PRIMARY KEY(space,request_id))""")
         db.execute("""CREATE TABLE IF NOT EXISTS demo_fixtures_seeded (
             account INTEGER PRIMARY KEY REFERENCES accounts(id))""")
 
@@ -119,10 +123,18 @@ def meeting(workspace, account, data):
     return item_id
 
 
-def task(workspace, account, action, data):
+def task(workspace, account, action, data, *, receipt=None):
     item_id = data.get("id")
     with workspace.connect(write=True) as db:
         space = workspace.actor(db, account)["space"]
+        if receipt is not None:
+            request_id, command_hash = receipt
+            previous = db.execute("""SELECT task,command_hash FROM demo_assistant_requests
+                WHERE space=? AND request_id=?""", (space, request_id)).fetchone()
+            if previous is not None:
+                if previous["command_hash"] != command_hash or previous["task"] is None:
+                    raise Rejected(409, "Запрос уже обработан.")
+                return previous["task"]
         row = None
         if action != "create":
             row = row_for_update(db, "tasks", space, item_id, data.get("version"))
@@ -166,6 +178,9 @@ def task(workspace, account, action, data):
         if assignee is not None:
             db.execute("""INSERT INTO demo_task_assignees(task,assignee) VALUES(?,?)
                 ON CONFLICT(task) DO UPDATE SET assignee=excluded.assignee""", (item_id, assignee))
+        if receipt is not None:
+            db.execute("INSERT INTO demo_assistant_requests VALUES (?,?,?,?)",
+                       (space, request_id, command_hash, item_id))
     return item_id
 
 

@@ -1,0 +1,200 @@
+"""Offline owned-primary fixtures. No transport performs live I/O."""
+import copy
+import unittest
+
+from demo_core import Rejected
+from neuroday_google_calendar import OwnedCalendar, ProviderError
+
+
+def event(event_id, **changes):
+    return {
+        "id": event_id, "etag": '"v1"', "status": "confirmed",
+        "summary": "Синтетическое событие", "organizer": {"self": True},
+        "start": {"dateTime": "2026-12-05T13:00:00+04:00", "timeZone": "Europe/Saratov"},
+        "end": {"dateTime": "2026-12-05T14:00:00+04:00", "timeZone": "Europe/Saratov"},
+        **changes,
+    }
+
+
+class CalendarFixture:
+    def __init__(self):
+        self.identity = ("fixture-sub", "fixture-primary", True)
+        self.pages = {}
+        self.events = {}
+        self.list_calls = []
+        self.writes = []
+        self.patch_race = False
+
+    def primary_identity(self):
+        return self.identity
+
+    def list_events(self, calendar, **query):
+        self.list_calls.append((calendar, query))
+        page = self.pages[(query["sync_token"], query["page_token"])]
+        if isinstance(page, Exception):
+            raise page
+        return copy.deepcopy(page)
+
+    def get_event(self, calendar, event_id):
+        if event_id not in self.events:
+            raise ProviderError(404)
+        return copy.deepcopy(self.events[event_id])
+
+    def insert_event(self, calendar, data, **options):
+        self.writes.append(("insert", calendar, copy.deepcopy(data), options))
+        if data["id"] in self.events:
+            raise ProviderError(409)
+        self.events[data["id"]] = event(**{**data, "event_id": data["id"]})
+        return copy.deepcopy(self.events[data["id"]])
+
+    def patch_event(self, calendar, event_id, data, **options):
+        self.writes.append(("patch", calendar, copy.deepcopy(data), options))
+        if self.patch_race or options["if_match"] != self.events[event_id]["etag"]:
+            raise ProviderError(412)
+        updated = self.events[event_id]
+        updated.update(data, etag='"v2"')
+        return copy.deepcopy(updated)
+
+    def delete_event(self, calendar, event_id, **options):
+        self.writes.append(("delete", calendar, event_id, options))
+        if options["if_match"] != self.events[event_id]["etag"]:
+            raise ProviderError(412)
+        del self.events[event_id]
+
+
+class OwnedCalendarTest(unittest.TestCase):
+    def setUp(self):
+        self.transport = CalendarFixture()
+        self.calendar = OwnedCalendar(self.transport, subject="fixture-sub",
+                                      calendar_id="fixture-primary")
+
+    def test_paginated_sync_normalizes_anchors_timezone_and_owned_events(self):
+        self.transport.pages[(None, None)] = {
+            "items": [
+                event("one", recurringEventId="series", originalStartTime={
+                    "dateTime": "2026-12-05T12:00:00+04:00",
+                }),
+                event("foreign", organizer={"self": False}),
+            ], "nextPageToken": "page",
+        }
+        self.transport.pages[(None, "page")] = {
+            "items": [event("all", start={"date": "2026-12-05"}, end={"date": "2026-12-07"})],
+            "nextSyncToken": "checkpoint",
+        }
+        first = self.calendar.sync()
+        self.assertEqual([x.id for x in first.events], ["all", "one"])
+        all_day, timed = first.events
+        self.assertTrue(all_day.all_day)
+        self.assertEqual((all_day.start, all_day.end), ("2026-12-05", "2026-12-07"))
+        self.assertEqual((timed.start, timed.time_zone, timed.recurring_id, timed.original_start),
+                         ("2026-12-05T09:00:00+00:00", "Europe/Saratov", "series",
+                          "2026-12-05T08:00:00+00:00"))
+        self.assertTrue(all(calendar == "primary" and query["single_events"] and query["show_deleted"]
+                            for calendar, query in self.transport.list_calls))
+        self.transport.pages[("checkpoint", None)] = {
+            "items": [{"id": "one", "status": "cancelled"}, event("new")], "nextSyncToken": "again",
+        }
+        second = self.calendar.sync(first)
+        self.assertEqual([x.id for x in second.events], ["all", "new"])
+        self.assertEqual(second.cursor, "again")
+
+    def test_failed_page_or_expired_cursor_cannot_partially_replace_state(self):
+        pages = self.transport.pages
+        pages[(None, None)] = {"items": [event("old")], "nextSyncToken": "old-token"}
+        initial = self.calendar.sync()
+        pages[("old-token", None)] = {"items": [event("new")], "nextPageToken": "next"}
+        pages[("old-token", "next")] = ProviderError(503)
+        with self.assertRaises(ProviderError):
+            self.calendar.sync(initial)
+        self.assertEqual([x.id for x in initial.events], ["old"])
+        pages[("old-token", "next")] = ProviderError(410)
+        pages[(None, None)] = {"items": [event("rebuilt")], "nextSyncToken": "full-token"}
+        rebuilt = self.calendar.sync(initial)
+        self.assertEqual([x.id for x in rebuilt.events], ["rebuilt"])
+        self.assertEqual(rebuilt.cursor, "full-token")
+        other = OwnedCalendar(self.transport, subject="other", calendar_id="other-primary")
+        self.transport.identity = ("other", "other-primary", True)
+        with self.assertRaisesRegex(Rejected, "другому календарю"):
+            other.sync(rebuilt)
+
+    def test_mutations_require_binding_confirmation_etag_and_isolate_replay(self):
+        dates = {"start": {"dateTime": "2026-12-05T11:00:00+03:00"},
+                 "end": {"dateTime": "2026-12-05T12:00:00+03:00"}}
+        operation = "synthetic_create_001"
+        with self.assertRaises(Rejected):
+            self.calendar.create(operation, title="Проверка", **dates)
+        self.assertFalse(self.transport.writes)
+        created = self.calendar.create(operation, title="Проверка", confirmed=True, **dates)
+        again = self.calendar.create(operation, title="Проверка", confirmed=True, **dates)
+        self.assertEqual(again, created)
+        self.assertEqual(len(self.transport.events), 1)
+        with self.assertRaises(Rejected):
+            self.calendar.create(operation, title="Другое", confirmed=True, **dates)
+        self.assertEqual(len(self.transport.writes), 1)
+        self.transport.events["foreign"] = event("foreign", organizer={"self": False})
+        written = len(self.transport.writes)
+        with self.assertRaises(Rejected):
+            self.calendar.cancel("foreign", '"v1"', confirmed=True)
+        with self.assertRaises(Rejected):
+            self.calendar.update(created.id, '"old"', title="Замена", confirmed=True, **dates)
+        self.transport.events["wildcard"] = event("wildcard", etag="*")
+        with self.assertRaises(Rejected):
+            self.calendar.cancel("wildcard", "*", confirmed=True)
+        self.transport.identity = ("other", "fixture-primary", True)
+        with self.assertRaises(Rejected):
+            self.calendar.cancel(created.id, created.version, confirmed=True)
+        self.assertEqual(len(self.transport.writes), written)
+        self.transport.identity = ("fixture-sub", "fixture-primary", True)
+        updated = self.calendar.update(created.id, created.version, title="Уточнение", confirmed=True, **dates)
+        self.assertEqual(updated.title, "Уточнение")
+        self.calendar.cancel(created.id, updated.version, confirmed=True)
+        self.assertNotIn(created.id, self.transport.events)
+        self.assertTrue(all(calendar == "primary" and options.get("send_updates") == "none"
+                            for _, calendar, _, options in self.transport.writes))
+
+    def test_telemost_preserves_description_deduplicates_and_refuses_races(self):
+        self.transport.events["one"] = event("one", description="План встречи")
+        link = "https://telemost.yandex.ru/j/1234"
+        updated = self.calendar.attach_telemost("one", '"v1"', link, confirmed=True)
+        self.assertEqual(set(self.transport.writes[-1][2]), {"description"})
+        stored = self.transport.events["one"]["description"]
+        self.assertTrue(stored.startswith("План встречи\n\n"))
+        self.assertEqual(self.calendar.attach_telemost("one", updated.version, link, confirmed=True), updated)
+        with self.assertRaises(Rejected):
+            self.calendar.attach_telemost("one", updated.version,
+                                          "https://telemost.yandex.ru/j/12345", confirmed=True)
+        with self.assertRaises(Rejected):
+            self.calendar.attach_telemost("one", updated.version, link + "?x=y", confirmed=True)
+        self.assertEqual(len(self.transport.writes), 1)
+        self.transport.events["two"] = event("two", description="Ручная правка")
+        self.transport.patch_race = True
+        with self.assertRaises(ProviderError):
+            self.calendar.attach_telemost("two", '"v1"', link, confirmed=True)
+        self.assertEqual(self.transport.events["two"]["description"], "Ручная правка")
+        self.assertEqual(len(self.transport.writes), 2)
+
+    def test_synthetic_invitations_require_confirmation_and_do_not_repeat(self):
+        target = "fixture-event"
+        self.transport.events[target] = event(target)
+        arguments = (target, '"v1"', ["guest@example.test", "Guest@example.test"])
+        with self.assertRaises(Rejected):
+            self.calendar.invite_fixture(*arguments, confirmed=True)
+        self.transport.fixture_notifications = True
+        with self.assertRaises(Rejected):
+            self.calendar.invite_fixture(*arguments)
+        with self.assertRaises(Rejected):
+            self.calendar.invite_fixture(target, '"v1"', ["guest@example.com"], confirmed=True)
+        self.assertEqual(self.transport.writes, [])
+        self.calendar.invite_fixture(*arguments, confirmed=True)
+        self.calendar.invite_fixture(*arguments, confirmed=True)
+        self.assertEqual(len(self.transport.writes), 1)
+        self.assertEqual(self.transport.writes[0][2], {"attendees": [{"email": "guest@example.test"}]})
+        self.assertEqual(self.transport.writes[0][3]["send_updates"], "all")
+        self.transport.events[target]["attendees"].append({"email": "existing@example.com"})
+        with self.assertRaises(Rejected):
+            self.calendar.invite_fixture(target, '"v2"', ["another@example.test"], confirmed=True)
+        self.assertEqual(len(self.transport.writes), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

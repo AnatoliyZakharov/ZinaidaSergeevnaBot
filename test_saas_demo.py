@@ -34,6 +34,65 @@ class DemoTests(unittest.IsolatedAsyncioTestCase):
             headers["X-CSRF-Token"] = csrf
         return await self.client.request(method, path, json=data, headers=headers)
 
+    async def test_domain_preview_provisioned_login_and_closed_entry_points(self):
+        domain = "preview.example.test"
+        origin = "https://" + domain
+        prepared = {"email": "preview@example.test", "password": "synthetic-only-password-123"}
+        token = self.workspace.email_auth(**prepared, register=True)
+        self.workspace.logout(token)
+        self.client = TestClient(TestServer(create_app(self.workspace, origin, private_preview=True)))
+        await self.client.start_server()
+        self.addAsyncCleanup(self.client.close)
+        headers = {"origin": origin, "host": domain}
+        session = await self.request("GET", "/api/session", **headers)
+        self.assertTrue((await session.json())["passwordLogin"])
+        for path in ("/api/link/start", "/api/email/register", "/api/email/code"):
+            denied = await self.request("POST", path, data=prepared, **headers)
+            self.assertEqual(denied.status, 404, path)
+        cross_origin = await self.request("POST", "/api/email/login", data=prepared, host=domain)
+        self.assertEqual(cross_origin.status, 403)
+        denied = await self.request("POST", "/api/email/login",
+                                    data={**prepared, "email": "unknown@example.test"}, **headers)
+        self.assertEqual(denied.status, 401)
+        login = await self.request("POST", "/api/email/login", data=prepared, **headers)
+        self.assertEqual(login.status, 200)
+        cookie = login.cookies[COOKIE]
+        self.assertTrue(cookie["secure"] and cookie["httponly"])
+        data = await self.request("GET", "/api/workspace", token=cookie.value, **headers)
+        self.assertEqual(len((await data.json())["protocols"]), 3)
+
+    async def test_calendar_preference_survives_relogin_and_stays_private(self):
+        domain = "preview.example.test"
+        boundary = {"origin": "https://" + domain, "host": domain}
+        self.client = TestClient(TestServer(create_app(self.workspace, boundary["origin"], private_preview=True)))
+        await self.client.start_server()
+        self.addAsyncCleanup(self.client.close)
+
+        async def sign_in(data):
+            result = await self.request("POST", "/api/email/login", data=data, **boundary)
+            self.assertEqual(result.status, 200)
+            token = result.cookies[COOKIE].value
+            status = await self.request("GET", "/api/session", token=token, **boundary)
+            return token, (await status.json())["csrf"]
+
+        first = {"email": "calendar-a@example.test", "password": "synthetic-calendar-a-only"}
+        second = {"email": "calendar-b@example.test", "password": "synthetic-calendar-b-only"}
+        for profile in (first, second):
+            self.workspace.logout(self.workspace.email_auth(**profile, register=True))
+        token, csrf = await sign_in(first)
+        updated = await self.request("POST", "/api/calendar-settings", token=token, csrf=csrf,
+                                     data={"region": "Саратовская область"}, **boundary)
+        self.assertEqual(updated.status, 200)
+        self.assertEqual((await self.request("POST", "/api/logout", token=token, csrf=csrf,
+                                             data={}, **boundary)).status, 200)
+        repeat, _ = await sign_in(first)
+        other, _ = await sign_in(second)
+        path = "/api/production-calendar?start=2027-05-11&days=1"
+        for active, label in ((repeat, "Радоница"), (other, "Рабочий день")):
+            result = await self.request("GET", path, token=active, **boundary)
+            self.assertEqual(result.status, 200)
+            self.assertEqual((await result.json())["days"][0]["label"], label)
+
     async def login(self, actor):
         start = await self.request("POST", "/api/link/start", data={"actor": actor})
         self.assertEqual(start.status, 200)

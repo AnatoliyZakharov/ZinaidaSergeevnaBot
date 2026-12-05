@@ -9,6 +9,7 @@ import tempfile
 import ssl
 import time
 from collections import defaultdict, deque
+from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -16,7 +17,20 @@ from aiohttp import web
 from telegram.ext import CommandHandler
 
 import demo_otp
-from demo_core import Rejected, SESSION_SECONDS, Workspace
+import demo_workflows
+import neuroday_commands
+import neuroday_analytics
+import neuroday_telegram_link
+import neuroday_calendar_projection
+import neuroday_mymeet_projection
+from neuroday_google_calendar import ProviderError
+import neuroday_preferences
+import neuroday_contacts
+import neuroday_google_tasks
+import neuroday_task_ingest
+from neuroday_integrations import CALLBACK, CALLBACK_COOKIES, STATE_TTL, Integrations, SubjectMismatch
+import production_calendar
+from demo_core import Rejected, SESSION_SECONDS, Workspace, digest
 
 ASSETS = Path(__file__).with_name("demo_web")
 COOKIE = "__Host-zina_session"
@@ -46,8 +60,87 @@ def telegram_handlers(workspace):
         snapshot = workspace.snapshot(update.effective_user.id)
         await update.effective_message.reply_text(json.dumps(snapshot, ensure_ascii=False))
 
+    async def contacts(update, context):
+        if context.args:
+            raise Rejected(400, "Команда: /contacts")
+        neuroday_contacts.prepare(workspace)
+        entries = neuroday_contacts.list_contacts(workspace, update.effective_user.id)
+        await update.effective_message.reply_text(json.dumps(entries, ensure_ascii=False))
+
+    async def add_contact(update, context):
+        if len(context.args) < 2:
+            raise Rejected(400, "Команда: /add_contact ИМЯ EMAIL")
+        neuroday_contacts.prepare(workspace)
+        entry = neuroday_contacts.create_contact(workspace, update.effective_user.id,
+            {"first_name": " ".join(context.args[:-1]), "email": context.args[-1]})
+        await update.effective_message.reply_text(json.dumps(entry, ensure_ascii=False))
+
+    async def forward_fixture(update, context):
+        if len(context.args) < 2 or not re.fullmatch(r"[0-9]{1,18}", context.args[0]):
+            raise Rejected(400, "Команда стенда: /forward_fixture UPDATE_ID НАЗВАНИЕ")
+        actor = update.effective_user.id
+        demo_workflows.prepare(workspace)
+        neuroday_task_ingest.prepare(workspace)
+        result = neuroday_task_ingest.ingest_telegram_task(
+            workspace, actor, bot_id=1, bound_actor=actor, private_chat=actor, sender=actor,
+            update_id=int(context.args[0]), title=" ".join(context.args[1:]))
+        await update.effective_message.reply_text(json.dumps(result, ensure_ascii=False))
+
+    async def command_fixture(update, context):
+        if len(context.args) < 2:
+            raise Rejected(400, "Команда стенда: /assistant_fixture REQUEST_ID ТЕКСТ")
+        demo_workflows.prepare(workspace)
+        neuroday_preferences.prepare(workspace)
+        result = neuroday_commands.execute(workspace, update.effective_user.id,
+                                           " ".join(context.args[1:]), context.args[0])
+        await update.effective_message.reply_text(json.dumps(result, ensure_ascii=False))
+
+    async def confirm_fixture_link(update, context):
+        workspace.require_fixture_writes()
+        if len(context.args) != 1:
+            raise Rejected(400, "Команда стенда: /telegram_confirm КОД")
+        actor = update.effective_user.id
+        neuroday_telegram_link.confirm(workspace, bot_id=1, sender=actor, private_chat=actor,
+                                       code=context.args[0])
+        await update.effective_message.reply_text("Вернитесь в Web и завершите привязку.")
+
+    async def linked_command(update, context):
+        workspace.require_fixture_writes()
+        if len(context.args) < 2:
+            raise Rejected(400, "Команда стенда: /linked_assistant REQUEST_ID ТЕКСТ")
+        actor = update.effective_user.id
+        account, generation = neuroday_telegram_link.resolve_binding(workspace, bot_id=1, sender=actor, private_chat=actor)
+        guard = lambda db: neuroday_telegram_link.assert_binding(
+            db, account, bot_id=1, sender=actor, private_chat=actor, generation=generation)
+        result = neuroday_commands.execute(workspace, account, " ".join(context.args[1:]),
+                                           context.args[0], guard=guard)
+        await update.effective_message.reply_text(json.dumps(result, ensure_ascii=False))
+
+    async def linked_forward(update, context):
+        workspace.require_fixture_writes()
+        if len(context.args) < 2 or not re.fullmatch(r"[0-9]{1,18}", context.args[0]):
+            raise Rejected(400, "Команда стенда: /linked_forward UPDATE_ID НАЗВАНИЕ")
+        actor = update.effective_user.id
+        account, generation = neuroday_telegram_link.resolve_binding(workspace, bot_id=1, sender=actor,
+                                                                    private_chat=actor)
+
+        def guard(db):
+            neuroday_telegram_link.assert_binding(db, account, bot_id=1, sender=actor, private_chat=actor,
+                                                 generation=generation)
+
+        result = neuroday_task_ingest.ingest_telegram_task(
+            workspace, account, bot_id=1, bound_actor=actor, private_chat=actor, sender=actor,
+            update_id=int(context.args[0]), title=" ".join(context.args[1:]), guard=guard)
+        await update.effective_message.reply_text(json.dumps(result, ensure_ascii=False))
+
     return {"web_link": CommandHandler("web_link", link), "task_status": CommandHandler("task_status", edit),
-            "workday": CommandHandler("workday", workday)}
+            "workday": CommandHandler("workday", workday), "contacts": CommandHandler("contacts", contacts),
+            "add_contact": CommandHandler("add_contact", add_contact),
+            "forward_fixture": CommandHandler("forward_fixture", forward_fixture),
+            "assistant_fixture": CommandHandler("assistant_fixture", command_fixture),
+            "telegram_confirm": CommandHandler("telegram_confirm", confirm_fixture_link),
+            "linked_assistant": CommandHandler("linked_assistant", linked_command),
+            "linked_forward": CommandHandler("linked_forward", linked_forward)}
 
 
 async def demo_telegram(workspace, actor, text):
@@ -67,10 +160,32 @@ async def demo_telegram(workspace, actor, text):
     return replies[0]
 
 
-def create_app(workspace, origin, *, deliver_code=None):
+def create_app(workspace, origin, *, deliver_code=None, private_preview=False, integration_transport=None, calendar_fixture=None, voice_fixture=None, admin_fixture_accounts=(), mymeet_fixture=None):
+    if private_preview:
+        workspace.require_private_preview()
+    neuroday = private_preview or deliver_code is not None
+    fixture_channels = neuroday and workspace.fixture_writes_enabled()
+    if (calendar_fixture is not None or voice_fixture is not None or admin_fixture_accounts or mymeet_fixture is not None) and not fixture_channels:
+        raise Rejected(403, "Имитатор интеграций требует отдельную SQLite для фикстур.")
     workspace.prepare_email_auth()
-    if deliver_code is not None:
+    if neuroday:
         demo_otp.prepare(workspace)
+        demo_workflows.prepare(workspace)
+        production_calendar.prepare(workspace)
+        neuroday_preferences.prepare(workspace)
+        neuroday_contacts.prepare(workspace)
+        neuroday_task_ingest.prepare(workspace)
+    if fixture_channels:
+        neuroday_telegram_link.prepare(workspace)
+    admin_fixture_accounts = frozenset(admin_fixture_accounts)
+    if admin_fixture_accounts:
+        neuroday_analytics.prepare(workspace)
+    if calendar_fixture is not None:
+        neuroday_calendar_projection.prepare(workspace)
+    if mymeet_fixture is not None:
+        neuroday_mymeet_projection.prepare(workspace)
+    calendar = production_calendar.Calendar(Path(workspace.path).parent) if neuroday else None
+    integrations = Integrations(workspace, origin, transport=integration_transport) if neuroday else None
     otp_key = secrets.token_bytes(32)
     host = origin.removeprefix("https://")
     windows = defaultdict(deque)
@@ -112,6 +227,17 @@ def create_app(workspace, origin, *, deliver_code=None):
 
     app = web.Application(middlewares=[boundary], client_max_size=8192)
 
+    if private_preview and integrations is not None and integrations.tasks_sync_enabled:
+        async def tasks_sync_lifecycle(_app):
+            worker = asyncio.create_task(integrations.run_google_tasks_sync())
+            try:
+                yield
+            finally:
+                worker.cancel()
+                await asyncio.gather(worker, return_exceptions=True)
+
+        app.cleanup_ctx.append(tasks_sync_lifecycle)
+
     async def body(request):
         try:
             if request.content_type != "application/json":
@@ -137,10 +263,16 @@ def create_app(workspace, origin, *, deliver_code=None):
         except Rejected as exc:
             if exc.status != 401:
                 raise
-            return web.json_response({"linked": False})
+            return web.json_response({"linked": False, "passwordLogin": True} if private_preview else {"linked": False})
         result = {"linked": True, "csrf": csrf, "name": name}
-        if deliver_code is not None:
+        if neuroday:
             result["assistant"] = demo_otp.assistant_profile(workspace, account)
+            if voice_fixture is not None:
+                result["voiceFixture"] = True
+            if admin_fixture_accounts:
+                neuroday_analytics.record(workspace, account, "user_active")
+                if account in admin_fixture_accounts:
+                    result["adminFixture"] = True
         return web.json_response(result)
 
     async def start(request):
@@ -160,6 +292,9 @@ def create_app(workspace, origin, *, deliver_code=None):
             register=request.match_info["mode"] == "register",
             previous_token=request.cookies.get(COOKIE),
         )
+        if private_preview:
+            account, _, _ = workspace.session(token)
+            demo_workflows.seed(workspace, account)
         return session_response(token)
 
     def session_response(token):
@@ -181,6 +316,8 @@ def create_app(workspace, origin, *, deliver_code=None):
         account, _, _ = authenticate(request, mutation=True)
         if request.query:
             raise Rejected(400, "Недопустимые параметры.")
+        if neuroday and request.match_info["table"] == "schedule":
+            raise Rejected(400, "Редактируйте встречу через карточку календаря.")
         item = workspace.edit(account, request.match_info["table"], int(request.match_info["id"]),
                               data)
         return web.json_response({"item": item})
@@ -215,6 +352,8 @@ def create_app(workspace, origin, *, deliver_code=None):
         data = await body(request)
         token = demo_otp.verify(workspace, data.get("email"), data.get("challenge"),
                                 data.get("code"), otp_key, request.cookies.get(COOKIE))
+        account, _, _ = workspace.session(token)
+        demo_workflows.seed(workspace, account)
         return session_response(token)
 
     async def save_assistant(request):
@@ -223,34 +362,302 @@ def create_app(workspace, origin, *, deliver_code=None):
         demo_otp.save_assistant(workspace, account, data.get("portrait"), data.get("name"))
         return web.json_response({"ok": True})
 
+    async def assistant_command(request):
+        account, _, _ = authenticate(request, mutation=True)
+        data = await body(request)
+        result = neuroday_commands.execute(workspace, account, data.get("command"), data.get("requestId"))
+        if admin_fixture_accounts and (result.get("created") or result.get("meeting")):
+            feature = "tasks_used" if result.get("created") else "calendar_used"
+            neuroday_analytics.record(workspace, account, feature)
+            neuroday_analytics.record(workspace, account, "first_value")
+        return web.json_response(result)
+
+    async def fixture_telegram_link(request):
+        account, _, _ = authenticate(request, mutation=True)
+        session = request.cookies[COOKIE]
+        action = request.match_info.get("action")
+        if action == "start":
+            return web.json_response(neuroday_telegram_link.start(workspace, account, session, bot_id=1))
+        if action == "finish":
+            data = await body(request)
+            neuroday_telegram_link.finish(workspace, account, session, data.get("actor"))
+        if action == "disconnect":
+            neuroday_telegram_link.disconnect(workspace, account, session)
+        return web.json_response(neuroday_telegram_link.status(workspace, account, session))
+
+    async def fixture_analytics(request):
+        account, _, _ = authenticate(request, mutation=True)
+        if account not in admin_fixture_accounts:
+            raise Rejected(403, "Недостаточно прав.")
+        values = request.query.getall("days", [])
+        if len(values) != 1 or values[0] not in {"1", "7", "30"}:
+            raise Rejected(400, "Выберите период: 1, 7 или 30 дней.")
+        return web.json_response(neuroday_analytics.report(workspace, int(values[0])))
+
+    async def fixture_voice(request):
+        account, _, _ = authenticate(request, mutation=True)
+        if request.content_type not in {"audio/ogg", "audio/webm"}:
+            raise Rejected(415, "Ожидается звуковая запись Ogg или WebM.")
+        size = request.content_length
+        if size is None or not 1 <= size <= 131072:
+            raise Rejected(413, "Запись должна быть короче и не превышать 128 КиБ.")
+        try:
+            recording = await asyncio.wait_for(request.content.readexactly(size), timeout=8)
+            transcript = await asyncio.wait_for(voice_fixture(recording, request.content_type), timeout=5)
+        except (TimeoutError, asyncio.IncompleteReadError):
+            raise Rejected(502, "Не удалось получить или распознать запись.") from None
+        current, _, _ = authenticate(request, mutation=True)
+        if current != account:
+            raise Rejected(403, "Сессия изменилась.")
+        return web.json_response({"transcript": demo_workflows.text(transcript, maximum=200, required=True)})
+
+    async def fixture_calendar_command(request):
+        account, _, _ = authenticate(request, mutation=True)
+        adapter = calendar_fixture.get(account)
+        if adapter is None:
+            raise Rejected(403, "Тестовый календарь не привязан.")
+        action = request.match_info["action"]
+        payload = await body(request)
+        if payload.get("confirmed") is not True:
+            raise Rejected(400, "Подтвердите операцию с тестовым календарём.")
+
+        def guard(db):
+            session = request.cookies.get(COOKIE)
+            active = db.execute("SELECT 1 FROM sessions WHERE token=? AND account=? AND expires>?",
+                                (digest(session), account, int(time.time()))).fetchone()
+            if active is None or calendar_fixture.get(account) is not adapter:
+                raise Rejected(409, "Сессия или привязка тестового календаря изменилась.")
+
+        try:
+            if action == "refresh":
+                return web.json_response(neuroday_calendar_projection.refresh(workspace, account, adapter, guard=guard))
+            event_id = payload.get("eventId")
+            revision = payload.get("revision")
+            if action == "create":
+                event = adapter.create(payload.get("operationId"), title=payload.get("title"),
+                                       start=payload.get("start"), end=payload.get("end"), confirmed=True)
+            elif action == "update":
+                event = adapter.update(event_id, revision, title=payload.get("title"),
+                                       start=payload.get("start"), end=payload.get("end"), confirmed=True)
+            elif action == "invite":
+                event = adapter.invite_fixture(event_id, revision, payload.get("addresses"), confirmed=True)
+            else:
+                adapter.cancel(event_id, revision, confirmed=True)
+                return web.json_response({"cancelled": True})
+        except ProviderError as error:
+            status = 409 if error.status in {404, 409, 412} else 502
+            raise Rejected(status, "Тестовый календарь не смог выполнить операцию.") from None
+        return web.json_response({"eventId": event.id, "revision": event.version})
+
+    async def fixture_mymeet_import(request):
+        account, _, _ = authenticate(request, mutation=True)
+        adapter = mymeet_fixture.get(account)
+        bound_calendar = calendar_fixture.get(account) if calendar_fixture is not None else None
+        if adapter is None or bound_calendar is None:
+            raise Rejected(403, "Тестовые подключения MYmeet и Calendar не привязаны.")
+        payload = await body(request)
+        meeting_id = payload.get("meetingId")
+        if (set(payload) != {"meetingId", "confirmed"} or payload["confirmed"] is not True
+                or not isinstance(meeting_id, str) or not 1 <= len(meeting_id) <= 256):
+            raise Rejected(400, "Подтвердите импорт тестового протокола.")
+
+        def guard(db):
+            session = request.cookies.get(COOKIE)
+            active = db.execute("SELECT 1 FROM sessions WHERE token=? AND account=? AND expires>?",
+                                (digest(session), account, int(time.time()))).fetchone()
+            if (active is None or mymeet_fixture.get(account) is not adapter
+                    or calendar_fixture.get(account) is not bound_calendar):
+                raise Rejected(409, "Сессия или привязка тестового сервиса изменилась.")
+        try:
+            result = adapter.import_protocol(workspace, account, bound_calendar, meeting_id, guard=guard)
+        except ProviderError as error:
+            status = 409 if error.status in {404, 409, 412} else 502
+            raise Rejected(status, "Не удалось подтвердить событие в тестовом календаре.") from None
+        return web.json_response(result)
+
+    async def workflow_snapshot(request):
+        account, _, _ = authenticate(request)
+        result = demo_workflows.snapshot(workspace, account)
+        bound_calendar = calendar_fixture.get(account) if calendar_fixture is not None else None
+        if bound_calendar is not None:
+            prefs = neuroday_preferences.get(workspace, account)
+            result["schedule"].extend(neuroday_calendar_projection.items(
+                workspace, account, subject=bound_calendar.subject, calendar_id=bound_calendar.calendar_id,
+                display_timezone=prefs["timezone"]))
+            result["schedule"].sort(key=lambda item: item["starts_at"])
+        return web.json_response(result)
+
+    async def workflow_command(request):
+        data = await body(request)
+        account, _, _ = authenticate(request, mutation=True)
+        action = request.match_info["action"]
+        if action == "meeting":
+            item_id = demo_workflows.meeting(workspace, account, data)
+        else:
+            item_id = demo_workflows.task(workspace, account, action, data)
+        return web.json_response({"id": item_id})
+
+    async def integration_list(request):
+        account, _, _ = authenticate(request, mutation=True)
+        return web.json_response({"integrations": integrations.list(account)})
+
+    async def integration_action(request):
+        account, _, _ = authenticate(request, mutation=True)
+        provider = request.match_info["provider"]
+        action = request.match_info["action"]
+        if action == "connect":
+            url, browser = integrations.start(account, provider, request.cookies[COOKIE])
+            response = web.json_response({"url": url})
+            response.set_cookie(CALLBACK_COOKIES[provider], browser, max_age=STATE_TTL, secure=True,
+                                httponly=True, samesite="Lax", path="/")
+            return response
+        if action == "check":
+            await integrations.check(account, provider, request.cookies[COOKIE])
+        else:
+            integrations.disconnect(account, provider)
+        return web.json_response({"integrations": integrations.list(account)})
+
+    async def integration_callback(request):
+        try:
+            state = request.query.getall("state", [])
+            code = request.query.getall("code", [])
+            if len(state) != 1:
+                raise Rejected(400, "Недействительный ответ Google.")
+            await integrations.finish(request.cookies, state[0],
+                                      code[0] if len(code) == 1 and "error" not in request.query else None,
+                                      current_session=request.cookies.get(COOKIE))
+        except SubjectMismatch:
+            result = "mismatch"
+        except Rejected:
+            result = "failed"
+        else:
+            result = "connected"
+        return web.Response(status=303, headers={"Location": "/?section=integrations&google=" + result})
+
+    async def contact_collection(request):
+        account, _, _ = authenticate(request, mutation=True)
+        if request.method == "GET":
+            if request.query.keys() - {"q"} or len(request.query) > 1:
+                raise Rejected(400, "Недопустимый фильтр.")
+            return web.json_response({"contacts": neuroday_contacts.list_contacts(
+                workspace, account, request.query.get("q", ""))})
+        return web.json_response({"contact": neuroday_contacts.create_contact(workspace, account, await body(request))})
+
+    async def contact_item(request):
+        account, _, _ = authenticate(request, mutation=True)
+        payload = await body(request)
+        version = payload.pop("version", None)
+        contact_id = int(request.match_info["contact_id"])
+        if request.method == "PATCH":
+            result = neuroday_contacts.update_contact(workspace, account, contact_id, version, payload)
+            return web.json_response({"contact": result})
+        if payload:
+            raise Rejected(400, "Недопустимые данные.")
+        neuroday_contacts.delete_contact(workspace, account, contact_id, version)
+        return web.json_response({"ok": True})
+
+    async def workspace_preferences(request):
+        account, _, _ = authenticate(request, mutation=True)
+        if request.method == "POST":
+            result = neuroday_preferences.save(workspace, account, await body(request), request.cookies[COOKIE])
+        else:
+            result = neuroday_preferences.get(workspace, account)
+        return web.json_response(result)
+
+    async def calendar_settings(request):
+        account, _, _ = authenticate(request, mutation=request.method == "POST")
+        if request.method == "POST":
+            payload = await body(request)
+            if set(payload) != {"region"} or not isinstance(payload["region"], str):
+                raise Rejected(400, "Укажите регион.")
+            region = production_calendar.preference(workspace, account, payload["region"])
+        else:
+            region = production_calendar.preference(workspace, account)
+        return web.json_response({"region": region, "regions": production_calendar.REGIONS})
+
+    async def production_days(request):
+        account, _, _ = authenticate(request)
+        try:
+            if len(request.query) != 2 or set(request.query) != {"start", "days"}:
+                raise ValueError
+            start = production_calendar.iso(request.query["start"])
+            count = int(request.query["days"])
+            if not 1 <= count <= 14:
+                raise ValueError
+            production_calendar.iso((start + timedelta(days=count - 1)).isoformat())
+        except ValueError:
+            raise Rejected(400, "Укажите дату начала и период от 1 до 14 дней.") from None
+        region = production_calendar.preference(workspace, account)
+        return web.json_response(calendar.range(start, count, region))
+
     def asset(name):
         async def handler(_):
             return web.FileResponse(ASSETS / name)
         return handler
 
-    app.router.add_get("/", asset("neuroday.html" if deliver_code is not None else "index.html"))
-    if deliver_code is not None:
+    app.router.add_get("/", asset("neuroday.html" if neuroday else "index.html"))
+    if neuroday:
         app.router.add_get("/entry.css", asset("entry.css"))
         app.router.add_get("/workday.css", asset("workday.css"))
+        app.router.add_get("/workflow.js", asset("workflow.js"))
+        app.router.add_get("/voice.js", asset("voice.js"))
+        app.router.add_get("/admin.js", asset("admin.js"))
+        app.router.add_get("/admin.css", asset("admin.css"))
+        app.router.add_get("/preferences.js", asset("preferences.js"))
+        app.router.add_get("/contacts.js", asset("contacts.js"))
+        app.router.add_get("/contacts.css", asset("contacts.css"))
+        app.router.add_get("/api/contacts", contact_collection)
+        app.router.add_post("/api/contacts", contact_collection)
+        app.router.add_patch(r"/api/contacts/{contact_id:" + ID_RE + "}", contact_item)
+        app.router.add_delete(r"/api/contacts/{contact_id:" + ID_RE + "}", contact_item)
+        app.router.add_get("/api/preferences", workspace_preferences)
+        app.router.add_post("/api/preferences", workspace_preferences)
+        app.router.add_get("/production-calendar.js", asset("production-calendar.js"))
+        app.router.add_get(CALLBACK, integration_callback, allow_head=False)
+        app.router.add_get("/api/integrations", integration_list)
+        app.router.add_post("/api/integrations/{provider}/{action:connect|check|disconnect}", integration_action)
+        app.router.add_get("/api/production-calendar", production_days)
+        app.router.add_get("/api/calendar-settings", calendar_settings)
+        app.router.add_post("/api/calendar-settings", calendar_settings)
+        if admin_fixture_accounts:
+            app.router.add_get("/api/fixture/admin/analytics", fixture_analytics)
+        if voice_fixture is not None:
+            app.router.add_post("/api/fixture/voice", fixture_voice)
+        if fixture_channels:
+            app.router.add_get("/api/fixture/telegram-link", fixture_telegram_link)
+            app.router.add_post("/api/fixture/telegram-link/{action:start|finish|disconnect}", fixture_telegram_link)
+        if calendar_fixture is not None:
+            app.router.add_post("/api/fixture/calendar/{action:refresh|create|update|invite|cancel}",
+                                fixture_calendar_command)
+        if mymeet_fixture is not None:
+            app.router.add_post("/api/fixture/mymeet/import", fixture_mymeet_import)
+        app.router.add_get("/api/workspace", workflow_snapshot)
+        app.router.add_post("/api/workspace/{action:meeting|create|edit|verify|delete|status}", workflow_command)
         for image_name in ("img.png", "imgWindowControl.svg", "imgWindowControl1.svg",
                            "imgWindowControl2.svg", "imgIconHome.svg", "imgIconCalendar.svg",
                            "imgIconCheck.svg", "imgIconDoc.svg", "imgIconMoney.svg",
-                           "imgIconSettings.svg", "imgIconSend.svg", "imgFrame.svg"):
+                           "imgIconSettings.svg", "imgIconFile.svg", "imgIconSend.svg", "imgFrame.svg",
+                           "task-edit.svg", "task-delete.svg", "contact-edit.svg", "contact-book.svg",
+                           "dialog-send.svg", "dialog-mic.svg"):
             app.router.add_get(f"/workday/{image_name}", asset(f"assets/workday/{image_name}"))
         app.router.add_get("/api/workday", workday)
         app.router.add_get("/entry.js", asset("entry.js"))
         app.router.add_get("/assistant-portrait.png", asset("assets/assistant-portrait.png"))
-        app.router.add_post("/api/email/code", otp_start)
-        app.router.add_post("/api/email/verify", otp_verify)
+        if deliver_code is not None:
+            app.router.add_post("/api/email/code", otp_start)
+            app.router.add_post("/api/email/verify", otp_verify)
         app.router.add_post("/api/assistant", save_assistant)
+        app.router.add_post("/api/assistant/command", assistant_command)
         app.router.add_get("/assistant-female.png", asset("assets/assistant-female.png"))
         app.router.add_get("/assistant-male.png", asset("assets/assistant-male.png"))
     app.router.add_get("/app.css", asset("app.css"))
     app.router.add_get("/app.js", asset("app.js"))
     app.router.add_get("/api/session", session)
-    app.router.add_post("/api/link/start", start)
-    app.router.add_post("/api/link/finish", finish)
-    app.router.add_post("/api/email/{mode:register|login}", email)
+    if not private_preview:
+        app.router.add_post("/api/link/start", start)
+        app.router.add_post("/api/link/finish", finish)
+    modes = "login" if private_preview else "register|login"
+    app.router.add_post(f"/api/email/{{mode:{modes}}}", email)
     app.router.add_get("/api/{table:tasks|schedule}", items)
     app.router.add_patch(f"/api/{{table:tasks|schedule}}/{{id:{ID_RE}}}", edit)
     app.router.add_get("/api/export", export)
@@ -261,26 +668,73 @@ def create_app(workspace, origin, *, deliver_code=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("init", "serve", "telegram"):
+    for name in ("init", "serve", "telegram", "preview-account", "google-tasks-fixture"):
         command = commands.add_parser(name)
         command.add_argument("--db", required=True)
+        if name == "init":
+            command.add_argument("--allow-fixtures", action="store_true")
         if name == "serve":
             command.add_argument("--cert", required=True)
             command.add_argument("--key", required=True)
             command.add_argument("--port", type=int, default=8443)
-            command.add_argument("--test-mailbox", type=Path)
+            entry = command.add_mutually_exclusive_group()
+            entry.add_argument("--test-mailbox", type=Path)
+            entry.add_argument("--preview-origin")
+        if name == "preview-account":
+            command.add_argument("--email", required=True)
+        if name == "google-tasks-fixture":
+            command.add_argument("--actor", type=int, required=True, choices=[1, 2])
+            command.add_argument("--fixture", type=Path, required=True)
         if name == "telegram":
             command.add_argument("--actor", type=int, required=True, choices=[1, 2])
             command.add_argument("--text", required=True)
     args = parser.parse_args()
     workspace = Workspace(args.db)
     if args.command == "init":
-        workspace.initialize()
+        workspace.initialize(allow_fixtures=args.allow_fixtures)
+    elif args.command == "preview-account":
+        from getpass import getpass
+
+        try:
+            workspace.require_private_preview()
+        except Rejected as exc:
+            parser.exit(1, str(exc) + "\n")
+        password = getpass("Preview password: ")
+        if len(password) < 20 or password != getpass("Confirm preview password: "):
+            parser.error("Use a unique password of at least 20 characters.")
+        workspace.prepare_email_auth()
+        try:
+            token = workspace.email_auth(args.email, password, register=True)
+            workspace.logout(token)
+        except Rejected as exc:
+            parser.exit(1, str(exc) + "\n")
+    elif args.command == "google-tasks-fixture":
+        try:
+            workspace.require_fixture_writes()
+            with args.fixture.open("rb") as source:
+                raw = source.read(1024 * 1024 + 1)
+            if len(raw) > 1024 * 1024:
+                raise ValueError
+            fixture = json.loads(raw)
+            if (not isinstance(fixture, dict) or set(fixture) != {"data_class", "subject", "items"}
+                    or fixture["data_class"] != "synthetic" or not isinstance(fixture["items"], list)
+                    or not isinstance(fixture["subject"], str) or not fixture["subject"].startswith("synthetic-")):
+                raise ValueError
+            demo_workflows.prepare(workspace)
+            neuroday_google_tasks.prepare(workspace)
+            print(json.dumps(neuroday_google_tasks.project(workspace, args.actor, fixture["subject"], fixture["items"])))
+        except Rejected as exc:
+            parser.exit(1, str(exc) + "\n")
+        except (OSError, ValueError, RecursionError):
+            parser.exit(1, "Не удалось импортировать синтетический fixture Google Tasks.\n")
     elif args.command == "telegram":
         try:
+            workspace.require_fixture_writes()
             print(asyncio.run(demo_telegram(workspace, args.actor, args.text)))
         except Rejected as exc:
             parser.exit(1, str(exc) + "\n")
+        except (OSError, ValueError):
+            parser.exit(1, "Команда требует отдельную SQLite, созданную с --allow-fixtures.\n")
     else:
         with workspace.connect():
             pass
@@ -297,7 +751,11 @@ def main():
                                                  prefix=email + "-", delete=False) as message:
                     message.write(code + "\n")
 
-        web.run_app(create_app(workspace, f"https://127.0.0.1:{args.port}", deliver_code=deliver),
+        origin = args.preview_origin or f"https://127.0.0.1:{args.port}"
+        if args.preview_origin and not re.fullmatch(r"https://[a-z0-9-]+(?:\.[a-z0-9-]+)+", origin, re.ASCII):
+            parser.error("--preview-origin requires a lowercase HTTPS hostname.")
+        web.run_app(create_app(workspace, origin, deliver_code=deliver,
+                               private_preview=bool(args.preview_origin)),
                     host="127.0.0.1", port=args.port, ssl_context=context, access_log=None)
 
 

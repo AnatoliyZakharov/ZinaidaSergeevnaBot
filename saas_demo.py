@@ -20,6 +20,7 @@ import demo_otp
 import demo_workflows
 import neuroday_preferences
 import neuroday_contacts
+import neuroday_google_tasks
 import neuroday_task_ingest
 from neuroday_integrations import CALLBACK, CALLBACK_COOKIES, STATE_TTL, Integrations, SubjectMismatch
 import production_calendar
@@ -441,7 +442,7 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("init", "serve", "telegram", "preview-account"):
+    for name in ("init", "serve", "telegram", "preview-account", "google-tasks-fixture"):
         command = commands.add_parser(name)
         command.add_argument("--db", required=True)
         if name == "serve":
@@ -453,6 +454,9 @@ def main():
             entry.add_argument("--preview-origin")
         if name == "preview-account":
             command.add_argument("--email", required=True)
+        if name == "google-tasks-fixture":
+            command.add_argument("--actor", type=int, required=True, choices=[1, 2])
+            command.add_argument("--fixture", type=Path, required=True)
         if name == "telegram":
             command.add_argument("--actor", type=int, required=True, choices=[1, 2])
             command.add_argument("--text", required=True)
@@ -472,6 +476,22 @@ def main():
             workspace.logout(token)
         except Rejected as exc:
             parser.exit(1, str(exc) + "\n")
+    elif args.command == "google-tasks-fixture":
+        try:
+            with args.fixture.open("rb") as source:
+                raw = source.read(1024 * 1024 + 1)
+            if len(raw) > 1024 * 1024:
+                raise ValueError
+            fixture = json.loads(raw)
+            if (not isinstance(fixture, dict) or set(fixture) != {"data_class", "subject", "items"}
+                    or fixture["data_class"] != "synthetic" or not isinstance(fixture["items"], list)
+                    or not isinstance(fixture["subject"], str) or not fixture["subject"].startswith("synthetic-")):
+                raise ValueError
+            demo_workflows.prepare(workspace)
+            neuroday_google_tasks.prepare(workspace)
+            print(json.dumps(neuroday_google_tasks.project(workspace, args.actor, fixture["subject"], fixture["items"])))
+        except (OSError, ValueError, Rejected):
+            parser.exit(1, "Не удалось импортировать синтетический fixture Google Tasks.\n")
     elif args.command == "telegram":
         try:
             print(asyncio.run(demo_telegram(workspace, args.actor, args.text)))

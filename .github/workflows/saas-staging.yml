@@ -23,6 +23,9 @@ on:
       - 'test_neuroday_telegram_link.py'
       - 'test_neuroday_calendar_projection.py'
       - 'test_neuroday_daily_jobs.py'
+      - 'neuroday_daily_runner.py'
+      - 'test_neuroday_daily_runner.py'
+      - 'test_schedule_utc_dry_run.py'
       - 'test_neuroday_commands.py'
       - 'neuroday_google_calendar.py'
       - 'neuroday_mymeet_projection.py'
@@ -64,7 +67,7 @@ jobs:
           bash -n staging/prepare.sh
           bash -n staging/check_egress.sh
           bash -n staging/release-neuroday-selectel.sh
-          python -m unittest -v test_demo_otp test_saas_demo test_staging_backup test_demo_workflows test_production_calendar test_neuroday_integrations test_neuroday_contacts test_neuroday_preferences test_neuroday_migration test_neuroday_task_ingest test_neuroday_google_tasks test_neuroday_tasks_sync test_fixture_boundary test_neuroday_google_calendar test_neuroday_commands test_neuroday_telegram_link test_neuroday_calendar_projection test_neuroday_daily_jobs
+          python -m unittest -v test_demo_otp test_saas_demo test_staging_backup test_demo_workflows test_production_calendar test_neuroday_integrations test_neuroday_contacts test_neuroday_preferences test_neuroday_migration test_neuroday_task_ingest test_neuroday_google_tasks test_neuroday_tasks_sync test_fixture_boundary test_neuroday_google_calendar test_neuroday_commands test_neuroday_telegram_link test_neuroday_calendar_projection test_neuroday_daily_jobs test_neuroday_daily_runner test_schedule_utc_dry_run
       - name: Validate Selectel Compose configuration
         working-directory: staging
         run: |

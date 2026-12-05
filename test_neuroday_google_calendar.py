@@ -173,6 +173,28 @@ class OwnedCalendarTest(unittest.TestCase):
         self.assertEqual(self.transport.events["two"]["description"], "Ручная правка")
         self.assertEqual(len(self.transport.writes), 2)
 
+    def test_synthetic_invitations_require_confirmation_and_do_not_repeat(self):
+        target = "fixture-event"
+        self.transport.events[target] = event(target)
+        arguments = (target, '"v1"', ["guest@example.test", "Guest@example.test"])
+        with self.assertRaises(Rejected):
+            self.calendar.invite_fixture(*arguments, confirmed=True)
+        self.transport.fixture_notifications = True
+        with self.assertRaises(Rejected):
+            self.calendar.invite_fixture(*arguments)
+        with self.assertRaises(Rejected):
+            self.calendar.invite_fixture(target, '"v1"', ["guest@example.com"], confirmed=True)
+        self.assertEqual(self.transport.writes, [])
+        self.calendar.invite_fixture(*arguments, confirmed=True)
+        self.calendar.invite_fixture(*arguments, confirmed=True)
+        self.assertEqual(len(self.transport.writes), 1)
+        self.assertEqual(self.transport.writes[0][2], {"attendees": [{"email": "guest@example.test"}]})
+        self.assertEqual(self.transport.writes[0][3]["send_updates"], "all")
+        self.transport.events[target]["attendees"].append({"email": "existing@example.com"})
+        with self.assertRaises(Rejected):
+            self.calendar.invite_fixture(target, '"v2"', ["another@example.test"], confirmed=True)
+        self.assertEqual(len(self.transport.writes), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -213,6 +213,61 @@ def check_assistant_dialog(page, origin):
     assert first.status == second.status == 200 and first.json() == second.json()
 
 
+def check_fixture_interfaces(page, origin):
+    speak = page.locator("#assistant-speak")
+    expect(speak).to_be_disabled()
+    expect(page.locator("#analytics-tab")).to_be_hidden()
+    page.evaluate("""() => {
+      Object.defineProperty(navigator.mediaDevices, 'getUserMedia', { value: async () => ({
+        getTracks: () => [{ stop: () => { window.fixtureMicrophoneReleased = true; } }]
+      })});
+      window.MediaRecorder = class extends EventTarget {
+        static isTypeSupported() { return true; }
+        start() { this.state = 'recording'; }
+        stop() {
+          this.state = 'inactive';
+          this.dispatchEvent(Object.assign(new Event('dataavailable'), {data: new Blob(['fixture'])}));
+          this.dispatchEvent(new Event('stop'));
+        }
+      };
+      configureVoice({linked: true, voiceFixture: true});
+    }""")
+    voice = "**/api/fixture/voice"
+    analytics = "**/api/fixture/admin/analytics?days=*"
+    csrf = page.request.get(origin + "/api/session").json()["csrf"]
+    def transcribe(route):
+        assert route.request.headers["x-csrf-token"] == csrf
+        assert route.request.post_data == "fixture"
+        route.fulfill(json={"transcript": "Добавь задачу: Голосовой черновик"})
+    page.route(voice, transcribe)
+    speak.click()
+    expect(speak).to_have_text("Остановить")
+    speak.click()
+    expect(page.locator("#assistant-command")).to_have_value("Добавь задачу: Голосовой черновик")
+    assert page.evaluate("window.fixtureMicrophoneReleased")
+    expect(page.locator("#day-tasks")).not_to_contain_text("Голосовой черновик")
+    page.locator("#assistant-command").fill("")
+    page.unroute(voice)
+    page.evaluate("configureVoice({linked: true})")
+
+    def aggregates(route):
+        assert route.request.headers["x-csrf-token"] == csrf
+        days = int(route.request.url.rsplit("=", 1)[1])
+        route.fulfill(json={"days": days, "registeredAccounts": 3, "activeAccounts": days,
+                            "firstValue": 1, "features": {"tasks_used": 1, "calendar_used": 0}})
+    page.route(analytics, aggregates)
+    page.evaluate("byId('analytics-tab').hidden = false")
+    page.locator("#analytics-tab").click()
+    panel = page.locator("#admin-view")
+    expect(panel.get_by_text("Активные пользователи", exact=True)).to_be_visible()
+    expect(panel.locator(".admin-kpis dd").nth(1)).to_have_text("7")
+    panel.get_by_role("combobox").select_option("30")
+    expect(panel.locator(".admin-kpis dd").nth(1)).to_have_text("30")
+    page.locator("#home-tab").click()
+    page.unroute(analytics)
+    page.evaluate("byId('analytics-tab').hidden = true; clearAdminAnalytics()")
+
+
 def check_workspace_tools(page, origin):
     page.locator("#home-tab").click()
     navigation = page.locator("#workspace-navigation")
@@ -275,6 +330,7 @@ def check(browser, origin, mailbox):
     check_integrations(page, origin)
     check_workspace_tools(page, origin)
     check_assistant_dialog(page, origin)
+    check_fixture_interfaces(page, origin)
     page.locator("#home-tab").click()
     check_space_filters(page, origin)
     page.locator("#tasks-tab").click()

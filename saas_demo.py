@@ -249,6 +249,8 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
                 result["voiceFixture"] = True
             if admin_fixture_accounts:
                 neuroday_analytics.record(workspace, account, "user_active")
+                if account in admin_fixture_accounts:
+                    result["adminFixture"] = True
         return web.json_response(result)
 
     async def start(request):
@@ -512,6 +514,9 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
         app.router.add_get("/entry.css", asset("entry.css"))
         app.router.add_get("/workday.css", asset("workday.css"))
         app.router.add_get("/workflow.js", asset("workflow.js"))
+        app.router.add_get("/voice.js", asset("voice.js"))
+        app.router.add_get("/admin.js", asset("admin.js"))
+        app.router.add_get("/admin.css", asset("admin.css"))
         app.router.add_get("/preferences.js", asset("preferences.js"))
         app.router.add_get("/contacts.js", asset("contacts.js"))
         app.router.add_get("/contacts.css", asset("contacts.css"))

@@ -10,6 +10,9 @@
   <link rel="stylesheet" href="/workday.css">
   <link rel="stylesheet" href="/contacts.css">
   <script src="/app.js" defer></script>
+  <script src="/voice.js" defer></script>
+  <script src="/admin.js" defer></script>
+  <link rel="stylesheet" href="/admin.css">
   <script src="/preferences.js" defer></script>
   <script src="/contacts.js" defer></script>
   <script src="/entry.js" defer></script>
@@ -113,6 +116,7 @@
         <div class="workspace-service-nav">
           <button id="contacts-tab" type="button" aria-pressed="false"><img src="/workday/contact-book.svg" alt="" width="25" height="25">Контакты</button>
           <button id="integrations-tab" type="button" aria-pressed="false"><img src="/workday/imgIconFile.svg" alt="" width="25" height="25">Интеграции</button>
+          <button id="analytics-tab" type="button" aria-pressed="false" hidden>Аналитика</button>
           <button id="settings-tab" type="button" aria-pressed="false"><img src="/workday/imgIconSettings.svg" alt="" width="25" height="25">Настройки</button>
         </div>
       </nav>
@@ -179,6 +183,7 @@
         <button type="button" id="reload-integrations" class="quiet" hidden>Повторить</button>
         <div id="integration-cards"></div>
       </section>
+      <section id="admin-view" aria-labelledby="workspace-heading" hidden></section>
       <section id="contacts-view" aria-labelledby="workspace-heading" hidden></section>
       <section id="settings-view" aria-label="Настройки" hidden>
         <form id="preferences-form" class="workspace-preferences">
@@ -240,9 +245,10 @@
           <div id="assistant-dialog-log" role="log" aria-live="polite">
             <p id="assistant-dialog-empty">Здесь появятся ваши команды и ответы Зиночки.</p>
           </div>
-          <button class="assistant-speak" type="button" disabled title="Распознавание речи пока недоступно">
-            <img src="/workday/dialog-mic.svg" alt="" width="28" height="28">Говорить
+          <button id="assistant-speak" class="assistant-speak" type="button" disabled title="Распознавание речи пока недоступно">
+            <img src="/workday/dialog-mic.svg" alt="" width="28" height="28"><span id="assistant-speak-caption">Говорить</span>
           </button>
+          <p id="assistant-voice-status" role="status" hidden></p>
           <form id="assistant-dialog-form" class="assistant-message">
             <input id="assistant-command" aria-label="Сообщение нейросекретарю" placeholder="Введите сообщение…" maxlength="200" required>
             <button type="submit" class="quiet" aria-label="Отправить">

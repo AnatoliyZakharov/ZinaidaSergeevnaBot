@@ -71,6 +71,14 @@ def snapshot(workspace, account, *, guard=None):
             FROM schedule s LEFT JOIN demo_meeting_details d ON d.event=s.id
             LEFT JOIN demo_meeting_spaces ms ON ms.event=s.id
             WHERE s.space=? ORDER BY s.starts_at,s.id""", (space,))]
+        if db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='demo_schedule_utc'").fetchone():
+            canonical = {row["event"]: row for row in db.execute("""SELECT u.event,u.starts_at,u.ends_at
+                FROM demo_schedule_utc u JOIN schedule s ON s.id=u.event AND s.version=u.source_version
+                WHERE s.space=?""", (space,))}
+            for event in schedule:
+                bounds = canonical.get(event["id"])
+                if bounds is not None:
+                    event.update(canonical_start=bounds["starts_at"], canonical_end=bounds["ends_at"])
         tasks = [dict(row) for row in db.execute("""
             SELECT t.id,t.title,t.status,t.version,COALESCE(d.due,'') AS due,
                    COALESCE(d.assigner,'') AS assigner,COALESCE(a.assignee,'') AS assignee,

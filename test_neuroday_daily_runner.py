@@ -1,0 +1,98 @@
+"""Dispatch, restart and isolation checks using only synthetic transports."""
+from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+
+from demo_core import Rejected, Workspace
+from neuroday_daily_jobs import LEASE_SECONDS, prepare
+from neuroday_daily_runner import run_due
+from test_neuroday_daily_jobs import utc
+
+
+class DailyRunnerTest(unittest.TestCase):
+    def setUp(self):
+        temporary = TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.directory = Path(temporary.name)
+        self.path = self.directory / "fixture.sqlite"
+        self.workspace = Workspace(self.path)
+        self.workspace.initialize(allow_fixtures=True)
+        prepare(self.workspace)
+        self.calls = []
+        self.now = utc(7, 5)
+
+    def run_job(self, job, transport=None, *, account=1, workspace=None):
+        return run_due(workspace or self.workspace, account, job, "Europe/Moscow",
+                       transport=transport or self.deliver, clock=lambda: self.now)
+
+    def deliver(self, dispatch):
+        self.calls.append(dispatch)
+        return True
+
+    def test_refuses_nonfixture_before_dispatch_or_claim(self):
+        private = Workspace(self.directory / "private.sqlite")
+        private.initialize()
+        prepare(private)
+        with self.assertRaises(Rejected):
+            self.run_job("morning", workspace=private)
+        self.assertEqual(self.calls, [])
+        with private.connect() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM web_daily_jobs").fetchone()[0], 0)
+
+    def test_morning_concurrency_and_ambiguous_dispatch_never_replay(self):
+        def ambiguous(dispatch):
+            self.calls.append(dispatch)
+            raise TimeoutError("Synthetic lost acknowledgment")
+
+        with ThreadPoolExecutor(max_workers=4) as executor:
+            outcomes = list(executor.map(lambda _: self.run_job("morning", ambiguous), range(4)))
+        self.assertCountEqual(outcomes, ["consumed", "not_due", "not_due", "not_due"])
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual((self.calls[0].account, self.calls[0].day, self.calls[0].attempt),
+                         (1, "2026-12-07", 1))
+        self.now += timedelta(hours=5)
+        self.assertEqual(self.run_job("morning", workspace=Workspace(self.path)), "not_due")
+        self.assertEqual(self.run_job("morning", account=2), "done")
+        self.assertNotEqual(self.calls[0].idempotency_key, self.calls[1].idempotency_key)
+
+    def test_retry_uses_the_same_idempotency_key_and_honors_backoff(self):
+        self.now = utc(7, 16)
+
+        effects = {}
+
+        def ambiguous_sync(dispatch):
+            self.calls.append(dispatch)
+            if dispatch.idempotency_key in effects:
+                return True
+            effects[dispatch.idempotency_key] = dispatch.attempt
+            return None  # The first response is lost after the fixture effect.
+
+        self.assertEqual(self.run_job("tasks", ambiguous_sync), "retry_scheduled")
+        self.assertEqual(self.run_job("tasks"), "not_due")
+        self.now += timedelta(hours=2)
+        self.assertEqual(self.run_job("tasks", ambiguous_sync, workspace=Workspace(self.path)), "done")
+        self.assertEqual([x.attempt for x in self.calls], [1, 2])
+        self.assertEqual(len(effects), 1)
+        self.assertEqual(self.calls[0].idempotency_key, self.calls[1].idempotency_key)
+        self.assertEqual(self.run_job("mymeet"), "done")
+        self.assertNotEqual(self.calls[0].idempotency_key, self.calls[2].idempotency_key)
+
+    def test_expired_result_cannot_overwrite_recovered_lease(self):
+        self.now = utc(7, 16)
+
+        def slow(dispatch):
+            self.calls.append(dispatch)
+            self.now += timedelta(seconds=LEASE_SECONDS)
+            self.assertEqual(self.run_job("tasks", workspace=Workspace(self.path)), "done")
+            return True
+
+        self.assertEqual(self.run_job("tasks", slow), "stale")
+        self.assertEqual([x.attempt for x in self.calls], [1, 2])
+        self.assertEqual(self.calls[0].idempotency_key, self.calls[1].idempotency_key)
+        self.assertEqual(self.run_job("tasks"), "not_due")
+
+
+if __name__ == "__main__":
+    unittest.main()

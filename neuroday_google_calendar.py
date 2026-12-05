@@ -290,6 +290,41 @@ class OwnedCalendar:
         self._fresh(event_id, version)
         self.transport.delete_event(PRIMARY, event_id, if_match=version, send_updates="none")
 
+    def invite_fixture(self, event_id, version, addresses, *, confirmed=False):
+        """Exercise attendee notification semantics only with a synthetic transport."""
+        self._confirm(confirmed)
+        if getattr(self.transport, "fixture_notifications", False) is not True:
+            raise Rejected(403, "Отправка приглашений выключена.")
+        if (not isinstance(addresses, list) or not 1 <= len(addresses) <= 10
+                or any(not isinstance(value, str) or len(value) > 254
+                       or not re.fullmatch(r"[a-zA-Z0-9._+%-]+@[a-zA-Z0-9.-]+\.test", value)
+                       for value in addresses)):
+            raise Rejected(400, "Допустимы только синтетические адреса в зоне .test.")
+        self._authorize()
+        _event_id(event_id, status=400)
+        raw = self.transport.get_event(PRIMARY, event_id)
+        event = self._owned_result(raw, event_id)
+        if raw.get("recurrence") or raw.get("recurringEventId") or raw.get("attendeesOmitted"):
+            raise Rejected(409, "Нужен отдельный сценарий для серии или неполного списка участников.")
+        attendees = raw.get("attendees", [])
+        if not isinstance(attendees, list) or any(
+            not isinstance(item, dict) or not isinstance(item.get("email"), str) for item in attendees
+        ):
+            raise Rejected(502, "Календарь вернул недопустимый список участников.")
+        known = {item["email"].casefold() for item in attendees}
+        # Even existing guests must be synthetic when asking a provider to notify all.
+        if any(not email.endswith(".test") for email in known):
+            raise Rejected(403, "В событии есть адреса вне тестового контура.")
+        requested = dict.fromkeys(address.casefold() for address in addresses)
+        additions = [{"email": email} for email in requested if email not in known]
+        if not additions:
+            return event
+        if event.version != version:
+            raise Rejected(409, "Событие уже изменилось. Обновите календарь.")
+        updated = self.transport.patch_event(PRIMARY, event_id, {"attendees": [*attendees, *additions]},
+                                             if_match=version, send_updates="all")
+        return self._owned_result(updated, event_id)
+
     def attach_telemost(self, event_id, version, link, *, confirmed=False):
         self._confirm(confirmed)
         safe = _telemost_url(link)

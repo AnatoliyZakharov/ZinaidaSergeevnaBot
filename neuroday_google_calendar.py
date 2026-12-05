@@ -239,6 +239,15 @@ class OwnedCalendar:
             raise Rejected(409, "Событие отсутствует в собственном основном календаре.")
         return event
 
+    def owned_event(self, event_id):
+        """Read an exact active owned event from the authenticated primary calendar."""
+        self._authorize()
+        _event_id(event_id, status=400)
+        raw = self.transport.get_event(PRIMARY, event_id)
+        self._owned_result(raw, event_id)
+        self._authorize()
+        return raw
+
     def _fresh(self, event_id, version):
         self._authorize()
         _event_id(event_id, status=400)

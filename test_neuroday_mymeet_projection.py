@@ -82,3 +82,10 @@ class MymeetProjectionTests(unittest.TestCase):
         self.assertEqual(flow.snapshot(self.workspace, 1)["protocols"], [])
         with self.workspace.connect() as db:
             self.assertIsNone(db.execute("SELECT 1 FROM web_mymeet_owner").fetchone())
+
+    def test_generic_and_conflicting_calendar_ids_cannot_prove_ownership(self):
+        generic = {key: value for key, value in self.meeting.items() if key != "calendarEventId"}
+        generic["eventId"] = self.event["id"]
+        self.assertIsNone(self.sync(meeting=generic)["id"])
+        self.assertIsNone(self.sync(meeting={**self.meeting, "googleEventId": "conflict"})["id"])
+        self.fetch.assert_not_called()

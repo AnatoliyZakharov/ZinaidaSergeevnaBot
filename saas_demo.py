@@ -22,6 +22,7 @@ import neuroday_commands
 import neuroday_analytics
 import neuroday_telegram_link
 import neuroday_calendar_projection
+import neuroday_mymeet_projection
 from neuroday_google_calendar import ProviderError
 import neuroday_preferences
 import neuroday_contacts
@@ -141,12 +142,12 @@ async def demo_telegram(workspace, actor, text):
     return replies[0]
 
 
-def create_app(workspace, origin, *, deliver_code=None, private_preview=False, integration_transport=None, calendar_fixture=None, voice_fixture=None, admin_fixture_accounts=()):
+def create_app(workspace, origin, *, deliver_code=None, private_preview=False, integration_transport=None, calendar_fixture=None, voice_fixture=None, admin_fixture_accounts=(), mymeet_fixture=None):
     if private_preview:
         workspace.require_private_preview()
     neuroday = private_preview or deliver_code is not None
     fixture_channels = neuroday and workspace.fixture_writes_enabled()
-    if (calendar_fixture is not None or voice_fixture is not None or admin_fixture_accounts) and not fixture_channels:
+    if (calendar_fixture is not None or voice_fixture is not None or admin_fixture_accounts or mymeet_fixture is not None) and not fixture_channels:
         raise Rejected(403, "Имитатор интеграций требует отдельную SQLite для фикстур.")
     workspace.prepare_email_auth()
     if neuroday:
@@ -163,6 +164,8 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
         neuroday_analytics.prepare(workspace)
     if calendar_fixture is not None:
         neuroday_calendar_projection.prepare(workspace)
+    if mymeet_fixture is not None:
+        neuroday_mymeet_projection.prepare(workspace)
     calendar = production_calendar.Calendar(Path(workspace.path).parent) if neuroday else None
     integrations = Integrations(workspace, origin, transport=integration_transport) if neuroday else None
     otp_key = secrets.token_bytes(32)
@@ -428,6 +431,32 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
             raise Rejected(status, "Тестовый календарь не смог выполнить операцию.") from None
         return web.json_response({"eventId": event.id, "revision": event.version})
 
+    async def fixture_mymeet_import(request):
+        account, _, _ = authenticate(request, mutation=True)
+        adapter = mymeet_fixture.get(account)
+        bound_calendar = calendar_fixture.get(account) if calendar_fixture is not None else None
+        if adapter is None or bound_calendar is None:
+            raise Rejected(403, "Тестовые подключения MYmeet и Calendar не привязаны.")
+        payload = await body(request)
+        meeting_id = payload.get("meetingId")
+        if (set(payload) != {"meetingId", "confirmed"} or payload["confirmed"] is not True
+                or not isinstance(meeting_id, str) or not 1 <= len(meeting_id) <= 256):
+            raise Rejected(400, "Подтвердите импорт тестового протокола.")
+
+        def guard(db):
+            session = request.cookies.get(COOKIE)
+            active = db.execute("SELECT 1 FROM sessions WHERE token=? AND account=? AND expires>?",
+                                (digest(session), account, int(time.time()))).fetchone()
+            if (active is None or mymeet_fixture.get(account) is not adapter
+                    or calendar_fixture.get(account) is not bound_calendar):
+                raise Rejected(409, "Сессия или привязка тестового сервиса изменилась.")
+        try:
+            result = adapter.import_protocol(workspace, account, bound_calendar, meeting_id, guard=guard)
+        except ProviderError as error:
+            status = 409 if error.status in {404, 409, 412} else 502
+            raise Rejected(status, "Не удалось подтвердить событие в тестовом календаре.") from None
+        return web.json_response(result)
+
     async def workflow_snapshot(request):
         account, _, _ = authenticate(request)
         result = demo_workflows.snapshot(workspace, account)
@@ -582,6 +611,8 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
         if calendar_fixture is not None:
             app.router.add_post("/api/fixture/calendar/{action:refresh|create|update|invite|cancel}",
                                 fixture_calendar_command)
+        if mymeet_fixture is not None:
+            app.router.add_post("/api/fixture/mymeet/import", fixture_mymeet_import)
         app.router.add_get("/api/workspace", workflow_snapshot)
         app.router.add_post("/api/workspace/{action:meeting|create|edit|verify|delete|status}", workflow_command)
         for image_name in ("img.png", "imgWindowControl.svg", "imgWindowControl1.svg",

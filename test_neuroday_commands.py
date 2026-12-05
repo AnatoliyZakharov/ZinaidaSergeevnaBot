@@ -222,3 +222,55 @@ class SharedCommandTests(unittest.IsolatedAsyncioTestCase):
                                               "addresses": ["invite@example.test"]})
             self.assertEqual(invited.status, 200)
             self.assertEqual(len(transport.writes), 3)
+
+    async def test_fixture_mymeet_import_checks_calendar_before_fetch(self):
+        from aiohttp.test_utils import TestClient, TestServer
+        from neuroday_google_calendar import OwnedCalendar
+        from neuroday_mymeet_projection import MymeetFixture
+        from saas_demo import COOKIE, create_app
+        from test_neuroday_google_calendar import CalendarFixture, event
+
+        fixture = Workspace(self.workspace.path.with_name("mymeet.sqlite"))
+        fixture.initialize(allow_fixtures=True)
+        origin = "https://preview.example.test"
+        transport = CalendarFixture()
+        subject, calendar_id, _ = transport.identity
+        transport.events["owned-event"] = event("owned-event")
+        transport.events["foreign-event"] = event("foreign-event", organizer={"self": False})
+        primary = OwnedCalendar(transport, subject=subject, calendar_id=calendar_id)
+        calls = []
+
+        def fetch(meeting_id):
+            calls.append(meeting_id)
+            return {"followup_v2": {"templates": [{"entities": [{
+                "name": "tasks", "html_text": [{"id": "p1", "task": "Синтетическое поручение"}],
+            }]}]}}
+
+        meetings = {key: {"id": key, "calendarEventId": key + "-event", "name": "Тестовый протокол",
+                           "startTime": "2026-12-04T10:00:00Z"} for key in ("owned", "foreign")}
+        app = create_app(fixture, origin, deliver_code=lambda email, code: None,
+                         calendar_fixture={1: primary}, mymeet_fixture={1: MymeetFixture(subject, meetings, fetch)})
+        with fixture.connect(write=True) as db:
+            sessions = {account: fixture.issue_session(db, account) for account in (1, 2)}
+
+        def headers(account):
+            session = sessions[account]
+            return {"Host": "preview.example.test", "Origin": origin,
+                    "Cookie": f"{COOKIE}={session}", "X-CSRF-Token": fixture.session(session)[1]}
+
+        endpoint = "/api/fixture/mymeet/import"
+        async with TestClient(TestServer(app)) as client:
+            for actor, meeting, expected in ((2, "owned", 403), (1, "foreign", 409), (1, "missing", 404)):
+                response = await client.post(endpoint, headers=headers(actor),
+                                             json={"meetingId": meeting, "confirmed": True})
+                self.assertEqual(response.status, expected)
+            self.assertEqual(calls, [])
+            payload = {"meetingId": "owned", "confirmed": True}
+            first = await client.post(endpoint, headers=headers(1), json=payload)
+            repeat = await client.post(endpoint, headers=headers(1), json=payload)
+            self.assertEqual((await first.json())["tasks_created"], 1)
+            self.assertEqual((await repeat.json())["tasks_created"], 0)
+            for actor in (1, 2):
+                response = await client.get("/api/workspace", headers=headers(actor))
+                protocols = (await response.json())["protocols"]
+                self.assertEqual(len(protocols), 1 if actor == 1 else 0)

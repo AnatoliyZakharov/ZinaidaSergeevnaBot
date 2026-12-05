@@ -24,3 +24,5 @@
 !neuroday_google_calendar.py
 !neuroday_calendar_projection.py
 !neuroday_analytics.py
+!mymeet_payload.py
+!neuroday_mymeet_projection.py

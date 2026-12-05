@@ -22,6 +22,7 @@ class Schedule:
 
 SCHEDULES = {
     "morning": Schedule(8, weekdays_only=True, retry_safe=False),
+    "evening": Schedule(DAILY_HOUR, weekdays_only=False, retry_safe=False),
     "mymeet": Schedule(DAILY_HOUR, weekdays_only=False, retry_safe=True),
     "tasks": Schedule(DAILY_HOUR, weekdays_only=False, retry_safe=True),
 }
@@ -61,7 +62,7 @@ def _slot(schedule, now, zone):
     local = now.astimezone(zone)
     today = local.date()
     day = today if local.hour >= schedule.hour else today - timedelta(days=1)
-    if schedule.weekdays_only and (day != today or day.weekday() >= 5):
+    if (not schedule.retry_safe and day != today) or (schedule.weekdays_only and day.weekday() >= 5):
         return None  # an old schedule notification would describe the wrong day
     return day
 

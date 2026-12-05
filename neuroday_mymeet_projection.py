@@ -1,5 +1,7 @@
 """Transactional projection of authorized MYmeet protocols into the Web workspace."""
+from dataclasses import dataclass
 
+from mymeet_payload import explicit_google_event_id
 from demo_core import Rejected
 from neuroday_imports import _external_key, mymeet_protocol
 from my_tasks import reject_deferred_mymeet_mode
@@ -97,3 +99,23 @@ def project(workspace, account, verified_subject, meeting, owned_event, fetch_pr
             db.execute("INSERT INTO web_mymeet_task_source VALUES (?,?,?,?)", (space, key, task_key, item_id))
             imported += 1
         return {"id": protocol_id, "created": created, "tasks_created": imported}
+
+
+@dataclass(frozen=True)
+class MymeetFixture:
+    subject: str
+    meetings: dict
+    fetch_protocol: object
+
+    def import_protocol(self, workspace, account, calendar, meeting_id, *, guard):
+        workspace.require_fixture_writes()
+        if calendar.subject != self.subject:
+            raise Rejected(403, "Тестовые подключения принадлежат разным аккаунтам.")
+        meeting = self.meetings.get(meeting_id)
+        if not isinstance(meeting, dict) or meeting.get("id") != meeting_id:
+            raise Rejected(404, "Встреча не найдена в тестовом пространстве MYmeet.")
+        event_id = explicit_google_event_id(meeting)
+        if event_id is None:
+            raise Rejected(409, "Не найдена точная привязка к событию календаря.")
+        owned = calendar.owned_event(event_id)
+        return project(workspace, account, self.subject, meeting, owned, self.fetch_protocol, guard=guard)

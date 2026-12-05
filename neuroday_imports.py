@@ -8,6 +8,7 @@ import json
 from datetime import date, datetime, timezone
 
 from demo_core import Rejected
+from mymeet_payload import explicit_google_event_id, _extract_tasks, _meeting_ts_ms
 from my_tasks import ST_IN_WORK, ST_UNVERIFIED, reject_deferred_mymeet_mode
 
 
@@ -50,11 +51,10 @@ def mymeet_protocol(meeting, owned_event, fetch_protocol, *, assigned_only=False
     user's server-side connections. Missing or ambiguous ownership fails closed.
     """
     reject_deferred_mymeet_mode(assigned_only)
-    from mymeet_sync import _extract_gcal_event_id, _extract_tasks, _meeting_ts_ms
 
     if not isinstance(meeting, dict):
         raise Rejected(502, "MYmeet вернул встречу в неожиданном формате.")
-    event_id = _extract_gcal_event_id(meeting)
+    event_id = explicit_google_event_id(meeting)
     if (not event_id or not isinstance(owned_event, dict)
             or owned_event.get("id") != event_id or owned_event.get("status") == "cancelled"):
         return None

@@ -1,7 +1,6 @@
 """Loopback-only HTTPS prototype and offline Telegram command harness."""
 import argparse
 import asyncio
-import hashlib
 import hmac
 import json
 import re
@@ -19,6 +18,9 @@ from telegram.ext import CommandHandler
 
 import demo_otp
 import demo_workflows
+import neuroday_commands
+import neuroday_telegram_link
+import neuroday_calendar_projection
 import neuroday_preferences
 import neuroday_contacts
 import neuroday_google_tasks
@@ -81,10 +83,43 @@ def telegram_handlers(workspace):
             update_id=int(context.args[0]), title=" ".join(context.args[1:]))
         await update.effective_message.reply_text(json.dumps(result, ensure_ascii=False))
 
+    async def command_fixture(update, context):
+        if len(context.args) < 2:
+            raise Rejected(400, "Команда стенда: /assistant_fixture REQUEST_ID ТЕКСТ")
+        demo_workflows.prepare(workspace)
+        neuroday_preferences.prepare(workspace)
+        result = neuroday_commands.execute(workspace, update.effective_user.id,
+                                           " ".join(context.args[1:]), context.args[0])
+        await update.effective_message.reply_text(json.dumps(result, ensure_ascii=False))
+
+    async def confirm_fixture_link(update, context):
+        workspace.require_fixture_writes()
+        if len(context.args) != 1:
+            raise Rejected(400, "Команда стенда: /telegram_confirm КОД")
+        actor = update.effective_user.id
+        neuroday_telegram_link.confirm(workspace, bot_id=1, sender=actor, private_chat=actor,
+                                       code=context.args[0])
+        await update.effective_message.reply_text("Вернитесь в Web и завершите привязку.")
+
+    async def linked_command(update, context):
+        workspace.require_fixture_writes()
+        if len(context.args) < 2:
+            raise Rejected(400, "Команда стенда: /linked_assistant REQUEST_ID ТЕКСТ")
+        actor = update.effective_user.id
+        account, generation = neuroday_telegram_link.resolve_binding(workspace, bot_id=1, sender=actor, private_chat=actor)
+        guard = lambda db: neuroday_telegram_link.assert_binding(
+            db, account, bot_id=1, sender=actor, private_chat=actor, generation=generation)
+        result = neuroday_commands.execute(workspace, account, " ".join(context.args[1:]),
+                                           context.args[0], guard=guard)
+        await update.effective_message.reply_text(json.dumps(result, ensure_ascii=False))
+
     return {"web_link": CommandHandler("web_link", link), "task_status": CommandHandler("task_status", edit),
             "workday": CommandHandler("workday", workday), "contacts": CommandHandler("contacts", contacts),
             "add_contact": CommandHandler("add_contact", add_contact),
-            "forward_fixture": CommandHandler("forward_fixture", forward_fixture)}
+            "forward_fixture": CommandHandler("forward_fixture", forward_fixture),
+            "assistant_fixture": CommandHandler("assistant_fixture", command_fixture),
+            "telegram_confirm": CommandHandler("telegram_confirm", confirm_fixture_link),
+            "linked_assistant": CommandHandler("linked_assistant", linked_command)}
 
 
 async def demo_telegram(workspace, actor, text):
@@ -104,10 +139,13 @@ async def demo_telegram(workspace, actor, text):
     return replies[0]
 
 
-def create_app(workspace, origin, *, deliver_code=None, private_preview=False, integration_transport=None):
+def create_app(workspace, origin, *, deliver_code=None, private_preview=False, integration_transport=None, calendar_fixture=None, voice_fixture=None):
     if private_preview:
         workspace.require_private_preview()
     neuroday = private_preview or deliver_code is not None
+    fixture_channels = neuroday and workspace.fixture_writes_enabled()
+    if (calendar_fixture is not None or voice_fixture is not None) and not fixture_channels:
+        raise Rejected(403, "Имитатор интеграций требует отдельную SQLite для фикстур.")
     workspace.prepare_email_auth()
     if neuroday:
         demo_otp.prepare(workspace)
@@ -116,6 +154,10 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
         neuroday_preferences.prepare(workspace)
         neuroday_contacts.prepare(workspace)
         neuroday_task_ingest.prepare(workspace)
+    if fixture_channels:
+        neuroday_telegram_link.prepare(workspace)
+    if calendar_fixture is not None:
+        neuroday_calendar_projection.prepare(workspace)
     calendar = production_calendar.Calendar(Path(workspace.path).parent) if neuroday else None
     integrations = Integrations(workspace, origin, transport=integration_transport) if neuroday else None
     otp_key = secrets.token_bytes(32)
@@ -199,6 +241,8 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
         result = {"linked": True, "csrf": csrf, "name": name}
         if neuroday:
             result["assistant"] = demo_otp.assistant_profile(workspace, account)
+            if voice_fixture is not None:
+                result["voiceFixture"] = True
         return web.json_response(result)
 
     async def start(request):
@@ -291,24 +335,50 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
     async def assistant_command(request):
         account, _, _ = authenticate(request, mutation=True)
         data = await body(request)
-        command = demo_workflows.text(data.get("command"), maximum=200, required=True)
-        match = re.fullmatch(r"(?:создай|добавь) задачу[ :]+(.+)", command, flags=re.IGNORECASE)
-        if match:
-            request_id = data.get("requestId")
-            if not isinstance(request_id, str) or not re.fullmatch(r"[a-f0-9-]{36}", request_id):
-                raise Rejected(400, "Недопустимый идентификатор команды.")
-            receipt = (request_id, hashlib.sha256(command.encode()).hexdigest())
-            item_id = demo_workflows.task(workspace, account, "create", {"title": match.group(1)}, receipt=receipt)
-            return web.json_response({"created": item_id, "message": "Задача добавлена."})
-        if command.casefold() == "покажи задачи":
-            tasks = demo_workflows.snapshot(workspace, account)["tasks"]
-            count = sum(item["status"] == "В работе" for item in tasks)
-            return web.json_response({"message": f"Задач в работе: {count}."})
-        return web.json_response({"message": "Команда не выполнена. Доступны «Покажи задачи» и «Добавь задачу: название»."})
+        return web.json_response(neuroday_commands.execute(workspace, account, data.get("command"),
+                                                            data.get("requestId")))
+
+    async def fixture_telegram_link(request):
+        account, _, _ = authenticate(request, mutation=True)
+        session = request.cookies[COOKIE]
+        action = request.match_info.get("action")
+        if action == "start":
+            return web.json_response(neuroday_telegram_link.start(workspace, account, session, bot_id=1))
+        if action == "finish":
+            data = await body(request)
+            neuroday_telegram_link.finish(workspace, account, session, data.get("actor"))
+        if action == "disconnect":
+            neuroday_telegram_link.disconnect(workspace, account, session)
+        return web.json_response(neuroday_telegram_link.status(workspace, account, session))
+
+    async def fixture_voice(request):
+        account, _, _ = authenticate(request, mutation=True)
+        if request.content_type not in {"audio/ogg", "audio/webm"}:
+            raise Rejected(415, "Ожидается звуковая запись Ogg или WebM.")
+        size = request.content_length
+        if size is None or not 1 <= size <= 131072:
+            raise Rejected(413, "Запись должна быть короче и не превышать 128 КиБ.")
+        try:
+            recording = await asyncio.wait_for(request.content.readexactly(size), timeout=8)
+            transcript = await asyncio.wait_for(voice_fixture(recording, request.content_type), timeout=5)
+        except (TimeoutError, asyncio.IncompleteReadError):
+            raise Rejected(502, "Не удалось получить или распознать запись.") from None
+        current, _, _ = authenticate(request, mutation=True)
+        if current != account:
+            raise Rejected(403, "Сессия изменилась.")
+        return web.json_response({"transcript": demo_workflows.text(transcript, maximum=200, required=True)})
 
     async def workflow_snapshot(request):
         account, _, _ = authenticate(request)
-        return web.json_response(demo_workflows.snapshot(workspace, account))
+        result = demo_workflows.snapshot(workspace, account)
+        bound_calendar = calendar_fixture.get(account) if calendar_fixture is not None else None
+        if bound_calendar is not None:
+            prefs = neuroday_preferences.get(workspace, account)
+            result["schedule"].extend(neuroday_calendar_projection.items(
+                workspace, account, subject=bound_calendar.subject, calendar_id=bound_calendar.calendar_id,
+                display_timezone=prefs["timezone"]))
+            result["schedule"].sort(key=lambda item: item["starts_at"])
+        return web.json_response(result)
 
     async def workflow_command(request):
         data = await body(request)
@@ -439,6 +509,11 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
         app.router.add_get("/api/production-calendar", production_days)
         app.router.add_get("/api/calendar-settings", calendar_settings)
         app.router.add_post("/api/calendar-settings", calendar_settings)
+        if voice_fixture is not None:
+            app.router.add_post("/api/fixture/voice", fixture_voice)
+        if fixture_channels:
+            app.router.add_get("/api/fixture/telegram-link", fixture_telegram_link)
+            app.router.add_post("/api/fixture/telegram-link/{action:start|finish|disconnect}", fixture_telegram_link)
         app.router.add_get("/api/workspace", workflow_snapshot)
         app.router.add_post("/api/workspace/{action:meeting|create|edit|verify|delete|status}", workflow_command)
         for image_name in ("img.png", "imgWindowControl.svg", "imgWindowControl1.svg",

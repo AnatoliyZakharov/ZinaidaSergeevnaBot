@@ -1,0 +1,145 @@
+from datetime import datetime, timezone
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+
+from demo_core import Rejected, Workspace
+import demo_workflows
+import neuroday_preferences
+from neuroday_commands import execute
+from saas_demo import demo_telegram
+
+
+class SharedCommandTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.workspace = Workspace(Path(directory.name) / "workspace.sqlite")
+        self.workspace.initialize()
+        demo_workflows.prepare(self.workspace)
+        neuroday_preferences.prepare(self.workspace)
+
+    async def test_meeting_replay_is_shared_between_telegram_and_web(self):
+        request_id = "00000000-0000-4000-8000-000000000001"
+        command = "Добавь встречу: Встреча нейросекретаря; 2027-01-05 10:00; 10:30"
+        from_telegram = await demo_telegram(self.workspace, 1, f"/assistant_fixture {request_id} {command}")
+        result = execute(self.workspace, 1, command, request_id)
+        self.assertEqual(json.loads(from_telegram), result)
+        self.assertIn("Приглашения не отправлены", result["message"])
+        owned = demo_workflows.snapshot(self.workspace, 1)["schedule"]
+        foreign = demo_workflows.snapshot(self.workspace, 2)["schedule"]
+        self.assertEqual(sum(row["id"] == result["meeting"] for row in owned), 1)
+        self.assertFalse(any(row["id"] == result["meeting"] for row in foreign))
+        with self.assertRaises(Rejected):
+            execute(self.workspace, 1, command.replace("10:30", "11:30"), request_id)
+
+    def test_schedule_date_uses_account_zone_without_mutating_events(self):
+        before = demo_workflows.snapshot(self.workspace, 1)
+        instant = datetime(2026, 12, 5, 15, tzinfo=timezone.utc)
+        self.assertIn("2026-12-05", execute(self.workspace, 1, "Покажи расписание", now=instant)["message"])
+        neuroday_preferences.save(self.workspace, 1, {
+            "name": "Анна", "timezoneMode": "manual", "timezone": "Asia/Anadyr", "revision": 0,
+            "workStart": "09:00", "workEnd": "18:00",
+        }, "synthetic-session")
+        self.assertIn("2026-12-06", execute(self.workspace, 1, "Покажи расписание", now=instant)["message"])
+        self.assertEqual(demo_workflows.snapshot(self.workspace, 1), before)
+
+    async def test_fixture_web_link_runs_commands_in_selected_workspace(self):
+        from aiohttp.test_utils import TestClient, TestServer
+        from saas_demo import COOKIE, create_app
+
+        fixture = Workspace(self.workspace.path.with_name("linked.sqlite"))
+        fixture.initialize(allow_fixtures=True)
+        origin = "https://preview.example.test"
+        app = create_app(fixture, origin, deliver_code=lambda email, code: None)
+        with fixture.connect(write=True) as db:
+            session = fixture.issue_session(db, 2)
+        _, csrf, _ = fixture.session(session)
+        headers = {"Host": "preview.example.test", "Origin": origin,
+                   "Cookie": f"{COOKIE}={session}", "X-CSRF-Token": csrf}
+        base = "/api/fixture/telegram-link"
+        async with TestClient(TestServer(app)) as client:
+            response = await client.post(base + "/start", headers=headers)
+            self.assertEqual(response.status, 200)
+            code = (await response.json())["code"]
+            await demo_telegram(fixture, 1, "/telegram_confirm " + code)
+            response = await client.post(base + "/finish", headers=headers, json={"actor": "1"})
+            self.assertEqual(response.status, 200)
+            self.assertEqual((await response.json())["status"], "connected")
+            request = "/linked_assistant 00000000-0000-4000-8000-000000000001 Добавь задачу: Общая задача"
+            created = json.loads(await demo_telegram(fixture, 1, request))["created"]
+            response = await client.get("/api/workspace", headers=headers)
+            self.assertTrue(any(row["id"] == created for row in (await response.json())["tasks"]))
+            self.assertFalse(any(row["id"] == created for row in demo_workflows.snapshot(fixture, 1)["tasks"]))
+            from neuroday_telegram_link import assert_binding, resolve_binding
+            account, stale = resolve_binding(fixture, bot_id=1, sender=1, private_chat=1)
+            await client.post(base + "/disconnect", headers=headers)
+            with self.assertRaises(Rejected):
+                await demo_telegram(fixture, 1, request)
+            response = await client.post(base + "/start", headers=headers)
+            await demo_telegram(fixture, 1, "/telegram_confirm " + (await response.json())["code"])
+            await client.post(base + "/finish", headers=headers, json={"actor": "1"})
+            with fixture.connect() as db, self.assertRaises(Rejected):
+                assert_binding(db, account, bot_id=1, sender=1, private_chat=1, generation=stale)
+
+    async def test_voice_recognition_requires_fixture_and_does_not_execute_transcript(self):
+        from aiohttp.test_utils import TestClient, TestServer
+        from saas_demo import COOKIE, create_app
+
+        fixture = Workspace(self.workspace.path.with_name("voice.sqlite"))
+        fixture.initialize(allow_fixtures=True)
+        origin = "https://preview.example.test"
+        calls = []
+
+        async def transcribe(data, content_type):
+            calls.append((data, content_type))
+            return "Добавь задачу: Голос"
+
+        with self.assertRaises(Rejected):
+            create_app(self.workspace, origin, deliver_code=lambda email, code: None, voice_fixture=transcribe)
+        app = create_app(fixture, origin, deliver_code=lambda email, code: None, voice_fixture=transcribe)
+        with fixture.connect(write=True) as db:
+            session = fixture.issue_session(db, 1)
+        _, csrf, _ = fixture.session(session)
+        headers = {"Host": "preview.example.test", "Origin": origin,
+                   "Cookie": f"{COOKIE}={session}", "Content-Type": "audio/ogg"}
+        endpoint = "/api/fixture/voice"
+        async with TestClient(TestServer(app)) as client:
+            response = await client.post(endpoint, headers=headers, data=b"synthetic-ogg")
+            self.assertEqual(response.status, 403)
+            headers["X-CSRF-Token"] = csrf
+            response = await client.post(endpoint, headers=headers, data=b"synthetic-ogg")
+            self.assertEqual(response.status, 200)
+            self.assertEqual((await response.json())["transcript"], "Добавь задачу: Голос")
+            self.assertEqual(calls, [(b"synthetic-ogg", "audio/ogg")])
+            self.assertFalse(any(row["title"] == "Голос" for row in demo_workflows.snapshot(fixture, 1)["tasks"]))
+
+    async def test_authenticated_web_reads_only_bound_calendar_projection(self):
+        from aiohttp.test_utils import TestClient, TestServer
+        from neuroday_calendar_projection import refresh
+        from neuroday_google_calendar import OwnedCalendar
+        from saas_demo import COOKIE, create_app
+        from test_neuroday_google_calendar import CalendarFixture, event
+
+        fixture = Workspace(self.workspace.path.with_name("calendar.sqlite"))
+        fixture.initialize(allow_fixtures=True)
+        origin = "https://preview.example.test"
+        transport = CalendarFixture()
+        subject, calendar_id, _ = transport.identity
+        adapter = OwnedCalendar(transport, subject=subject, calendar_id=calendar_id)
+        transport.pages[(None, None)] = {"items": [event("projected")], "nextSyncToken": "first"}
+        app = create_app(fixture, origin, deliver_code=lambda email, code: None, calendar_fixture={1: adapter})
+        refresh(fixture, 1, adapter)
+        with fixture.connect(write=True) as db:
+            sessions = [fixture.issue_session(db, index) for index in (1, 2)]
+        async with TestClient(TestServer(app)) as client:
+            for index, session in enumerate(sessions):
+                headers = {"Host": "preview.example.test", "Cookie": f"{COOKIE}={session}"}
+                response = await client.get("/api/workspace", headers=headers)
+                schedule = (await response.json())["schedule"]
+                projected = [row for row in schedule if row.get("source") == "Google Calendar"]
+                self.assertEqual(len(projected), 1 if index == 0 else 0)
+                if projected:
+                    self.assertTrue(projected[0]["read_only"])
+                    self.assertTrue(projected[0]["canonical_start"].endswith("+00:00"))

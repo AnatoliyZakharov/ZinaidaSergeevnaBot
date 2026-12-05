@@ -216,7 +216,7 @@ function showMeetingEditor(item = null) {
 }
 
 function openMeeting(item) {
-  const ended = new Date(item.ends_at || item.starts_at) <= new Date();
+  const ended = new Date(!item.all_day && item.canonical_end || item.ends_at || item.starts_at) <= new Date();
   const content = [
     element("h3", item.title),
     element("p", [item.starts_at, item.ends_at].filter(Boolean).map(x => x.replace("T", " ")).join(" — ")),
@@ -228,7 +228,7 @@ function openMeeting(item) {
     content.push(row);
   }
   dialog(ended ? "Прошедшая встреча" : "Карточка встречи", content,
-         ended ? [] : [control("Редактировать", () => showMeetingEditor(item))]);
+         ended || item.read_only ? [] : [control("Редактировать", () => showMeetingEditor(item))]);
 }
 
 function showTaskEditor() {

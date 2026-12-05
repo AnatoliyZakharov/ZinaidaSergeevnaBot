@@ -19,3 +19,7 @@
 !neuroday_imports.py
 !neuroday_google_tasks.py
 !neuroday_tasks_sync.py
+!neuroday_commands.py
+!neuroday_telegram_link.py
+!neuroday_google_calendar.py
+!neuroday_calendar_projection.py

@@ -222,7 +222,7 @@ async function loadDay() {
     const day = fullDay.format(instant);
     byId("today-label").textContent = day.charAt(0).toUpperCase() + day.slice(1);
     if (typeof addProductionToday === "function") void addProductionToday(instant);
-    const upcoming = calendar.items.find((item) => new Date(item.starts_at) >= instant);
+    const upcoming = calendar.items.find((item) => new Date(!item.all_day && item.canonical_start || item.starts_at) >= instant);
     byId("next-meeting").textContent = upcoming
       ? eventTime.format(new Date(upcoming.starts_at)) + " · " + upcoming.title
       : "Предстоящих встреч нет.";
@@ -670,8 +670,8 @@ byId("assistant-dialog-form")?.addEventListener("submit", async event => {
     log.scrollTop = log.scrollHeight;
     pendingAssistantCommand = null;
     if (input.value.trim() === command) input.value = "";
-    if (result.created && state.section === "home") void loadDay();
-    if (result.created && state.section === "tasks") void loadRows();
+    if ((result.created || result.meeting) && state.section === "home") void loadDay();
+    if ((result.created && state.section === "tasks") || (result.meeting && state.section === "schedule")) void loadRows();
   } catch (error) {
     if (state.csrf === csrf) showNotice(error.message);
   } finally {

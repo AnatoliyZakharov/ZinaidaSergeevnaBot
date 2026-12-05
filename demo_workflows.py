@@ -30,6 +30,10 @@ def prepare(workspace):
             space INTEGER NOT NULL REFERENCES spaces(id), request_id TEXT NOT NULL,
             command_hash TEXT NOT NULL, task INTEGER REFERENCES tasks(id) ON DELETE SET NULL,
             PRIMARY KEY(space,request_id))""")
+        db.execute("""CREATE TABLE IF NOT EXISTS demo_assistant_meeting_requests (
+            space INTEGER NOT NULL REFERENCES spaces(id), request_id TEXT NOT NULL,
+            command_hash TEXT NOT NULL, meeting INTEGER REFERENCES schedule(id) ON DELETE SET NULL,
+            PRIMARY KEY(space,request_id))""")
         db.execute("""CREATE TABLE IF NOT EXISTS demo_fixtures_seeded (
             account INTEGER PRIMARY KEY REFERENCES accounts(id))""")
 
@@ -55,9 +59,11 @@ def parsed_date(value, *, timestamp=False):
     raise Rejected(400, "Введите корректную дату и время." if timestamp else "Введите корректную дату.")
 
 
-def snapshot(workspace, account):
+def snapshot(workspace, account, *, guard=None):
     with workspace.connect() as db:
         db.execute("BEGIN")
+        if guard is not None:
+            guard(db)
         space = workspace.actor(db, account)["space"]
         schedule = [dict(row) for row in db.execute("""
             SELECT s.id,s.title,s.starts_at,s.version,d.ends_at,d.attendees,d.venue,d.description,
@@ -91,7 +97,7 @@ def row_for_update(db, table, space, item_id, version):
     return row
 
 
-def meeting(workspace, account, data):
+def meeting(workspace, account, data, *, receipt=None, guard=None):
     title = text(data.get("title"), required=True)
     start, end = data.get("starts_at"), data.get("ends_at")
     if parsed_date(end, timestamp=True) <= parsed_date(start, timestamp=True):
@@ -99,7 +105,17 @@ def meeting(workspace, account, data):
     fields = [text(data.get(k, ""), maximum=1000) for k in ("attendees", "venue", "description")]
     item_id = data.get("id")
     with workspace.connect(write=True) as db:
+        if guard is not None:
+            guard(db)
         space = workspace.actor(db, account)["space"]
+        if receipt is not None:
+            request_id, command_hash = receipt
+            previous = db.execute("""SELECT meeting,command_hash FROM demo_assistant_meeting_requests
+                WHERE space=? AND request_id=?""", (space, request_id)).fetchone()
+            if previous is not None:
+                if previous["command_hash"] != command_hash or previous["meeting"] is None:
+                    raise Rejected(409, "Запрос уже обработан.")
+                return previous["meeting"]
         if item_id is None:
             visibility = data.get("visibility", "personal")
             if visibility not in ("personal", "work"):
@@ -120,12 +136,17 @@ def meeting(workspace, account, data):
         db.execute("""INSERT INTO demo_meeting_details VALUES(?,?,?,?,?)
             ON CONFLICT(event) DO UPDATE SET ends_at=excluded.ends_at,attendees=excluded.attendees,
             venue=excluded.venue,description=excluded.description""", (item_id, end, *fields))
+        if receipt is not None:
+            db.execute("INSERT INTO demo_assistant_meeting_requests VALUES (?,?,?,?)",
+                       (space, request_id, command_hash, item_id))
     return item_id
 
 
-def task(workspace, account, action, data, *, receipt=None):
+def task(workspace, account, action, data, *, receipt=None, guard=None):
     item_id = data.get("id")
     with workspace.connect(write=True) as db:
+        if guard is not None:
+            guard(db)
         space = workspace.actor(db, account)["space"]
         if receipt is not None:
             request_id, command_hash = receipt

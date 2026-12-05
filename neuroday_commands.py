@@ -1,0 +1,45 @@
+"""Shared workspace command execution without provider side effects."""
+from datetime import datetime
+import hashlib
+import re
+from zoneinfo import ZoneInfo
+
+from demo_core import Rejected
+import demo_workflows
+from my_tasks import ST_IN_WORK
+from neuroday_preferences import get
+
+TASK = re.compile(r"(?:создай|добавь) задачу[ :]+(.+)", re.IGNORECASE)
+MEETING = re.compile(r"(?:создай|добавь) встречу[ :]+([^;]+); *(\d{4}-\d{2}-\d{2} \d{2}:\d{2}); *(\d{2}:\d{2})",
+                     re.IGNORECASE)
+
+
+def execute(workspace, account, command, request_id=None, *, now=None, guard=None):
+    command = demo_workflows.text(command, maximum=200, required=True)
+    task = TASK.fullmatch(command)
+    meeting = MEETING.fullmatch(command)
+    if task or meeting:
+        if not isinstance(request_id, str) or not re.fullmatch(r"[a-f0-9-]{36}", request_id):
+            raise Rejected(400, "Недопустимый идентификатор команды.")
+        receipt = (request_id, hashlib.sha256(command.encode()).hexdigest())
+        if task:
+            item_id = demo_workflows.task(workspace, account, "create", {"title": task[1]}, receipt=receipt, guard=guard)
+            return {"created": item_id, "message": "Задача добавлена."}
+        title, start, end = meeting.groups()
+        start = start.replace(" ", "T")
+        end = start[:11] + end
+        item_id = demo_workflows.meeting(workspace, account,
+                                         {"title": title, "starts_at": start, "ends_at": end}, receipt=receipt, guard=guard)
+        return {"meeting": item_id, "message": "Встреча добавлена в Neuroday. Приглашения не отправлены."}
+    mode = command.casefold()
+    if mode == "покажи задачи":
+        count = sum(item["status"] == ST_IN_WORK for item in demo_workflows.snapshot(workspace, account, guard=guard)["tasks"])
+        return {"message": f"Задач в работе: {count}."}
+    if mode in {"покажи расписание", "расписание на сегодня"}:
+        zone = ZoneInfo(get(workspace, account)["timezone"])
+        today = (now or datetime.now(zone)).astimezone(zone).date().isoformat()
+        rows = [item for item in demo_workflows.snapshot(workspace, account, guard=guard)["schedule"]
+                if item["starts_at"][:10] == today]
+        return {"message": f"Встреч на {today}: {len(rows)}."}
+    return {"message": "Команда не выполнена. Доступны «Покажи задачи», «Покажи расписание», "
+                       "«Добавь задачу: название» и «Добавь встречу: название; дата время; окончание»."}

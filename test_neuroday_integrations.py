@@ -394,3 +394,39 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(Rejected):
             await self.integration.sync_google_tasks(1)
         self.assertEqual(self.integration.list(1)[1]["status"], "reauth_required")
+
+    async def test_calendar_read_uses_verified_connection_and_revocation_prevents_writes(self):
+        from test_neuroday_google_calendar import event
+
+        provider = "google-calendar"
+        self.google.scope = GOOGLE[provider][0] + " openid"
+        params, proof = self.begin(provider)
+        await self.integration.finish(proof, params["state"][0], "code")
+        with self.assertRaises(Rejected):
+            await self.integration.sync_google_calendar(1, self.session)
+
+        class Client:
+            def __init__(self):
+                self.calls = []
+                self.on_read = None
+
+            def get(self, target, token):
+                self.calls.append(target)
+                if self.on_read is not None:
+                    self.on_read()
+                return {"accessRole": "owner", "items": [event("bound-event")], "nextSyncToken": "first"}
+
+        client = Client()
+        env = {**self.env, "NEURODAY_GOOGLE_CALENDAR_READ_APPROVED": "1"}
+        with patch.dict(os.environ, env, clear=True):
+            self.integration = Integrations(self.workspace, ORIGIN, transport=self.google, calendar_client=client)
+        self.assertEqual(await self.integration.sync_google_calendar(1, self.session), {"events": 1})
+        original = self.integration.calendar_items(1, "Europe/Saratov")
+        self.assertEqual(len(original), 1)
+        self.assertEqual(self.integration.calendar_items(2, "Europe/Saratov"), [])
+        self.assertIsNotNone(self.integration.list(1)[0]["lastSync"])
+        client.on_read = lambda: self.workspace.logout(self.session)
+        with self.assertRaises(Rejected):
+            await self.integration.sync_google_calendar(1, self.session)
+        self.assertEqual(self.integration.calendar_items(1, "Europe/Saratov"), original)
+        self.assertTrue(all("/primary/events?" in url for url in client.calls))

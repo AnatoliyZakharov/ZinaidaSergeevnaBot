@@ -82,8 +82,7 @@ def check_integrations(page, origin):
     buttons = view.locator('button[data-action="connect"]:disabled')
     expect(buttons).to_have_count(4)
     expect(view.get_by_text("Доступ подтверждён", exact=True)).to_have_count(0)
-    expect(view.get_by_text("Синхронизация пока не реализована.")).to_have_count(1)
-    expect(view.get_by_text("Синхронизация выключена.")).to_have_count(1)
+    expect(view.get_by_text("Синхронизация выключена.")).to_have_count(2)
     expect(page.locator("#workspace-filters")).to_be_hidden()
 
     page.goto(origin + "/?section=integrations&google=failed")

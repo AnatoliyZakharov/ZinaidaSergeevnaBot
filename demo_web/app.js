@@ -441,14 +441,16 @@ async function changeIntegration(id, action, feedback) {
       location.assign(target.href);
       return;
     }
-    const message = action === "check" ? "Доступ подтверждён." : "Подключение в Neuroday отключено.";
+    const message = {check: "Доступ подтверждён.", sync: "Календарь обновлён.",
+      disconnect: "Подключение в Neuroday отключено."}[action];
     await loadIntegrations({ id, action, message }, result);
   } catch (error) {
     if (!integrationViewIsCurrent(version)) return;
     if (error.status === 401) {
       await integrationSessionExpired();
-    } else if (action === "check") {
-      await loadIntegrations({ id, action, message: "Ошибка проверки доступа. Попробуйте ещё раз." });
+    } else if (action === "check" || action === "sync") {
+      const message = action === "sync" ? "Не удалось обновить календарь." : "Ошибка проверки доступа. Попробуйте ещё раз.";
+      await loadIntegrations({ id, action, message });
     } else {
       showNotice(action === "connect" ? "Ошибка подключения. Попробуйте ещё раз." :
         "Ошибка отключения. Попробуйте ещё раз.", feedback);
@@ -479,14 +481,12 @@ function renderIntegrationCard(service, connection, result) {
   if (checked && Number.isFinite(checked.getTime())) {
     details.append(integrationElement("p", "integration-last-sync", `Последняя проверка: ${integrationDate.format(checked)}`));
   }
-  if (id === "google-tasks") {
+  if (id === "google-tasks" || id === "google-calendar") {
     const lastSync = connection?.lastSync && new Date(connection.lastSync);
     const message = lastSync && Number.isFinite(lastSync.getTime())
       ? `Последняя синхронизация: ${integrationDate.format(lastSync)}`
       : connection?.syncEnabled ? "Синхронизация ещё не выполнялась." : "Синхронизация выключена.";
     details.append(integrationElement("p", "integration-last-sync", message));
-  } else if (id === "google-calendar") {
-    details.append(integrationElement("p", "integration-last-sync", "Синхронизация пока не реализована."));
   }
   const actions = integrationElement("div", "integration-actions", "");
   const feedback = integrationElement("p", "integration-card-feedback", result?.message || "");
@@ -503,6 +503,7 @@ function renderIntegrationCard(service, connection, result) {
   };
   if (status === "connected") {
     addAction("check", "Проверить доступ");
+    if (id === "google-calendar" && connection.syncEnabled) addAction("sync", "Обновить календарь");
   } else {
     addAction("connect", status === "reauth_required" ? "Подключить заново" : "Подключить",
       status !== "disconnected" && status !== "reauth_required");

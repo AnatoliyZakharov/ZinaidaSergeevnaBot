@@ -15,6 +15,9 @@ from cryptography.fernet import Fernet, InvalidToken
 from demo_core import Rejected, digest
 import neuroday_google_tasks
 from neuroday_tasks_sync import complete_snapshot
+import neuroday_calendar_projection
+from neuroday_google_calendar import OwnedCalendar, ProviderError
+from neuroday_calendar_read_transport import CalendarReadTransport, VerifiedPrimary
 
 GOOGLE = {
     "google-calendar": (
@@ -84,7 +87,7 @@ class GoogleTransport:
 
 
 class Integrations:
-    def __init__(self, workspace, origin, *, transport=None):
+    def __init__(self, workspace, origin, *, transport=None, calendar_client=None):
         self.workspace = workspace
         self.callback = origin + CALLBACK
         self.client_id = os.environ.get("NEURODAY_GOOGLE_CLIENT_ID")
@@ -95,6 +98,10 @@ class Integrations:
         self.transport = transport or GoogleTransport()
         self.tasks_sync_enabled = bool(self.cipher and os.environ.get("NEURODAY_GOOGLE_TASKS_SYNC_APPROVED") == "1")
         self.tasks_sync_lock = asyncio.Lock()
+        self.calendar_read_enabled = bool(self.cipher and os.environ.get("NEURODAY_GOOGLE_CALENDAR_READ_APPROVED") == "1")
+        self.calendar_client = calendar_client
+        if self.calendar_read_enabled:
+            neuroday_calendar_projection.prepare(workspace)
         with workspace.connect(write=True) as db:
             db.execute("""CREATE TABLE IF NOT EXISTS web_google_state (
                 state TEXT PRIMARY KEY, account INTEGER NOT NULL REFERENCES accounts(id),
@@ -131,7 +138,8 @@ class Integrations:
             results.append({"id": provider, "status": status,
                             "lastChecked": row["last_checked"] if row and row["verified"] else None,
                             "lastSync": row["last_sync"] if row and row["verified"] else None,
-                            "syncEnabled": provider == "google-tasks" and self.tasks_sync_enabled})
+                            "syncEnabled": (provider == "google-tasks" and self.tasks_sync_enabled)
+                            or (provider == "google-calendar" and self.calendar_read_enabled)})
         return results
 
     def start(self, account, provider, session):
@@ -271,6 +279,67 @@ class Integrations:
                                  digest(session), account, int(time.time())))
             if not result.rowcount:
                 raise Rejected(409, "Подключение изменилось. Повторите запрос.")
+
+    def _active_calendar(self, account):
+        with self.workspace.connect() as db:
+            return db.execute("""SELECT revision,refresh,subject FROM web_google_connections
+                WHERE account=? AND provider='google-calendar' AND subject IS NOT NULL AND retry=0""",
+                              (account,)).fetchone()
+
+    def calendar_items(self, account, display_timezone):
+        if not self.calendar_read_enabled:
+            return []
+        row = self._active_calendar(account)
+        if row is None:
+            return []
+        return neuroday_calendar_projection.items(self.workspace, account,
+            subject=self.decrypt(row["subject"]), calendar_id="primary", display_timezone=display_timezone)
+
+    async def sync_google_calendar(self, account, session):
+        if not self.calendar_read_enabled:
+            raise Rejected(503, "Чтение Google Calendar выключено.")
+        row = self._active_calendar(account)
+        if row is None:
+            raise Rejected(409, "Сначала подключите Google Calendar.")
+        try:
+            payload = await self.exchange({"grant_type": "refresh_token",
+                                           "refresh_token": self.decrypt(row["refresh"])})
+            if "scope" in payload and set(str(payload["scope"]).split()) != google_scopes("google-calendar"):
+                raise Rejected(409, "Разрешения Google изменились.")
+            access = self.token(payload, "access_token")
+            subject = await self.verified_subject(access)
+            if subject != self.decrypt(row["subject"]):
+                raise SubjectMismatch()
+        except Rejected as error:
+            if error.status == 409:
+                self.update_check(account, "google-calendar", row["revision"], session, retry=1)
+            raise
+        adapter = OwnedCalendar(CalendarReadTransport(
+            lambda: VerifiedPrimary(subject, "primary", access, owns_primary=True),
+            subject=subject, calendar_id="primary", enabled=True, client=self.calendar_client,
+        ), subject=subject, calendar_id="primary")
+
+        def guard(db):
+            active = db.execute("""SELECT 1 FROM web_google_connections g JOIN sessions s ON s.account=g.account
+                WHERE g.account=? AND g.provider='google-calendar' AND g.revision=? AND g.retry=0
+                AND s.token=? AND s.expires>?""",
+                                (account, row["revision"], digest(session), int(time.time()))).fetchone()
+            if active is None:
+                raise Rejected(409, "Сессия или подключение Google Calendar изменилось.")
+            replacement = (self.cipher.encrypt(self.token(payload, "refresh_token").encode())
+                           if "refresh_token" in payload else None)
+            db.execute("""UPDATE web_google_connections SET refresh=COALESCE(?,refresh),revision=?,last_sync=?
+                WHERE account=? AND provider='google-calendar'""",
+                       (replacement, secrets.token_hex(16), timestamp(), account))
+
+        try:
+            return await asyncio.to_thread(neuroday_calendar_projection.refresh, self.workspace, account,
+                                           adapter, guard=guard)
+        except ProviderError as error:
+            if error.status == 401:
+                self.update_check(account, "google-calendar", row["revision"], session, retry=1)
+                raise Rejected(409, "Подключите Google Calendar повторно.") from None
+            raise Rejected(502, "Не удалось обновить Google Calendar.") from None
 
     async def sync_google_tasks(self, account):
         """Read a full provider snapshot and atomically recheck the account binding before import."""

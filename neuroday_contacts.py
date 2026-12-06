@@ -91,11 +91,14 @@ def create_contact(workspace, account, payload):
     fields = _contact_fields(payload)
     with workspace.connect(write=True) as db:
         space = workspace.actor(db, account)["space"]
-        result = db.execute(f"""INSERT INTO web_contacts(space, first_name, last_name, email,
-            phone, telegram, name_key, first_key, last_key, email_key, search_key)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?) RETURNING {PUBLIC_COLUMNS}""", (space, *fields))
-        return dict(result.fetchone())
+        return insert_contact(db, space, fields)
 
+
+def insert_contact(db, space, fields):
+    result = db.execute(f"""INSERT INTO web_contacts(space, first_name, last_name, email,
+        phone, telegram, name_key, first_key, last_key, email_key, search_key)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?) RETURNING {PUBLIC_COLUMNS}""", (space, *fields))
+    return dict(result.fetchone())
 
 def _require_current(db, space, contact_id, version):
     if (type(contact_id) is not int or not 1 <= contact_id < 2**63

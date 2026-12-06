@@ -485,6 +485,10 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
                 workspace, account, subject=bound_calendar.subject, calendar_id=bound_calendar.calendar_id,
                 display_timezone=prefs["timezone"]))
             result["schedule"].sort(key=lambda item: item["starts_at"])
+        elif integrations.calendar_read_enabled:
+            prefs = neuroday_preferences.get(workspace, account)
+            result["schedule"].extend(integrations.calendar_items(account, prefs["timezone"]))
+            result["schedule"].sort(key=lambda item: item["starts_at"])
         return web.json_response(result)
 
     async def workflow_command(request):
@@ -513,6 +517,10 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
             return response
         if action == "check":
             await integrations.check(account, provider, request.cookies[COOKIE])
+        elif action == "sync":
+            if provider != "google-calendar":
+                raise Rejected(404, "Операция недоступна.")
+            await integrations.sync_google_calendar(account, request.cookies[COOKIE])
         else:
             integrations.disconnect(account, provider)
         return web.json_response({"integrations": integrations.list(account)})
@@ -615,7 +623,7 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
         app.router.add_get("/production-calendar.js", asset("production-calendar.js"))
         app.router.add_get(CALLBACK, integration_callback, allow_head=False)
         app.router.add_get("/api/integrations", integration_list)
-        app.router.add_post("/api/integrations/{provider}/{action:connect|check|disconnect}", integration_action)
+        app.router.add_post("/api/integrations/{provider}/{action:connect|check|sync|disconnect}", integration_action)
         app.router.add_get("/api/production-calendar", production_days)
         app.router.add_get("/api/calendar-settings", calendar_settings)
         app.router.add_post("/api/calendar-settings", calendar_settings)

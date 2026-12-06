@@ -164,3 +164,9 @@
 .assistant-dialog .assistant-message { background: white; margin-top: .55rem; }
 .assistant-dialog .assistant-message button { padding: .3rem; border: 0; }
 .assistant-dialog img { display: block; }
+
+.assistant-user-turn strong, .assistant-reply-turn strong { display: block; font-size: .82rem; }
+.assistant-user-turn strong { color: var(--muted); font-weight: normal; }
+.assistant-user-turn span, .assistant-reply-turn span { display: block; margin-top: .25rem; }
+.assistant-user-turn span { background: color-mix(in srgb, currentColor 11%, transparent); border-radius: .5rem; padding: .5rem .65rem; }
+#assistant-command-status { font-size: .875rem; color: var(--muted); margin: .25rem 0 .5rem; }

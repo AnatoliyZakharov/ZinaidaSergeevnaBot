@@ -649,6 +649,7 @@ function clearAssistantDialog() {
   empty.hidden = false;
   log.replaceChildren(empty);
   byId("assistant-dialog-form").reset();
+  showNotice("", byId("assistant-command-status"));
 }
 
 byId("assistant-dialog-form")?.addEventListener("submit", async event => {
@@ -660,6 +661,8 @@ byId("assistant-dialog-form")?.addEventListener("submit", async event => {
   const command = input.value.trim();
   if (!command || !csrf || button.disabled) return;
   button.disabled = true;
+  const status = byId("assistant-command-status");
+  showNotice("Выполняю команду…", status);
   if (pendingAssistantCommand?.command !== command) {
     pendingAssistantCommand = {command, requestId: crypto.randomUUID()};
   }
@@ -672,17 +675,23 @@ byId("assistant-dialog-form")?.addEventListener("submit", async event => {
     byId("assistant-dialog-empty").hidden = true;
     for (const [label, value] of [["Вы", command], ["Зиночка", result.message]]) {
       const row = document.createElement("p");
-      row.textContent = label + ": " + value;
+      row.className = label === "Вы" ? "assistant-user-turn" : "assistant-reply-turn";
+      const speaker = document.createElement("strong");
+      speaker.textContent = label;
+      const message = document.createElement("span");
+      message.textContent = value;
+      row.append(speaker, message);
       log.append(row);
     }
     while (log.childElementCount > 41) log.children[1].remove();
     log.scrollTop = log.scrollHeight;
     pendingAssistantCommand = null;
+    showNotice("", status);
     if (input.value.trim() === command) input.value = "";
     if ((result.created || result.meeting) && state.section === "home") void loadDay();
     if ((result.created && state.section === "tasks") || (result.meeting && state.section === "schedule")) void loadRows();
   } catch (error) {
-    if (state.csrf === csrf) showNotice(error.message);
+    if (state.csrf === csrf) showNotice(error.message, status);
   } finally {
     button.disabled = false;
   }

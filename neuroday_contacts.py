@@ -42,6 +42,41 @@ def prepare(workspace):
                 db.execute(f"ALTER TABLE web_contacts ADD COLUMN {column} {definition}")
         db.execute("""CREATE INDEX IF NOT EXISTS web_contacts_space_name
             ON web_contacts(space, name_key, id)""")
+        db.execute("""CREATE TABLE IF NOT EXISTS web_birthday_greetings (
+            contact INTEGER PRIMARY KEY REFERENCES web_contacts(id) ON DELETE CASCADE,
+            day TEXT NOT NULL)""")
+
+
+def birthdays(workspace, account):
+    with workspace.connect() as db:
+        space = workspace.actor(db, account)["space"]
+        return [dict(row) for row in db.execute("""SELECT c.id,first_name,last_name,
+            birth_day,birth_month,category AS visibility,g.day AS greeted
+            FROM web_contacts c LEFT JOIN web_birthday_greetings g ON g.contact=c.id
+            WHERE c.space=? AND c.birth_day IS NOT NULL AND c.birth_month IS NOT NULL
+            ORDER BY name_key,c.id""", (space,))]
+
+
+def set_greeting(workspace, account, contact_id, day, greeted):
+    try:
+        occurrence = date.fromisoformat(day)
+        if occurrence.isoformat() != day or type(greeted) is not bool:
+            raise ValueError
+    except (ValueError, TypeError):
+        raise Rejected(400, "Укажите дату и отметку поздравления.") from None
+    with workspace.connect(write=True) as db:
+        space = workspace.actor(db, account)["space"]
+        contact = db.execute("SELECT birth_day,birth_month FROM web_contacts WHERE space=? AND id=?",
+                             (space, contact_id)).fetchone()
+        if contact is None:
+            raise Rejected(404, "Контакт не найден.")
+        if (occurrence.day, occurrence.month) != tuple(contact):
+            raise Rejected(409, "Дата рождения контакта изменилась.")
+        if greeted:
+            db.execute("INSERT INTO web_birthday_greetings VALUES (?,?) ON CONFLICT(contact) DO UPDATE SET day=excluded.day",
+                       (contact_id, day))
+        else:
+            db.execute("DELETE FROM web_birthday_greetings WHERE contact=? AND day=?", (contact_id, day))
 
 
 def _key(value):

@@ -568,7 +568,7 @@ async function loadWorkflowSection(section, version) {
     const data = await request("/api/workspace");
     if (version !== state.loadVersion || section !== state.section) return;
     workflow.data = data;
-    if (section === "schedule") renderCalendar(data.schedule);
+    if (section === "schedule") renderCalendar(data.schedule, data.birthdays);
     else if (section === "tasks") renderTasks();
     else renderProtocols();
   } catch (error) {

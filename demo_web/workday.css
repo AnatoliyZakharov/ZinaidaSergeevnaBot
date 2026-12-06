@@ -174,3 +174,12 @@
 .contacts-profile-row fieldset { display: inline-flex; flex-wrap: wrap; gap: .5rem; border: 0; margin: .25rem .75rem .25rem 0; padding: 0; }
 .contacts-profile-row label { display: inline-flex; gap: .25rem; align-items: center; }
 .contacts-profile-row input[type="number"] { width: 5rem; min-width: 0; }
+
+#day-birthday-list li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .4rem; }
+#day-birthday-list label { display: inline-flex; gap: .3rem; align-items: center; }
+.calendar-grid.calendar-has-birthdays section {
+  grid-template-rows: var(--calendar-header-height) 2.4rem repeat(var(--calendar-slots, 40), minmax(12px, auto));
+  background-position: 0 calc(var(--calendar-header-height) + 2.4rem);
+}
+.calendar-birthdays { grid-row: 2; overflow-y: auto; background: color-mix(in srgb, currentColor 8%, transparent); }
+.calendar-grid .calendar-birthdays button { margin: .1rem; padding: .2rem; font-size: .75rem; background: transparent; }

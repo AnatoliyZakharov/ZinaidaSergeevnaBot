@@ -507,6 +507,7 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
     async def workflow_snapshot(request):
         account, _, _ = authenticate(request)
         result = demo_workflows.snapshot(workspace, account)
+        result["birthdays"] = neuroday_contacts.birthdays(workspace, account)
         bound_calendar = calendar_fixture.get(account) if calendar_fixture is not None else None
         if bound_calendar is not None:
             prefs = neuroday_preferences.get(workspace, account)
@@ -583,6 +584,13 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
                 workspace, account, request.query.get("q", ""))})
         return web.json_response({"contact": neuroday_contacts.create_contact(workspace, account, await body(request))})
 
+    async def birthday_greeting(request):
+        account, _, _ = authenticate(request, mutation=True)
+        data = await body(request)
+        neuroday_contacts.set_greeting(workspace, account, int(request.match_info["contact_id"]),
+                                       data.get("day"), data.get("greeted"))
+        return web.json_response({"ok": True})
+
     async def contact_item(request):
         account, _, _ = authenticate(request, mutation=True)
         payload = await body(request)
@@ -648,6 +656,7 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
         app.router.add_get("/contacts.css", asset("contacts.css"))
         app.router.add_get("/api/contacts", contact_collection)
         app.router.add_post("/api/contacts", contact_collection)
+        app.router.add_post(r"/api/contacts/{contact_id:" + ID_RE + "}/birthday-greeting", birthday_greeting)
         app.router.add_patch(r"/api/contacts/{contact_id:" + ID_RE + "}", contact_item)
         app.router.add_delete(r"/api/contacts/{contact_id:" + ID_RE + "}", contact_item)
         app.router.add_get("/api/preferences", workspace_preferences)

@@ -126,6 +126,7 @@
         <div class="space-filters" id="workspace-filters" role="group" aria-label="Пространство">
           <label class="inline-check"><input id="space-work" type="checkbox" checked>Рабочее</label>
           <label class="inline-check"><input id="space-personal" type="checkbox" checked>Личное</label>
+          <label class="inline-check" id="show-birthdays-label" hidden><input id="show-birthdays" type="checkbox" checked>Дни рождения</label>
         </div>
         <div class="workspace-title">
           <h1 id="workspace-heading">Мой день</h1>
@@ -135,6 +136,10 @@
       </div>
       <div id="day-overview">
         <p id="production-today" hidden></p>
+        <section class="day-card" id="day-birthdays" hidden>
+          <h2>Дни рождения сегодня</h2>
+          <ul id="day-birthday-list" class="day-list"></ul>
+        </section>
         <section class="day-card">
           <h2>Расписание дня</h2>
           <ul id="day-events" class="day-list"></ul>
@@ -260,6 +265,11 @@
       </aside>
     </section>
   </main>
+  <dialog id="birthday-dialog" aria-labelledby="birthday-title">
+    <h2 id="birthday-title">День рождения</h2>
+    <p id="birthday-details"></p>
+    <form method="dialog"><button>Закрыть</button></form>
+  </dialog>
   <dialog id="workflow-dialog" aria-labelledby="workflow-dialog-title">
     <form id="workflow-form">
       <h2 id="workflow-dialog-title"></h2>

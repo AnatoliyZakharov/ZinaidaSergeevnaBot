@@ -86,3 +86,16 @@ class ContactsTests(unittest.TestCase):
             contacts.update_contact(self.workspace, 1, contact["id"], 2, {**changes, "birth_year": 2025})
         self.assertEqual(contacts.list_contacts(self.workspace, 1), [edited])
         self.assertEqual(contacts.list_contacts(self.workspace, 2), [])
+
+    def test_birthday_projection_and_greetings_are_scoped(self):
+        contact = self.add(birth_day=29, birth_month=2, birth_year=2000, category="work")
+        projected, = contacts.birthdays(self.workspace, 1)
+        self.assertNotIn("birth_year", projected)
+        self.assertNotIn("email", projected)
+        self.assertEqual(contacts.birthdays(self.workspace, 2), [])
+        with self.assertRaises(Rejected):
+            contacts.set_greeting(self.workspace, 2, contact["id"], "2028-02-29", True)
+        contacts.set_greeting(self.workspace, 1, contact["id"], "2028-02-29", True)
+        self.assertEqual(contacts.birthdays(self.workspace, 1)[0]["greeted"], "2028-02-29")
+        contacts.set_greeting(self.workspace, 1, contact["id"], "2028-02-29", False)
+        self.assertIsNone(contacts.birthdays(self.workspace, 1)[0]["greeted"])

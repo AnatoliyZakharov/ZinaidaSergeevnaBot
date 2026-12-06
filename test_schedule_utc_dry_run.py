@@ -94,6 +94,10 @@ class ScheduleUtcDryRunTests(unittest.TestCase):
             apply_fixture(self.workspace, {1: "Europe/Moscow"}, plan_hash)
         self.assertEqual(apply_fixture(self.workspace, zones, plan_hash), 1)
         self.assertEqual(apply_fixture(self.workspace, zones, plan_hash), 1)
+        alternate = {1: "Europe/Moscow"}
+        alternate_hash = plan(self.path, alternate)["source_fingerprint"]
+        with self.assertRaises(Rejected):
+            apply_fixture(self.workspace, alternate, alternate_hash)
         row, = snapshot(self.workspace, 1)["schedule"]
         self.assertEqual((row["id"], row["starts_at"], row["canonical_start"]),
                          (item, "2026-12-05T00:15", "2026-12-04T20:15+00:00"))

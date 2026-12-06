@@ -121,9 +121,17 @@ def apply_fixture(workspace: Workspace, zones, expected_fingerprint):
             event INTEGER PRIMARY KEY REFERENCES schedule(id) ON DELETE CASCADE,
             source_version INTEGER NOT NULL, zone TEXT NOT NULL,
             starts_at TEXT NOT NULL, ends_at TEXT NOT NULL)""")
+        existing = {row[0]: tuple(row[1:]) for row in db.execute(
+            "SELECT event,source_version,zone,starts_at,ends_at FROM demo_schedule_utc"
+        )}
+        rows = [(row["id"], row["version"], row["zone"], row["starts_at_utc"], row["ends_at_utc"])
+                for row in result["planned"]]
+        for event, version, zone, start, end in rows:
+            previous = existing.get(event)
+            if previous is not None and previous[0] == version and previous != (version, zone, start, end):
+                raise Rejected(409, "Для этой версии встречи уже подтверждено другое время UTC.")
         db.executemany("""INSERT INTO demo_schedule_utc VALUES (?,?,?,?,?)
             ON CONFLICT(event) DO UPDATE SET source_version=excluded.source_version,
             zone=excluded.zone,starts_at=excluded.starts_at,ends_at=excluded.ends_at""",
-            ((row["id"], row["version"], row["zone"], row["starts_at_utc"], row["ends_at_utc"])
-             for row in result["planned"]))
+            rows)
         return len(result["planned"])

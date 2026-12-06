@@ -5,6 +5,7 @@ from tempfile import TemporaryDirectory
 from demo_core import Rejected, Workspace
 import neuroday_google_tasks
 from staging import migrate_legacy_contacts, migrate_legacy_google_tasks, migrate_legacy_protocol_tasks
+from staging import schedule_utc_dry_run
 from staging.backup import copy_workspace
 
 
@@ -25,7 +26,8 @@ def publish_fixture_candidate(source: Workspace, destination, steps):
     return results
 
 
-def rehearse_legacy_workspace(source, destination, legacy, bindings, google_subjects, protocol_targets):
+def rehearse_legacy_workspace(source, destination, legacy, bindings, google_subjects, protocol_targets,
+                              *, historical_zones=None):
     """Apply the supported legacy sources as a single offline rehearsal."""
     source.require_fixture_writes()
     if google_subjects.keys() - bindings.keys():
@@ -44,9 +46,16 @@ def rehearse_legacy_workspace(source, destination, legacy, bindings, google_subj
             or incoming["issues"].get("other_sources", 0) != google["planned"]):
         raise Rejected(409, "В источнике есть типы задач без сценария переноса.")
 
+    schedule = None
+    if historical_zones is not None:
+        historical_zones = dict(historical_zones)
+        schedule = schedule_utc_dry_run.plan(source.path, historical_zones)
+        if schedule["blocked"]:
+            raise Rejected(409, "Историческим встречам требуется ручное сопоставление времени.")
+
     def apply(candidate):
         neuroday_google_tasks.prepare(candidate)
-        return {
+        report = {
             "contacts": migrate_legacy_contacts.apply_fixture(candidate, legacy, bindings, contacts["fingerprint"]),
             "googleTasks": migrate_legacy_google_tasks.apply_fixture(
                 candidate, legacy, google_bindings, google["fingerprint"],
@@ -55,6 +64,11 @@ def rehearse_legacy_workspace(source, destination, legacy, bindings, google_subj
                 candidate, legacy, bindings, protocol_targets, incoming["fingerprint"],
             ),
         }
+        if schedule is not None:
+            report["historicalSchedule"] = schedule_utc_dry_run.apply_fixture(
+                candidate, historical_zones, schedule["source_fingerprint"],
+            )
+        return report
 
     result, = publish_fixture_candidate(source, destination, [apply])
     return result

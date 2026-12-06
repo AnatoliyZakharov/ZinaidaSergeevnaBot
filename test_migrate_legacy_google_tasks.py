@@ -54,14 +54,23 @@ class LegacyGoogleTasksMigrationTests(unittest.TestCase):
             db.execute("CREATE TABLE contacts(telegram_id, name_lower, display_name, email)")
             db.execute("INSERT INTO contacts VALUES (51,'tester','Tester','tester@example.test')")
         self.put(source="telegram", source_key="tg:" + "3" * 32, origin="Telegram — Tester")
+        with self.target.connect(write=True) as db:
+            db.execute("DELETE FROM schedule")
+        flow.meeting(self.target, 1, {
+            "title": "Синтетическая встреча", "starts_at": "2026-12-05T00:15", "ends_at": "2026-12-05T01:15",
+        })
         candidate = self.source.with_name("candidate.sqlite")
         original = self.target.path.read_bytes()
         reports = rehearse_legacy_workspace(
             self.target, candidate, self.source, {51: 1}, {51: "verified-synthetic-subject"}, {},
+            historical_zones={1: "Europe/Saratov"},
         )
+        self.assertEqual(reports.pop("historicalSchedule"), 1)
         self.assertTrue(all(report["created"] == 1 for report in reports.values()))
         workspace = Workspace(candidate)
         self.assertEqual(list_contacts(workspace, 1)[0]["first_name"], "Tester")
+        meeting, = flow.snapshot(workspace, 1)["schedule"]
+        self.assertEqual(meeting["canonical_start"], "2026-12-04T20:15+00:00")
         self.assertTrue({"Telegram", "Google Tasks"} <= {row["source"] for row in flow.snapshot(workspace, 1)["tasks"]})
         self.assertEqual(self.target.path.read_bytes(), original)
         self.put(source="unrecognized")

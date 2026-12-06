@@ -306,6 +306,10 @@ def check_workspace_tools(page, origin):
     contacts.locator('input[name="first_name"]').fill("Тест")
     contacts.locator('input[name="last_name"]').fill("Контакт")
     contacts.locator('input[name="email"]').fill("contact@example.test")
+    contacts.locator('input[name="birth_day"]').fill("29")
+    contacts.locator('input[name="birth_month"]').fill("2")
+    contacts.locator('input[name="category"][value="work"]').check()
+
     contacts.get_by_role("button", name="Сохранить контакт").click()
     expect(contacts.get_by_text("contact@example.test", exact=True)).to_be_visible()
     contacts.get_by_role("searchbox").fill("no-such-contact")

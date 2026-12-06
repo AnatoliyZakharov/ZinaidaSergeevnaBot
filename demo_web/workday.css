@@ -170,3 +170,7 @@
 .assistant-user-turn span, .assistant-reply-turn span { display: block; margin-top: .25rem; }
 .assistant-user-turn span { background: color-mix(in srgb, currentColor 11%, transparent); border-radius: .5rem; padding: .5rem .65rem; }
 #assistant-command-status { font-size: .875rem; color: var(--muted); margin: .25rem 0 .5rem; }
+
+.contacts-profile-row fieldset { display: inline-flex; flex-wrap: wrap; gap: .5rem; border: 0; margin: .25rem .75rem .25rem 0; padding: 0; }
+.contacts-profile-row label { display: inline-flex; gap: .25rem; align-items: center; }
+.contacts-profile-row input[type="number"] { width: 5rem; min-width: 0; }

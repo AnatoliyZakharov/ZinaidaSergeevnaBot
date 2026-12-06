@@ -354,6 +354,38 @@ def check_workspace_tools(page, origin):
     expect(contacts.get_by_text("contact@example.test", exact=True)).to_be_visible()
 
 
+def check_large_day_on_mobile(page, origin):
+    page.locator("#home-tab").click()
+    response = page.request.get(origin + "/api/workspace")
+    assert response.ok
+    data = response.json()
+    start = datetime.now().replace(hour=9, minute=0, second=0, microsecond=0)
+    data["schedule"] = [
+        {"id": 1000 + index, "starts_at": (start + timedelta(minutes=30 * index)).isoformat(),
+         "title": f"Встреча нагрузки {index + 1}", "visibility": "personal"}
+        for index in range(12)
+    ]
+    data["tasks"] = [
+        {"id": 2000 + index, "title": f"Задача нагрузки {index + 1}", "visibility": "personal",
+         "status": "В работе"}
+        for index in range(20)
+    ]
+    page.route("**/api/workspace", lambda route: route.fulfill(json=data))
+    try:
+        page.set_viewport_size({"width": 390, "height": 844})
+        page.reload()
+        events = page.locator("#day-events")
+        tasks = page.locator("#day-tasks")
+        expect(events.locator("li")).to_have_count(12)
+        expect(tasks.locator("li")).to_have_count(20)
+        assert events.evaluate("el => el.scrollHeight <= el.clientHeight + 1")
+        assert tasks.evaluate("el => el.scrollHeight > el.clientHeight")
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    finally:
+        page.unroute("**/api/workspace")
+        page.set_viewport_size({"width": 1648, "height": 928})
+
+
 def check(browser, origin, mailbox):
     page = browser.new_page(ignore_https_errors=True, viewport={"width": 1648, "height": 928})
     page.goto(origin)
@@ -449,6 +481,7 @@ def check(browser, origin, mailbox):
         checkbox.uncheck()
     assert reopened.value.status == 200
     expect(checkbox).not_to_be_checked()
+    check_large_day_on_mobile(page, origin)
     check_production_calendar(page, origin)
 
 

@@ -30,11 +30,23 @@ domain=${NEURODAY_DOMAIN:-}
 previous= previous_domain=
 [[ ! -f active-release ]] || read -r previous previous_domain < active-release
 [[ -z "$previous" || "$previous" =~ ^[0-9a-f]{40}$ ]]
+if [[ -n "$domain" ]]; then
+  [[ "$domain" == test.neuroday.online && "$previous_domain" == "$domain" ]]
+  [[ -n "$previous" && "$previous" != "$release" && -f runtime/data/workspace.sqlite ]]
+fi
 if [[ -n "$previous" ]]; then
   stamp=$(date -u +%Y%m%dT%H%M%SZ)
   backup="/data/pre-update-$stamp.sqlite"
   recovered="/data/pre-update-$stamp-restored.sqlite"
   compose "$previous" "$previous_domain" config --quiet
+  if [[ -n "$domain" ]]; then
+    prior_container=$(compose "$previous" "$previous_domain" ps -q workspace)
+    [[ -n "$prior_container" ]]
+    prior_tag="neuroday-web-test:$previous"
+    running_image=$(sudo docker inspect --type container --format '{{.Image}}' "$prior_container")
+    rollback_image=$(sudo docker image inspect --format '{{.Id}}' "$prior_tag")
+    [[ "$running_image" == "$rollback_image" ]]
+  fi
   compose "$previous" "$previous_domain" exec -T workspace python -m staging.backup backup /data/workspace.sqlite "$backup"
   compose "$previous" "$previous_domain" exec -T workspace python -m staging.backup restore "$backup" "$recovered"
   compose "$previous" "$previous_domain" exec -T workspace python -c '
@@ -50,11 +62,35 @@ create_app(Workspace(sys.argv[1]), "https://" + (domain or "127.0.0.1:8460"),
 ' "$recovered" "$previous_domain"
 fi
 compose "$release" "$domain" build workspace
+if [[ -n "$domain" ]]; then
+  # Prove the existing image can reopen a copy initialized by the candidate.
+  # Use an independently restored copy. The live path is never passed to either probe.
+  for revision in "$release" "$previous"; do
+    compose "$revision" "$domain" run --rm --no-deps -T --entrypoint python workspace -c '
+import sys
+from demo_core import Workspace
+from saas_demo import create_app
+from staging.backup import copy_workspace
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+path = sys.argv[1]
+if sys.argv[2] == "candidate":
+    create_app(Workspace(path), "https://test.neuroday.online", private_preview=True)
+else:
+    # Preserve the candidate-mutated copy as evidence if the old build fails.
+    with TemporaryDirectory() as temporary:
+        copy = Path(temporary) / "workspace.sqlite"
+        copy_workspace(path, copy)
+        create_app(Workspace(copy), "https://test.neuroday.online", private_preview=True)
+' "$recovered" "$([[ "$revision" == "$release" ]] && printf candidate || printf rollback)"
+  done
+fi
 sudo -v
 if [[ ! -f runtime/data/workspace.sqlite ]]; then
   compose "$release" "$domain" run --rm --no-deps workspace python -m saas_demo init --db /data/workspace.sqlite
 fi
-if ! compose "$release" "$domain" up -d --wait --wait-timeout 90; then
+if ! compose "$release" "$domain" up -d --no-build --wait --wait-timeout 90; then
   if [[ -n "$previous" ]]; then
     compose "$previous" "$previous_domain" up -d --no-build --wait --wait-timeout 90
   else

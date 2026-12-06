@@ -235,6 +235,49 @@ class SharedCommandTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(invited.status, 200)
             self.assertEqual(len(transport.writes), 3)
 
+    async def test_uncertain_invitation_is_not_retried_after_restart_or_edit(self):
+        from aiohttp.test_utils import TestClient, TestServer
+        from neuroday_google_calendar import OwnedCalendar, ProviderError
+        from saas_demo import COOKIE, create_app
+        from test_neuroday_google_calendar import CalendarFixture, event
+
+        class UncertainCalendar(CalendarFixture):
+            fixture_notifications = True
+
+            def patch_event(self, calendar, event_id, data, **options):
+                self.writes.append((event_id, options["send_updates"]))
+                raise ProviderError(503)
+
+        fixture = Workspace(self.workspace.path.with_name("invitation-replay.sqlite"))
+        fixture.initialize(allow_fixtures=True)
+        origin = "https://preview.example.test"
+        transport = UncertainCalendar()
+        transport.events["meeting"] = event("meeting")
+        subject, calendar_id, _ = transport.identity
+        adapter = OwnedCalendar(transport, subject=subject, calendar_id=calendar_id)
+
+        async def submit(revision, addresses):
+            app = create_app(fixture, origin, deliver_code=lambda email, code: None,
+                             calendar_fixture={1: adapter})
+            with fixture.connect(write=True) as db:
+                session = fixture.issue_session(db, 1)
+            headers = {"Host": "preview.example.test", "Origin": origin,
+                       "Cookie": f"{COOKIE}={session}", "X-CSRF-Token": fixture.session(session)[1]}
+            async with TestClient(TestServer(app)) as client:
+                response = await client.post("/api/fixture/calendar/invite", headers=headers, json={
+                    "confirmed": True, "eventId": "meeting", "revision": revision, "addresses": addresses,
+                })
+                return response.status
+
+        self.assertEqual(await submit('"v1"', ["guest@example.test"]), 502)
+        self.assertEqual(await submit('"v1"', ["guest@example.test"]), 409)
+        transport.events["meeting"]["etag"] = '"v2"'
+        self.assertEqual(await submit('"v2"', ["GUEST@example.test", "other@example.test"]), 409)
+        transport.events["meeting"]["attendees"] = [{"email": "guest@example.test"}]
+        self.assertEqual(await submit('"v2"', ["guest@example.test"]), 200)
+        self.assertEqual(await submit('"v2"', ["other@example.test"]), 409)
+        self.assertEqual(transport.writes, [("meeting", "all")])
+
     async def test_fixture_mymeet_import_checks_calendar_before_fetch(self):
         from aiohttp.test_utils import TestClient, TestServer
         from neuroday_google_calendar import OwnedCalendar

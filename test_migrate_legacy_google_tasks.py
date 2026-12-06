@@ -46,6 +46,31 @@ class LegacyGoogleTasksMigrationTests(unittest.TestCase):
         with closing(sqlite3.connect(self.source)) as db, db:
             db.execute("INSERT INTO my_tasks VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", tuple(row.values()))
 
+    def test_composite_rehearsal_publishes_all_supported_sources_together(self):
+        from neuroday_contacts import list_contacts
+        from staging.migration_rehearsal import rehearse_legacy_workspace
+
+        with closing(sqlite3.connect(self.source)) as db, db:
+            db.execute("CREATE TABLE contacts(telegram_id, name_lower, display_name, email)")
+            db.execute("INSERT INTO contacts VALUES (51,'tester','Tester','tester@example.test')")
+        self.put(source="telegram", source_key="tg:" + "3" * 32, origin="Telegram — Tester")
+        candidate = self.source.with_name("candidate.sqlite")
+        original = self.target.path.read_bytes()
+        reports = rehearse_legacy_workspace(
+            self.target, candidate, self.source, {51: 1}, {51: "verified-synthetic-subject"}, {},
+        )
+        self.assertTrue(all(report["created"] == 1 for report in reports.values()))
+        workspace = Workspace(candidate)
+        self.assertEqual(list_contacts(workspace, 1)[0]["first_name"], "Tester")
+        self.assertTrue({"Telegram", "Google Tasks"} <= {row["source"] for row in flow.snapshot(workspace, 1)["tasks"]})
+        self.assertEqual(self.target.path.read_bytes(), original)
+        self.put(source="unrecognized")
+        blocked = self.source.with_name("blocked.sqlite")
+        with self.assertRaises(Rejected):
+            rehearse_legacy_workspace(self.target, blocked, self.source, {51: 1},
+                                      {51: "verified-synthetic-subject"}, {})
+        self.assertFalse(blocked.exists())
+
     def listing(self):
         return [row for row in flow.snapshot(self.target, 1)["tasks"] if row["source"] == "Google Tasks"]
 

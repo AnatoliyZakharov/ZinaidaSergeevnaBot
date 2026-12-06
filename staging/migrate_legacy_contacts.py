@@ -52,19 +52,19 @@ def _read(source, bindings):
     if source_digest(path) != source_hash:
         raise InvalidBundle("Legacy SQLite fixture changed while reading.")
     manifest = json.dumps([source_hash, sorted(bindings.items())], separators=(",", ":"))
-    return plan_rows, issues, hashlib.sha256(manifest.encode()).hexdigest()
+    return plan_rows, issues, source_hash, hashlib.sha256(manifest.encode()).hexdigest()
 
 
 def plan(source, bindings):
-    rows, issues, fingerprint = _read(source, bindings)
-    return {"planned": len(rows), "issues": issues, "fingerprint": fingerprint}
+    rows, issues, source_hash, fingerprint = _read(source, bindings)
+    return {"planned": len(rows), "issues": issues, "source_sha256": source_hash, "fingerprint": fingerprint}
 
 
 def apply_fixture(workspace: Workspace, source, bindings, expected_fingerprint):
     workspace.require_fixture_writes()
     if Path(source).resolve() == workspace.path.resolve():
         raise Rejected(400, "Источник и копия назначения должны отличаться.")
-    rows, issues, fingerprint = _read(source, bindings)
+    rows, issues, _, fingerprint = _read(source, bindings)
     if fingerprint != expected_fingerprint or issues:
         raise Rejected(409, "План устарел или содержит неподтверждённые контакты.")
     prepare(workspace)

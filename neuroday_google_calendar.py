@@ -308,7 +308,7 @@ class OwnedCalendar:
         self._fresh(event_id, version)
         self.transport.delete_event(PRIMARY, event_id, if_match=version, send_updates="none")
 
-    def invite_fixture(self, event_id, version, addresses, *, confirmed=False):
+    def invite_fixture(self, event_id, version, addresses, *, confirmed=False, before_send=None):
         """Exercise attendee notification semantics only with a synthetic transport."""
         self._confirm(confirmed)
         if getattr(self.transport, "fixture_notifications", False) is not True:
@@ -339,9 +339,19 @@ class OwnedCalendar:
             return event
         if event.version != version:
             raise Rejected(409, "Событие уже изменилось. Обновите календарь.")
+        if before_send is not None:
+            before_send(event, tuple(item["email"] for item in additions))
         updated = self.transport.patch_event(PRIMARY, event_id, {"attendees": [*attendees, *additions]},
                                              if_match=version, send_updates="all")
-        return self._owned_result(updated, event_id)
+        result = self._owned_result(updated, event_id)
+        returned = updated.get("attendees")
+        if (result.version == version or updated.get("attendeesOmitted")
+                or not isinstance(returned, list) or any(
+                    not isinstance(item, dict) or not isinstance(item.get("email"), str)
+                    for item in returned
+                ) or not (known | requested.keys()) <= {item["email"].casefold() for item in returned}):
+            raise Rejected(502, "Тестовый календарь не подтвердил список участников.")
+        return result
 
     def attach_telemost(self, event_id, version, link, *, confirmed=False):
         self._confirm(confirmed)

@@ -52,7 +52,8 @@ class CalendarFixture:
         if self.patch_race or options["if_match"] != self.events[event_id]["etag"]:
             raise ProviderError(412)
         updated = self.events[event_id]
-        updated.update(data, etag='"v2"')
+        version = int(updated["etag"].strip('"')[1:]) + 1
+        updated.update(data, etag=f'"v{version}"')
         return copy.deepcopy(updated)
 
     def delete_event(self, calendar, event_id, **options):

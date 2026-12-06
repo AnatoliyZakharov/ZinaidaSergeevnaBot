@@ -23,6 +23,7 @@ import neuroday_analytics
 import neuroday_telegram_link
 import neuroday_calendar_projection
 import neuroday_mymeet_projection
+from neuroday_imports import _external_key
 from neuroday_google_calendar import ProviderError
 import neuroday_preferences
 import neuroday_contacts
@@ -182,6 +183,10 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
         neuroday_analytics.prepare(workspace)
     if calendar_fixture is not None:
         neuroday_calendar_projection.prepare(workspace)
+        with workspace.connect(write=True) as db:
+            db.execute("""CREATE TABLE IF NOT EXISTS web_calendar_fixture_invite_claims (
+                event_key TEXT PRIMARY KEY, attempt_key TEXT NOT NULL
+            )""")
     if mymeet_fixture is not None:
         neuroday_mymeet_projection.prepare(workspace)
     calendar = production_calendar.Calendar(Path(workspace.path).parent) if neuroday else None
@@ -440,7 +445,32 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
                 event = adapter.update(event_id, revision, title=payload.get("title"),
                                        start=payload.get("start"), end=payload.get("end"), confirmed=True)
             elif action == "invite":
-                event = adapter.invite_fixture(event_id, revision, payload.get("addresses"), confirmed=True)
+                claim = None
+
+                def before_send(current, additions):
+                    nonlocal claim
+                    scoped_event = _external_key("fixture-invite-event", account, adapter.subject,
+                                                 adapter.calendar_id, current.id)
+                    attempt = _external_key("fixture-invite-attempt", scoped_event, current.version,
+                                            *sorted(additions))
+                    with workspace.connect(write=True) as db:
+                        guard(db)
+                        inserted = db.execute("""INSERT INTO web_calendar_fixture_invite_claims
+                            (event_key,attempt_key) VALUES (?,?) ON CONFLICT(event_key) DO NOTHING""",
+                                              (scoped_event, attempt))
+                        if inserted.rowcount != 1:
+                            raise Rejected(409, "Предыдущая отправка приглашений не подтверждена.")
+                    claim = (scoped_event, attempt)
+
+                event = adapter.invite_fixture(event_id, revision, payload.get("addresses"),
+                                               confirmed=True, before_send=before_send)
+                if claim is not None:
+                    # Only a validated PATCH result reaches this point. A
+                    # read-only replay cannot release an unresolved attempt.
+                    with workspace.connect(write=True) as db:
+                        guard(db)
+                        db.execute("""DELETE FROM web_calendar_fixture_invite_claims
+                            WHERE event_key=? AND attempt_key=?""", claim)
             else:
                 adapter.cancel(event_id, revision, confirmed=True)
                 return web.json_response({"cancelled": True})

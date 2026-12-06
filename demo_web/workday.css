@@ -220,3 +220,10 @@
   .day-table th:last-child { width: 24%; }
   .day-task-table th:first-child { width: 3.4rem; }
 }
+
+
+#home-help { display: inline-flex; align-items: center; flex: 0 0 auto; text-decoration: none; }
+@media (max-width: 590px) {
+  .workspace-title { flex-wrap: wrap; }
+  #home-help { margin-block: 0; }
+}

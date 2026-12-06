@@ -471,6 +471,7 @@ function setSection(section) {
   byId("schedule-tab").setAttribute("aria-pressed", String(section === "schedule"));
   byId("workspace-heading").textContent = home ? "Мой день" : tasks ? "Поручения" : "Календарь";
   byId("day-overview").hidden = !home;
+  if (byId("home-help")) byId("home-help").hidden = !home;
   if (byId("workspace-filters")) {
     byId("workspace-filters").hidden = settings || integrations || contacts || analytics || section === "protocols";
     byId("create-task").hidden = !tasks;

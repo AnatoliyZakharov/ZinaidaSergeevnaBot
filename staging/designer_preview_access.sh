@@ -29,8 +29,19 @@ backup=$(mktemp)
 cp -- "$users" "$backup"
 trap 'rm -f -- "$backup"' EXIT
 reload_proxy() {
-  docker exec "$proxy" caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null 2>&1 &&
-    docker exec "$proxy" caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null 2>&1
+  docker exec "$proxy" caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null 2>&1 || return 1
+  if grep -Eq '^[[:space:]]*admin[[:space:]]+off[[:space:]]*$' "$base/runtime/proxy/Caddyfile"; then
+    docker restart "$proxy" >/dev/null || return 1
+  else
+    docker exec "$proxy" caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null 2>&1 || return 1
+  fi
+  local code
+  for _ in {1..8}; do
+    code=$(curl -sS --max-time 3 --resolve "$domain:443:127.0.0.1"       -o /dev/null -w '%{http_code}' "https://$domain/" 2>/dev/null) || code=
+    [[ "$code" != 401 ]] || return 0
+    sleep 1
+  done
+  return 1
 }
 write_proxy() {
   # Caddy binds this individual file, so preserve its inode.

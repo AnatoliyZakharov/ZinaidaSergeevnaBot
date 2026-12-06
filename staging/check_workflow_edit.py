@@ -221,7 +221,7 @@ def check_fixture_interfaces(page, origin):
         getTracks: () => [{ stop: () => { window.fixtureMicrophoneReleased = true; } }]
       })});
       window.MediaRecorder = class extends EventTarget {
-        static isTypeSupported() { return true; }
+        static isTypeSupported(type) { return type === "audio/mp4"; }
         start() { this.state = 'recording'; }
         stop() {
           this.state = 'inactive';
@@ -236,6 +236,7 @@ def check_fixture_interfaces(page, origin):
     csrf = page.request.get(origin + "/api/session").json()["csrf"]
     def transcribe(route):
         assert route.request.headers["x-csrf-token"] == csrf
+        assert route.request.headers["content-type"] == "audio/mp4"
         assert route.request.post_data == "fixture"
         route.fulfill(json={"transcript": "Добавь задачу: Голосовой черновик"})
     page.route(voice, transcribe)

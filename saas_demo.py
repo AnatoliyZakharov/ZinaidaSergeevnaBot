@@ -401,8 +401,8 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
 
     async def fixture_voice(request):
         account, _, _ = authenticate(request, mutation=True)
-        if request.content_type not in {"audio/ogg", "audio/webm"}:
-            raise Rejected(415, "Ожидается звуковая запись Ogg или WebM.")
+        if request.content_type not in {"audio/ogg", "audio/webm", "audio/mp4"}:
+            raise Rejected(415, "Ожидается звуковая запись Ogg, WebM или MP4.")
         size = request.content_length
         if size is None or not 1 <= size <= 131072:
             raise Rejected(413, "Запись должна быть короче и не превышать 128 КиБ.")

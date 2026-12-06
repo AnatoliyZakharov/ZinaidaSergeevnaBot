@@ -3,7 +3,7 @@
 const voiceButton = byId("assistant-speak");
 const voiceCaption = byId("assistant-speak-caption");
 const voiceStatus = byId("assistant-voice-status");
-const voiceTypes = ["audio/webm;codecs=opus", "audio/ogg;codecs=opus"];
+const voiceTypes = ["audio/webm;codecs=opus", "audio/ogg;codecs=opus", "audio/mp4"];
 let voiceState;
 
 function configureVoice(session) {
@@ -18,6 +18,7 @@ function cancelVoice() {
   voiceState = null;
   if (active) {
     clearTimeout(active.timeout);
+    clearTimeout(active.uploadTimeout);
     active.upload?.abort();
     if (active.recorder?.state === "recording") active.recorder.stop();
     active.stream?.getTracks().forEach(track => track.stop());
@@ -63,6 +64,7 @@ voiceButton.addEventListener("click", async () => {
         const recording = new Blob(chunks, { type: mimeType.split(";")[0] });
         if (!recording.size || recording.size > 131072) throw new Error();
         active.upload = new AbortController();
+        active.uploadTimeout = setTimeout(() => active.upload.abort(), 15000);
         const response = await fetch("/api/fixture/voice", {
           method: "POST", credentials: "same-origin", cache: "no-store",
           headers: { "X-CSRF-Token": active.csrf }, body: recording, signal: active.upload.signal,
@@ -81,6 +83,7 @@ voiceButton.addEventListener("click", async () => {
       } catch {
         if (current()) showNotice("Не удалось распознать запись.", voiceStatus);
       } finally {
+        clearTimeout(active.uploadTimeout);
         if (current()) voiceState = null;
       }
     }, { once: true });

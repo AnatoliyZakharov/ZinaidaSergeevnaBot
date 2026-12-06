@@ -124,7 +124,10 @@ class SharedCommandTests(unittest.IsolatedAsyncioTestCase):
             response = await client.post(endpoint, headers=headers, data=b"synthetic-ogg")
             self.assertEqual(response.status, 200)
             self.assertEqual((await response.json())["transcript"], "Добавь задачу: Голос")
-            self.assertEqual(calls, [(b"synthetic-ogg", "audio/ogg")])
+            response = await client.post(endpoint, headers={**headers, "Content-Type": "audio/mp4"},
+                                         data=b"synthetic-mp4")
+            self.assertEqual(response.status, 200)
+            self.assertEqual(calls, [(b"synthetic-ogg", "audio/ogg"), (b"synthetic-mp4", "audio/mp4")])
             self.assertFalse(any(row["title"] == "Голос" for row in demo_workflows.snapshot(fixture, 1)["tasks"]))
 
     async def test_authenticated_web_reads_only_bound_calendar_projection(self):

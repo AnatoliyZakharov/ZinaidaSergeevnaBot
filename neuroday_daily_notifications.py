@@ -8,6 +8,7 @@ from demo_workflows import snapshot
 from my_tasks import ST_DONE, ST_IN_WORK, ST_OVERDUE
 from neuroday_daily_runner import run_due
 from neuroday_preferences import get
+from neuroday_telegram_link import assert_binding, resolve_binding
 
 NOTIFICATIONS = {"morning": "План на день", "evening": "Итоги дня"}
 LIST_LIMIT = 7
@@ -85,7 +86,7 @@ def _summary(dispatch, data):
     return "\n".join(lines)
 
 
-def run_notification(workspace, account, job, *, transport, clock):
+def run_notification(workspace, account, job, *, transport, clock, guard=None):
     """Dispatch one due morning/evening notification using the account's IANA zone."""
     workspace.require_fixture_writes()
     if not isinstance(job, str) or job not in NOTIFICATIONS:
@@ -95,10 +96,30 @@ def run_notification(workspace, account, job, *, transport, clock):
     zone_name = get(workspace, account)["timezone"]
 
     def deliver(dispatch):
-        data = snapshot(workspace, dispatch.account)
+        data = snapshot(workspace, dispatch.account, guard=guard)
         notification = Notification(dispatch.account, dispatch.job, dispatch.day,
                                     dispatch.timezone_name, dispatch.idempotency_key,
                                     _summary(dispatch, data))
         return transport(notification)
 
     return run_due(workspace, account, job, zone_name, transport=deliver, clock=clock)
+
+
+def run_linked_telegram_notification(workspace, job, *, bot_id, private_chat, transport, clock):
+    """Prepare delivery to a verified synthetic private Telegram chat."""
+    workspace.require_fixture_writes()
+    if not callable(transport):
+        raise TypeError("An injected Telegram transport is required.")
+    account, generation = resolve_binding(workspace, bot_id=bot_id, sender=private_chat,
+                                          private_chat=private_chat)
+
+    def verify(db):
+        assert_binding(db, account, bot_id=bot_id, sender=private_chat,
+                       private_chat=private_chat, generation=generation)
+
+    def deliver(notification):
+        with workspace.connect() as db:
+            verify(db)
+        return transport(bot_id, private_chat, notification)
+
+    return run_notification(workspace, account, job, transport=deliver, clock=clock, guard=verify)

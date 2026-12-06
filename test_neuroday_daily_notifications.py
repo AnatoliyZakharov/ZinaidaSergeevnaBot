@@ -94,3 +94,36 @@ class DailyNotificationsTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+    def test_delivery_is_pinned_to_the_verified_private_chat(self):
+        import neuroday_telegram_link as links
+        from neuroday_daily_notifications import run_linked_telegram_notification
+
+        links.prepare(self.workspace)
+        with self.workspace.connect(write=True) as db:
+            session = self.workspace.issue_session(db, 2)
+        code = links.start(self.workspace, 2, session, bot_id=1)["code"]
+        links.confirm(self.workspace, bot_id=1, sender=42, private_chat=42, code=code)
+        links.finish(self.workspace, 2, session, "42")
+        demo_workflows.task(self.workspace, 1, "create", {"title": "Foreign task"})
+        demo_workflows.task(self.workspace, 2, "create", {"title": "Bound task"})
+        deliveries = []
+
+        def capture(bot, chat, notification):
+            deliveries.append((bot, chat, notification))
+            return True
+
+        def dispatch(job, now):
+            return run_linked_telegram_notification(
+                self.workspace, job, bot_id=1, private_chat=42, transport=capture, clock=lambda: now,
+            )
+
+        self.assertEqual(dispatch("morning", utc(7, 5)), "done")
+        bot, chat, notification = deliveries[0]
+        self.assertEqual((bot, chat, notification.account), (1, 42, 2))
+        self.assertIn("Bound task", notification.text)
+        self.assertNotIn("Foreign task", notification.text)
+        links.disconnect(self.workspace, 2, session)
+        with self.assertRaises(Rejected):
+            dispatch("evening", utc(7, 16))
+        self.assertEqual(len(deliveries), 1)

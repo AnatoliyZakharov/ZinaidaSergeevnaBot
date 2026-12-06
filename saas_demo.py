@@ -373,8 +373,7 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
         result = neuroday_commands.execute(workspace, account, data.get("command"), data.get("requestId"))
         if admin_fixture_accounts and (result.get("created") or result.get("meeting")):
             feature = "tasks_used" if result.get("created") else "calendar_used"
-            neuroday_analytics.record(workspace, account, feature)
-            neuroday_analytics.record(workspace, account, "first_value")
+            neuroday_analytics.record_value(workspace, account, feature)
         return web.json_response(result)
 
     async def fixture_telegram_link(request):
@@ -529,6 +528,9 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
             item_id = demo_workflows.meeting(workspace, account, data)
         else:
             item_id = demo_workflows.task(workspace, account, action, data)
+        if admin_fixture_accounts and action in {"meeting", "create"}:
+            feature = "calendar_used" if action == "meeting" else "tasks_used"
+            neuroday_analytics.record_value(workspace, account, feature)
         return web.json_response({"id": item_id})
 
     async def integration_list(request):

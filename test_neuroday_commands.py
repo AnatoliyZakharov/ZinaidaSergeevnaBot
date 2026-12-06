@@ -195,6 +195,17 @@ class SharedCommandTests(unittest.IsolatedAsyncioTestCase):
                     fixture.email_auth("registered@example.test", "synthetic-password", register=True)
                     updated = await client.get("/api/fixture/admin/analytics?days=7", headers=headers)
                     self.assertEqual((await updated.json())["registeredAccounts"], 1)
+                    mutation = {**headers, "Origin": origin}
+                    rejected = await client.post("/api/workspace/create", headers=mutation, json={"title": ""})
+                    self.assertEqual(rejected.status, 400)
+                    created = await client.post("/api/workspace/create", headers=mutation,
+                                                json={"title": "Synthetic analytics task"})
+                    self.assertEqual(created.status, 200)
+                    updated = await client.get("/api/fixture/admin/analytics?days=7", headers=headers)
+                    metrics = await updated.json()
+                    self.assertEqual(metrics["features"]["tasks_used"], 1)
+                    self.assertEqual(metrics["firstValue"], 2)
+
 
     async def test_fixture_calendar_commands_require_confirmation_and_account_binding(self):
         from aiohttp.test_utils import TestClient, TestServer

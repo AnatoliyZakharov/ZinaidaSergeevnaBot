@@ -16,12 +16,26 @@ def prepare(workspace):
 def record(workspace, account, event, *, now=None):
     if event not in EVENTS:
         raise ValueError("Unsupported fixture analytics event")
-    day = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).date().isoformat()
     with workspace.connect(write=True) as db:
-        db.execute("""INSERT OR IGNORE INTO web_fixture_activity
-            SELECT ?,?,? WHERE ? <> 'first_value' OR NOT EXISTS (
-                SELECT 1 FROM web_fixture_activity WHERE account=? AND event='first_value'
-            )""", (account, day, event, event, account))
+        _record(db, account, event, now=now)
+
+
+def _record(db, account, event, *, now):
+    day = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).date().isoformat()
+    db.execute("""INSERT OR IGNORE INTO web_fixture_activity
+        SELECT ?,?,? WHERE ? <> 'first_value' OR NOT EXISTS (
+            SELECT 1 FROM web_fixture_activity WHERE account=? AND event='first_value'
+        )""", (account, day, event, event, account))
+
+
+def record_value(workspace, account, feature, *, now=None):
+    if feature not in {"tasks_used", "calendar_used"}:
+        raise ValueError("Unsupported fixture analytics feature")
+    now = now or datetime.now(timezone.utc)
+    with workspace.connect(write=True) as db:
+        _record(db, account, "user_active", now=now)
+        _record(db, account, feature, now=now)
+        _record(db, account, "first_value", now=now)
 
 
 def report(workspace, days, *, now=None):

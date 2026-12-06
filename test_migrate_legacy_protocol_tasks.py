@@ -79,6 +79,18 @@ class LegacyIncomingMigrationTests(unittest.TestCase):
             apply_fixture(self.target, self.source, self.bindings, foreign, expected["fingerprint"])
         self.assertEqual(self.imported(), [])
 
+    def test_replay_cannot_rebind_legacy_owner_to_another_space(self):
+        expected = plan(self.source, self.bindings, self.targets)
+        apply_fixture(self.target, self.source, self.bindings, self.targets, expected["fingerprint"])
+        original = self.imported()
+        other_bindings = {51: 2}
+        other_targets = {(51, self.protocol): 42}
+        replay = plan(self.source, other_bindings, other_targets)
+        with self.assertRaises(Rejected):
+            apply_fixture(self.target, self.source, other_bindings, other_targets, replay["fingerprint"])
+        self.assertEqual(self.imported(), original)
+        self.assertEqual(self.imported(2), [])
+
     def test_fixture_marker_and_fingerprint_are_required(self):
         expected = plan(self.source, self.bindings, self.targets)
         self.put("mymeet_assigned", "mymeet_assigned:synthetic", ST_UNVERIFIED, "")

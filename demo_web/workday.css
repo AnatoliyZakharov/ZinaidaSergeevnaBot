@@ -183,3 +183,24 @@
 }
 .calendar-birthdays { grid-row: 2; overflow-y: auto; background: color-mix(in srgb, currentColor 8%, transparent); }
 .calendar-grid .calendar-birthdays button { margin: .1rem; padding: .2rem; font-size: .75rem; background: transparent; }
+
+.settings-help { border-top: 1px solid var(--line); margin: 1rem 0; padding-top: .8rem; }
+.settings-help h2 { font-size: 1.15rem; margin-bottom: .35rem; }
+.neuroday-help-link { display: inline-block; margin-block: .4rem; }
+#neuroday-help { max-width: min(34rem, calc(100vw - 2rem)); max-height: calc(100dvh - 2rem); }
+#neuroday-help dt { font-weight: 650; margin-top: .65rem; }
+#neuroday-help dd { margin: .15rem 0 0; }
+
+#neuroday-help { max-width: min(78rem, calc(100vw - 2rem)); width: calc(100vw - 2rem); }
+#neuroday-help h3 { margin: 1.2rem 0 .6rem; }
+.skills-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .75rem; }
+.skill-card { border: 1px solid var(--line); border-radius: .6rem; padding: .8rem; }
+.skill-featured { grid-column: 1 / -1; }
+.skill-planned { background: color-mix(in srgb, currentColor 5%, transparent); }
+.skill-card-top { display: flex; justify-content: space-between; align-items: start; color: var(--muted); }
+.skill-card-top img { flex: 0 0 auto; background: #f4f5f7; border-radius: .2rem; }
+.skill-card h4 { margin: .55rem 0 .35rem; }
+.skill-card p { margin: .35rem 0; }
+.skill-card summary { cursor: pointer; }
+@media (max-width: 760px) { .skills-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 480px) { .skills-grid { grid-template-columns: minmax(0, 1fr); } }

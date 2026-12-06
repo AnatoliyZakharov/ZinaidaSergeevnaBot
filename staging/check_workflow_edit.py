@@ -289,6 +289,26 @@ def check_workspace_tools(page, origin):
     page.locator("#settings-tab").click()
     form = page.locator("#preferences-form")
     expect(form.locator('[name="workStart"]')).to_have_value("09:00")
+    help_link = page.locator("#settings-view").get_by_role("link", name="Что умеет Зиночка")
+    help_link.press("Enter")
+    help_dialog = page.get_by_role("dialog", name="Что умеет Зиночка")
+    expect(help_dialog).to_be_visible()
+    cards = help_dialog.locator(".skill-card")
+    expect(cards).to_have_count(19)
+    expect(cards.first.locator("h4")).to_have_text("Автоматическое добавление Телемоста")
+    expect(cards.last.locator("h4")).to_have_text("Персональная память")
+    assert all(card["loaded"] and card["width"] == 28 for card in help_dialog.locator(".skill-card img").evaluate_all(
+        """images => images.map(image => ({loaded: image.complete && image.naturalWidth > 0,
+                                         width: image.getBoundingClientRect().width}))"""
+    ))
+    old_viewport = page.viewport_size
+    page.set_viewport_size({"width": 390, "height": 844})
+    assert help_dialog.evaluate("el => el.scrollWidth <= el.clientWidth")
+    page.set_viewport_size(old_viewport)
+
+    help_dialog.press("Escape")
+    expect(help_link).to_be_focused()
+    form.get_by_text("Профиль и часовой пояс", exact=True).click()
     form.locator('[name="timezoneMode"]').select_option("manual")
     form.locator('[name="timezone"]').fill("Asia/Anadyr")
     form.locator('[name="workStart"]').fill("08:30")

@@ -780,3 +780,11 @@ byId("assistant-dialog-form")?.addEventListener("submit", async event => {
 byId("analytics-tab")?.addEventListener("click", event => {
   if (!event.currentTarget.hidden) void setSection("analytics");
 });
+
+
+document.querySelectorAll(".neuroday-help-link").forEach(link => {
+  link.addEventListener("click", event => {
+    event.preventDefault();
+    byId("neuroday-help").showModal();
+  });
+});

@@ -44,6 +44,7 @@
           <p>Персональный онлайн-помощник.</p>
           <button type="button" class="primary" data-entry="email">Начать работу</button>
           <button type="button" class="quiet" data-entry="email">Войти</button>
+          <a class="neuroday-help-link" href="#neuroday-help">Что умеет Зиночка</a>
         </section>
         <section id="email-step" hidden>
           <h1 id="entry-email-heading">Добро пожаловать</h1>
@@ -135,6 +136,7 @@
         <p id="today-label" class="today-label"></p>
       </div>
       <div id="day-overview">
+        <a class="neuroday-help-link" href="#neuroday-help">Что умеет Зиночка</a>
         <p id="production-today" hidden></p>
         <section class="day-card" id="day-birthdays" hidden>
           <h2>Дни рождения сегодня</h2>
@@ -198,12 +200,19 @@
             <label class="field">Начало рабочего дня<input type="time" name="workStart" required></label>
             <label class="field">Окончание рабочего дня<input type="time" name="workEnd" required></label>
           </div>
-          <label class="field">Имя пользователя<input name="name" maxlength="60" required></label>
-          <label class="field">Часовой пояс<select name="timezoneMode"><option value="auto">Автоматически</option><option value="manual">Вручную</option></select></label>
-          <label class="field">Часовой пояс IANA<input name="timezone" placeholder="Europe/Moscow" required></label>
+          <details class="settings-extra">
+            <summary>Профиль и часовой пояс</summary>
+            <label class="field">Имя пользователя<input name="name" maxlength="60" required></label>
+            <label class="field">Часовой пояс<select name="timezoneMode"><option value="auto">Автоматически</option><option value="manual">Вручную</option></select></label>
+            <label class="field">Часовой пояс IANA<input name="timezone" placeholder="Europe/Moscow" required></label>
+          </details>
           <button class="quiet" type="submit">Сохранить</button>
           <p id="preferences-feedback" role="status" hidden></p>
         </form>
+        <section class="settings-help" aria-labelledby="settings-help-title">
+          <h2 id="settings-help-title">Помощь и документация</h2>
+          <a class="neuroday-help-link" href="#neuroday-help">Что умеет Зиночка</a>
+        </section>
         <div class="day-card calendar-settings">
           <form id="calendar-settings-form">
             <label class="field" for="calendar-region">Регион производственного календаря</label>
@@ -265,6 +274,169 @@
       </aside>
     </section>
   </main>
+  <dialog id="neuroday-help" aria-labelledby="neuroday-help-title">
+    <h2 id="neuroday-help-title">Что умеет Зиночка</h2>
+    <p>Делегируйте повседневные дела своему индивидуальному нейросекретарю.</p>
+    <h3>Основные навыки</h3>
+    <div class="skills-grid">
+      <article class="skill-card skill-planned skill-featured">
+        <div class="skill-card-top"><img src="/skills/1.svg" alt="" width="28" height="28"><span aria-hidden="true">01</span></div>
+        <h4>Автоматическое добавление Телемоста</h4>
+        <p>В перспективе</p>
+        <details><summary>Подробнее<span class="sr-only"> о навыке «Автоматическое добавление Телемоста»</span></summary>
+          <p>Полный сценарий: Самостоятельно отслеживает встречи в календаре, создаёт видеоконференции и добавляет ссылки для подключения. Не требует отдельного поручения пользователя.</p>
+        </details>
+      </article>
+      <article class="skill-card">
+        <div class="skill-card-top"><img src="/skills/2.svg" alt="" width="28" height="28"><span aria-hidden="true">02</span></div>
+        <h4>Организация встреч</h4>
+        <p>Доступно создание и изменение встреч в Neuroday. Приглашения не отправляются.</p>
+        <details><summary>Подробнее<span class="sr-only"> о навыке «Организация встреч»</span></summary>
+          <p>Полный сценарий: Создаёт, переносит и отменяет встречи, приглашает участников, находит свободное время с учётом рабочего графика.</p>
+        </details>
+      </article>
+      <article class="skill-card">
+        <div class="skill-card-top"><img src="/skills/3.svg" alt="" width="28" height="28"><span aria-hidden="true">03</span></div>
+        <h4>Организация рабочего дня</h4>
+        <p>Доступна сводка встреч и задач. Автоматические напоминания не подключены.</p>
+        <details><summary>Подробнее<span class="sr-only"> о навыке «Организация рабочего дня»</span></summary>
+          <p>Полный сценарий: Формирует ежедневный обзор встреч и задач, напоминает о предстоящих событиях, учитывает рабочее время, праздники и часовой пояс.</p>
+        </details>
+      </article>
+      <article class="skill-card">
+        <div class="skill-card-top"><img src="/skills/4.svg" alt="" width="28" height="28"><span aria-hidden="true">04</span></div>
+        <h4>Управление моими задачами</h4>
+        <p>Доступны рабочие и личные задачи. Пересылка из Telegram не подключена.</p>
+        <details><summary>Подробнее<span class="sr-only"> о навыке «Управление моими задачами»</span></summary>
+          <p>Полный сценарий: Ведёт рабочие и личные задачи, принимает поручения, в том числе из пересланных сообщений, помогает управлять сроками и выполнением.</p>
+        </details>
+      </article>
+      <article class="skill-card">
+        <div class="skill-card-top"><img src="/skills/5.svg" alt="" width="28" height="28"><span aria-hidden="true">05</span></div>
+        <h4>Работа с результатами совещаний</h4>
+        <p>Доступен просмотр тестовых протоколов. Автоматический импорт не подключён.</p>
+        <details><summary>Подробнее<span class="sr-only"> о навыке «Работа с результатами совещаний»</span></summary>
+          <p>Полный сценарий: Получает протоколы совещаний, извлекает поручения, определяет исполнителей и сроки, помогает проверять договорённости.</p>
+        </details>
+      </article>
+      <article class="skill-card skill-planned">
+        <div class="skill-card-top"><img src="/skills/6.svg" alt="" width="28" height="28"><span aria-hidden="true">06</span></div>
+        <h4>Контроль поручений</h4>
+        <p>В перспективе</p>
+        <details><summary>Подробнее<span class="sr-only"> о навыке «Контроль поручений»</span></summary>
+          <p>Полный сценарий: Помогает контролировать полученные и выданные поручения, ответственных исполнителей, сроки и статусы выполнения.</p>
+        </details>
+      </article>
+      <article class="skill-card">
+        <div class="skill-card-top"><img src="/skills/7.svg" alt="" width="28" height="28"><span aria-hidden="true">07</span></div>
+        <h4>Ведение адресной книги</h4>
+        <p>Доступны поиск и редактирование контактов и выбор участников.</p>
+        <details><summary>Подробнее<span class="sr-only"> о навыке «Ведение адресной книги»</span></summary>
+          <p>Полный сценарий: Хранит контактные данные, находит нужных людей и использует их данные при организации встреч.</p>
+        </details>
+      </article>
+    </div>
+    <h3>В перспективе</h3>
+    <div class="skills-grid">
+      <article class="skill-card">
+        <div class="skill-card-top"><img src="/skills/8.svg" alt="" width="28" height="28"><span aria-hidden="true">08</span></div>
+        <h4>Дни рождения и поздравления</h4>
+        <p>Доступны даты в календаре и отметки о поздравлении. Автоматические напоминания не подключены.</p>
+        <details><summary>Подробнее<span class="sr-only"> о навыке «Дни рождения и поздравления»</span></summary>
+          <p>Полный сценарий: Помогает не забывать о днях рождения коллег, партнёров и близких, напоминает о важных датах и помогает подготовить поздравления.</p>
+        </details>
+      </article>
+      <article class="skill-card skill-planned">
+        <div class="skill-card-top"><img src="/skills/9.svg" alt="" width="28" height="28"><span aria-hidden="true">09</span></div>
+        <h4>Управление личными счетами</h4>
+        <p>В перспективе</p>
+        <details><summary>Подробнее<span class="sr-only"> о навыке «Управление личными счетами»</span></summary>
+          <p>Полный сценарий: Контролирует счета ЖКХ, электроэнергии, интернета, налоги, страховки и подписки. Напоминает об оплате и передаче показаний счётчиков.</p>
+        </details>
+      </article>
+      <article class="skill-card skill-planned">
+        <div class="skill-card-top"><img src="/skills/10.svg" alt="" width="28" height="28"><span aria-hidden="true">10</span></div>
+        <h4>Организация поездок и командировок</h4>
+        <p>В перспективе</p>
+        <details><summary>Подробнее<span class="sr-only"> о навыке «Организация поездок и командировок»</span></summary>
+          <p>Полный сценарий: Подбирает и бронирует авиационные и железнодорожные билеты, гостиницы и трансферы. Организует поездки с учётом расписания и предпочтений пользователя.</p>
+        </details>
+      </article>
+      <article class="skill-card skill-planned">
+        <div class="skill-card-top"><img src="/skills/11.svg" alt="" width="28" height="28"><span aria-hidden="true">11</span></div>
+        <h4>Организация покупок</h4>
+        <p>В перспективе</p>
+        <details><summary>Подробнее<span class="sr-only"> о навыке «Организация покупок»</span></summary>
+          <p>Полный сценарий: Находит необходимые товары, сравнивает предложения, помогает оформлять заказы и контролировать доставку.</p>
+        </details>
+      </article>
+      <article class="skill-card skill-planned">
+        <div class="skill-card-top"><img src="/skills/12.svg" alt="" width="28" height="28"><span aria-hidden="true">12</span></div>
+        <h4>Управление личными документами</h4>
+        <p>В перспективе</p>
+        <details><summary>Подробнее<span class="sr-only"> о навыке «Управление личными документами»</span></summary>
+          <p>Полный сценарий: Систематизирует документы, контролирует сроки действия паспортов, виз, удостоверений, страховок и договоров.</p>
+        </details>
+      </article>
+      <article class="skill-card skill-planned">
+        <div class="skill-card-top"><img src="/skills/13.svg" alt="" width="28" height="28"><span aria-hidden="true">13</span></div>
+        <h4>Обслуживание автомобиля</h4>
+        <p>В перспективе</p>
+        <details><summary>Подробнее<span class="sr-only"> о навыке «Обслуживание автомобиля»</span></summary>
+          <p>Полный сценарий: Контролирует техническое обслуживание, страховки, штрафы, сезонную замену шин и помогает организовать посещение автосервиса.</p>
+        </details>
+      </article>
+      <article class="skill-card skill-planned">
+        <div class="skill-card-top"><img src="/skills/14.svg" alt="" width="28" height="28"><span aria-hidden="true">14</span></div>
+        <h4>Организация заботы о здоровье</h4>
+        <p>В перспективе</p>
+        <details><summary>Подробнее<span class="sr-only"> о навыке «Организация заботы о здоровье»</span></summary>
+          <p>Полный сценарий: Помогает записываться к врачам, организовывать медицинские визиты и напоминает о профилактических обследованиях.</p>
+        </details>
+      </article>
+      <article class="skill-card skill-planned">
+        <div class="skill-card-top"><img src="/skills/15.svg" alt="" width="28" height="28"><span aria-hidden="true">15</span></div>
+        <h4>Поиск и мониторинг информации</h4>
+        <p>В перспективе</p>
+        <details><summary>Подробнее<span class="sr-only"> о навыке «Поиск и мониторинг информации»</span></summary>
+          <p>Полный сценарий: Находит необходимую информацию, отслеживает интересующие события, новости, изменения цен и появление нужных предложений.</p>
+        </details>
+      </article>
+      <article class="skill-card skill-planned">
+        <div class="skill-card-top"><img src="/skills/16.svg" alt="" width="28" height="28"><span aria-hidden="true">16</span></div>
+        <h4>Организация досуга</h4>
+        <p>В перспективе</p>
+        <details><summary>Подробнее<span class="sr-only"> о навыке «Организация досуга»</span></summary>
+          <p>Полный сценарий: Подбирает рестораны, концерты, театры и другие мероприятия, помогает бронировать столики и приобретать билеты.</p>
+        </details>
+      </article>
+      <article class="skill-card skill-planned">
+        <div class="skill-card-top"><img src="/skills/17.svg" alt="" width="28" height="28"><span aria-hidden="true">17</span></div>
+        <h4>Организация домашних дел</h4>
+        <p>В перспективе</p>
+        <details><summary>Подробнее<span class="sr-only"> о навыке «Организация домашних дел»</span></summary>
+          <p>Полный сценарий: Помогает находить специалистов, организовывать ремонт, уборку, обслуживание дома и другие бытовые услуги.</p>
+        </details>
+      </article>
+      <article class="skill-card skill-planned">
+        <div class="skill-card-top"><img src="/skills/18.svg" alt="" width="28" height="28"><span aria-hidden="true">18</span></div>
+        <h4>Поддержание деловых и личных отношений</h4>
+        <p>В перспективе</p>
+        <details><summary>Подробнее<span class="sr-only"> о навыке «Поддержание деловых и личных отношений»</span></summary>
+          <p>Полный сценарий: Помогает поддерживать связь с важными людьми, напоминает о договорённостях, предлагает запланировать встречу или звонок.</p>
+        </details>
+      </article>
+      <article class="skill-card skill-planned">
+        <div class="skill-card-top"><img src="/skills/19.svg" alt="" width="28" height="28"><span aria-hidden="true">19</span></div>
+        <h4>Персональная память</h4>
+        <p>В перспективе</p>
+        <details><summary>Подробнее<span class="sr-only"> о навыке «Персональная память»</span></summary>
+          <p>Полный сценарий: Запоминает важные сведения, предпочтения и договорённости по поручению пользователя, помогает находить их в нужный момент.</p>
+        </details>
+      </article>
+    </div>
+    <form method="dialog"><button autofocus>Закрыть</button></form>
+  </dialog>
   <dialog id="birthday-dialog" aria-labelledby="birthday-title">
     <h2 id="birthday-title">День рождения</h2>
     <p id="birthday-details"></p>

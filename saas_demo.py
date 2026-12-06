@@ -647,6 +647,8 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
     if neuroday:
         app.router.add_get("/entry.css", asset("entry.css"))
         app.router.add_get("/workday.css", asset("workday.css"))
+        for skill in range(1, 20):
+            app.router.add_get(f"/skills/{skill}.svg", asset(f"assets/skills/{skill}.svg"))
         app.router.add_get("/workflow.js", asset("workflow.js"))
         app.router.add_get("/voice.js", asset("voice.js"))
         app.router.add_get("/admin.js", asset("admin.js"))

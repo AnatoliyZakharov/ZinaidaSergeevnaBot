@@ -35,28 +35,68 @@ async function request(path, { method = "GET", data, csrf = false } = {}) {
 }
 
 async function showSession(session) {
+  const returnUrl = new URL(location.href);
+  const returnedToIntegrations = Boolean(byId("integrations-view")
+    && returnUrl.searchParams.get("section") === "integrations");
+  const googleResult = returnedToIntegrations ? returnUrl.searchParams.get("google") : null;
+  if (returnedToIntegrations) {
+    returnUrl.searchParams.delete("section");
+    returnUrl.searchParams.delete("google");
+    history.replaceState(null, "", returnUrl);
+  }
+  if (session.passwordLogin) enablePreviewPassword();
   showNotice("");
   if (byId("email-password")) byId("email-password").value = "";
-  state.csrf = session.linked ? session.csrf : "";
+  const nextCsrf = session.linked ? session.csrf : "";
+  if (state.csrf !== nextCsrf) {
+    if (typeof resetWorkspacePreferences === "function") resetWorkspacePreferences();
+    if (typeof clearContacts === "function") clearContacts();
+    clearAssistantDialog();
+    if (typeof cancelVoice === "function") cancelVoice();
+    if (typeof clearAdminAnalytics === "function") clearAdminAnalytics();
+  }
+  if (session.linked && state.csrf !== nextCsrf) {
+    state.loadVersion++;
+    byId("integration-cards")?.replaceChildren();
+  }
+  state.csrf = nextCsrf;
+  if (typeof configureVoice === "function") configureVoice(session);
+  if (byId("analytics-tab")) byId("analytics-tab").hidden = !session.adminFixture;
   byId("link-screen").hidden = Boolean(session.linked);
   byId("workspace").hidden = !session.linked;
   byId("account").hidden = !session.linked;
   byId("account-name").textContent = session.linked ? session.name || "" : "";
   if (session.linked) {
+    if (typeof loadWorkspacePreferences === "function") void loadWorkspacePreferences({ sync: true });
     if (typeof applyEntryProfile === "function" && applyEntryProfile(session)) return;
-    await setSection("home");
+    if (returnedToIntegrations) {
+      const csrf = state.csrf;
+      await setSection("integrations");
+      if (state.section === "integrations" && state.csrf === csrf) {
+        if (googleResult === "failed") {
+          showNotice("Ошибка подключения Google. Попробуйте ещё раз.");
+        } else if (googleResult === "mismatch") {
+          showNotice("Выберите тот же аккаунт Google для Calendar и Tasks. Чтобы сменить аккаунт, отключите оба сервиса.");
+        }
+      }
+    } else {
+      await setSection("home");
+    }
   } else {
     state.loadVersion++;
     state.dayVersion++;
+    if (typeof clearWorkflow === "function") clearWorkflow();
+    byId("integration-cards")?.replaceChildren();
     byId("day-events").replaceChildren();
     byId("day-tasks").replaceChildren();
-    byId("day-summary").textContent = "";
+    if (byId("day-summary")) byId("day-summary").textContent = "";
     byId("next-meeting").textContent = "";
     state.editing = null;
     if (byId("editor").open) byId("editor").close();
     byId("rows").replaceChildren();
     byId("search").value = "";
     byId("status-filter").value = "";
+    if (googleResult) showNotice("Войдите в Neuroday и начните подключение Google заново.");
   }
 }
 
@@ -115,6 +155,9 @@ function renderRows(items) {
 
 async function loadRows() {
   const version = ++state.loadVersion;
+  if (typeof loadWorkflowSection === "function" && ["schedule", "tasks", "protocols"].includes(state.section)) {
+    return loadWorkflowSection(state.section, version);
+  }
   if (state.section === "schedule" && byId("calendar-view")) {
     try {
       const result = await request("/api/schedule");
@@ -160,21 +203,37 @@ async function changeDayTask(item, checkbox) {
   if (state.section === "home" && state.csrf) await loadDay();
 }
 
+function visibleSpace(item) {
+  const category = item.visibility === "work" ? "work" : "personal";
+  return byId("space-" + category)?.checked ?? true;
+}
+
+for (const id of ["space-work", "space-personal"]) {
+  byId(id)?.addEventListener("change", () => {
+    if (state.section === "home") void loadDay();
+    else void loadRows();
+  });
+}
+
 async function loadDay() {
   const version = ++state.dayVersion;
   try {
     const [calendar, tasks] = byId("workspace-portrait")
-      ? await request("/api/workday").then(({ schedule, tasks }) => [{ items: schedule }, { items: tasks }])
+      ? await request("/api/workspace").then(({ schedule, tasks }) => [{ items: schedule.filter(visibleSpace) }, { items: tasks.filter(visibleSpace) }])
       : await Promise.all([request("/api/schedule"), request("/api/tasks")]);
     if (version !== state.dayVersion) return;
     const instant = new Date();
     const day = fullDay.format(instant);
     byId("today-label").textContent = day.charAt(0).toUpperCase() + day.slice(1);
-    const upcoming = calendar.items.find((item) => new Date(item.starts_at) >= instant);
+    if (typeof addProductionToday === "function") void addProductionToday(instant);
+    const upcoming = calendar.items.find((item) => new Date(!item.all_day && item.canonical_start || item.starts_at) >= instant);
     byId("next-meeting").textContent = upcoming
       ? eventTime.format(new Date(upcoming.starts_at)) + " · " + upcoming.title
       : "Предстоящих встреч нет.";
-    const events = calendar.items.map((item) => {
+    const scheduledToday = byId("workspace-portrait")
+      ? calendar.items.filter(item => new Date(item.starts_at).toDateString() === instant.toDateString())
+      : calendar.items;
+    const events = scheduledToday.map((item) => {
       const row = document.createElement("li");
       const time = document.createElement("time");
       time.dateTime = item.starts_at;
@@ -184,7 +243,7 @@ async function loadDay() {
       row.append(time, title);
       return row;
     });
-    byId("day-events").replaceChildren(...events.slice(0, 5));
+    byId("day-events").replaceChildren(...events);
     byId("day-events-empty").hidden = events.length > 0;
     const taskRows = tasks.items.map((item) => {
       const row = document.createElement("li");
@@ -192,7 +251,7 @@ async function loadDay() {
       const checkbox = document.createElement("input");
       checkbox.type = "checkbox";
       checkbox.checked = item.status === "Выполнено";
-      checkbox.disabled = item.status === "Отменено";
+      checkbox.disabled = ["Отменено", "Требует верификации"].includes(item.status);
       checkbox.addEventListener("change", () => void changeDayTask(item, checkbox));
       const title = document.createElement("span");
       title.textContent = item.title;
@@ -200,11 +259,11 @@ async function loadDay() {
       row.append(label);
       return row;
     });
-    byId("day-tasks").replaceChildren(...taskRows.slice(0, 5));
+    byId("day-tasks").replaceChildren(...taskRows);
     byId("day-tasks-empty").hidden = taskRows.length > 0;
     const open = tasks.items.filter((item) => item.status === "В работе").length;
-    byId("day-summary").textContent = `Событий в расписании — ${events.length}. Поручений в работе — ${open}.`;
-    byId("day-attention").textContent = open ? `Открытые поручения — ${open}.` : "Открытых поручений нет.";
+    if (byId("day-summary")) byId("day-summary").textContent = `Событий в расписании — ${events.length}. Поручений в работе — ${open}.`;
+    if (byId("day-attention")) byId("day-attention").textContent = open ? `Открытые поручения — ${open}.` : "Открытых поручений нет.";
   } catch (error) {
     if (version !== state.dayVersion) return;
     if (error.status === 401) await showSession({ linked: false });
@@ -224,15 +283,44 @@ function renderCalendar(items) {
   const grid = byId("calendar-grid");
   grid.replaceChildren();
   const day = new Date(monday);
+  const weekEnd = new Date(monday);
+  weekEnd.setDate(weekEnd.getDate() + 7);
+  const visible = items.filter(item => {
+    const start = new Date(item.starts_at);
+    return visibleSpace(item) && start >= monday && start < weekEnd;
+  });
+  const firstHour = Math.min(8, ...visible.map(item => new Date(item.starts_at).getHours()));
+  const lastHour = Math.max(18, ...visible.map(item => new Date(item.starts_at).getHours() + 1));
+  grid.style.setProperty("--calendar-slots", (lastHour - firstHour) * 4);
+  const rail = document.createElement("section");
+  rail.className = "calendar-hours";
+  rail.append(document.createElement("h2"));
+  for (let hour = firstHour; hour < lastHour; hour++) {
+    const label = document.createElement("span");
+    label.style.gridRow = 2 + (hour - firstHour) * 4;
+    label.textContent = String(hour).padStart(2, "0") + ":00";
+    rail.append(label);
+  }
+  grid.append(rail);
   for (let column = 0; column < 7; column++, day.setDate(day.getDate() + 1)) {
     const dates = new Date(day);
     const panel = document.createElement("section");
     const title = document.createElement("h2");
     title.textContent = calendarColumn.format(dates);
+    if (typeof productionDate === "function") title.dataset.productionDate = productionDate(dates);
     panel.append(title);
-    for (const item of items) {
+    const slots = new Map();
+    for (const item of visible) {
       const event = new Date(item.starts_at);
       if (event.toDateString() !== dates.toDateString()) continue;
+      const slot = (event.getHours() - firstHour) * 4 + Math.floor(event.getMinutes() / 15) + 2;
+      if (!slots.has(slot)) {
+        const group = document.createElement("div");
+        group.className = "calendar-slot";
+        group.style.gridRow = slot + " / span 4";
+        slots.set(slot, group);
+        panel.append(group);
+      }
       const button = document.createElement("button");
       button.type = "button";
       const time = document.createElement("time");
@@ -241,13 +329,17 @@ function renderCalendar(items) {
       const eventTitle = document.createElement("span");
       eventTitle.textContent = item.title;
       button.append(time, eventTitle);
-      button.addEventListener("click", () => openEditor(item));
-      panel.append(button);
+      button.addEventListener("click", () => {
+        if (typeof openMeeting === "function") openMeeting(item);
+        else openEditor(item);
+      });
+      slots.get(slot).append(button);
     }
     grid.append(panel);
   }
   day.setDate(day.getDate() - 1);
   byId("calendar-range").textContent = `${calendarDate.format(monday)} — ${calendarDate.format(day)} ${day.getFullYear()}`;
+  if (typeof addProductionWeek === "function") void addProductionWeek(monday, grid);
 }
 
 for (const [id, delta] of [["calendar-today", 0], ["calendar-prev", -7], ["calendar-next", 7]]) {
@@ -264,18 +356,197 @@ function setSection(section) {
   state.section = section;
   const home = section === "home";
   const tasks = section === "tasks";
+  const settings = section === "settings";
+  const integrations = section === "integrations";
+  const contacts = section === "contacts";
+  const analytics = section === "analytics";
   byId("home-tab").setAttribute("aria-pressed", String(home));
   byId("tasks-tab").setAttribute("aria-pressed", String(tasks));
   byId("schedule-tab").setAttribute("aria-pressed", String(section === "schedule"));
   byId("workspace-heading").textContent = home ? "Мой день" : tasks ? "Поручения" : "Календарь";
   byId("day-overview").hidden = !home;
+  if (byId("workspace-filters")) {
+    byId("workspace-filters").hidden = settings || integrations || contacts || analytics || section === "protocols";
+    byId("create-task").hidden = !tasks;
+    byId("today-label").hidden = !home;
+  }
   const calendar = byId("calendar-view");
   if (calendar) calendar.hidden = section !== "schedule";
-  byId("records").hidden = home || Boolean(calendar && section === "schedule");
+  if (byId("task-view")) {
+    byId("task-view").hidden = !tasks;
+    byId("settings-view").hidden = !settings;
+    byId("contacts-view").hidden = !contacts;
+    byId("admin-view").hidden = !analytics;
+    byId("analytics-tab").setAttribute("aria-pressed", String(analytics));
+    byId("contacts-tab").setAttribute("aria-pressed", String(contacts));
+    byId("integrations-view").hidden = !integrations;
+    byId("integrations-tab").setAttribute("aria-pressed", String(integrations));
+    byId("settings-tab").setAttribute("aria-pressed", String(settings));
+    byId("protocol-view").hidden = section !== "protocols";
+    byId("protocol-navigation").hidden = section !== "protocols";
+    byId("protocols-tab").setAttribute("aria-pressed", String(section === "protocols"));
+    byId("workspace-heading").textContent = home ? "Мой день" : tasks ? "Мои задачи" :
+      settings ? "Настройки" : integrations ? "Интеграции" : contacts ? "Контакты" : analytics ? "Аналитика" : section === "protocols" ? "Протоколы" : "Календарь";
+  }
+  byId("records").hidden = home || settings || integrations || contacts || analytics || Boolean(calendar && ["schedule", "tasks", "protocols"].includes(section));
   byId("detail-heading").textContent = tasks ? "Статус" : "Начало";
   byId("status-field").hidden = !tasks;
   showNotice("");
+  if (integrations) return loadIntegrations();
+  if (contacts) return loadContacts();
+  if (analytics) return loadAdminAnalytics();
+  if (settings) return Promise.all([loadCalendarSettings(), loadWorkspacePreferences({ fill: true })]);
   return home ? loadDay() : loadRows();
+}
+
+const integrationServices = [
+  ["google-calendar", "Google Calendar", "Встречи, расписание и приглашения участников."],
+  ["google-tasks", "Google Tasks", "Синхронизация задач и статусов выполнения."],
+  ["telegram", "Telegram", "Передача задач и взаимодействие с нейросекретарём."],
+  ["mymeet", "MYmeet", "Получение протоколов совещаний и поручений."],
+];
+const integrationDate = new Intl.DateTimeFormat("ru", { dateStyle: "short", timeStyle: "short" });
+
+function integrationViewIsCurrent(version) {
+  return version === state.loadVersion && state.section === "integrations" && Boolean(state.csrf);
+}
+
+async function integrationSessionExpired() {
+  await showSession({ linked: false });
+  if (typeof showEntry === "function") showEntry("email");
+  showNotice("Сессия изменилась или истекла. Подтвердите вход заново.");
+}
+
+function integrationElement(tag, className, message) {
+  const element = document.createElement(tag);
+  element.className = className;
+  element.textContent = message;
+  return element;
+}
+
+async function changeIntegration(id, action, feedback) {
+  const version = state.loadVersion;
+  const buttons = [...byId("integration-cards").querySelectorAll("button:enabled")];
+  buttons.forEach(button => { button.disabled = true; });
+  showNotice("", feedback);
+  try {
+    const result = await request(`/api/integrations/${id}/${action}`, { method: "POST", csrf: true });
+    if (!integrationViewIsCurrent(version)) return;
+    if (action === "connect") {
+      const target = new URL(result.url);
+      if (!id.startsWith("google-") || target.origin !== "https://accounts.google.com"
+          || target.pathname !== "/o/oauth2/v2/auth" || target.username || target.password) {
+        throw new Error("Не удалось открыть страницу подключения.");
+      }
+      location.assign(target.href);
+      return;
+    }
+    const message = {check: "Доступ подтверждён.", sync: "Календарь обновлён.",
+      disconnect: "Подключение в Neuroday отключено."}[action];
+    await loadIntegrations({ id, action, message }, result);
+  } catch (error) {
+    if (!integrationViewIsCurrent(version)) return;
+    if (error.status === 401) {
+      await integrationSessionExpired();
+    } else if (action === "check" || action === "sync") {
+      const message = action === "sync" ? "Не удалось обновить календарь." : "Ошибка проверки доступа. Попробуйте ещё раз.";
+      await loadIntegrations({ id, action, message });
+    } else {
+      showNotice(action === "connect" ? "Ошибка подключения. Попробуйте ещё раз." :
+        "Ошибка отключения. Попробуйте ещё раз.", feedback);
+    }
+  } finally {
+    if (integrationViewIsCurrent(version)) buttons.forEach(button => { button.disabled = false; });
+  }
+}
+
+function renderIntegrationCard(service, connection, result) {
+  const [id, title, description] = service;
+  const labels = new Map([
+    ["not_configured", "Не подключена · подключение на стенде недоступно"],
+    ["disconnected", "Не подключена"],
+    ["connected", "Доступ подтверждён"],
+    ["reauth_required", "Требуется повторная авторизация"],
+  ]);
+  const status = connection?.status;
+  const card = document.createElement("article");
+  card.className = "integration-card";
+  const heading = integrationElement("h2", "", title);
+  heading.id = `integration-${id}`;
+  card.setAttribute("aria-labelledby", heading.id);
+  const footer = integrationElement("div", "integration-card-footer", "");
+  const details = document.createElement("div");
+  details.append(integrationElement("p", "integration-status", labels.get(status) || "Статус недоступен"));
+  const checked = connection?.lastChecked && new Date(connection.lastChecked);
+  if (checked && Number.isFinite(checked.getTime())) {
+    details.append(integrationElement("p", "integration-last-sync", `Последняя проверка: ${integrationDate.format(checked)}`));
+  }
+  if (id === "google-tasks" || id === "google-calendar") {
+    const lastSync = connection?.lastSync && new Date(connection.lastSync);
+    const message = lastSync && Number.isFinite(lastSync.getTime())
+      ? `Последняя синхронизация: ${integrationDate.format(lastSync)}`
+      : connection?.syncEnabled ? "Синхронизация ещё не выполнялась." : "Синхронизация выключена.";
+    details.append(integrationElement("p", "integration-last-sync", message));
+  }
+  const actions = integrationElement("div", "integration-actions", "");
+  const feedback = integrationElement("p", "integration-card-feedback", result?.message || "");
+  feedback.setAttribute("role", "status");
+  feedback.hidden = !result?.message;
+  const addAction = (action, label, disabled = false) => {
+    const button = integrationElement("button", "quiet", label);
+    button.type = "button";
+    button.disabled = disabled;
+    button.dataset.action = action;
+    button.setAttribute("aria-label", `${label} ${title}`);
+    button.addEventListener("click", () => void changeIntegration(id, action, feedback));
+    actions.append(button);
+  };
+  if (status === "connected") {
+    addAction("check", "Проверить доступ");
+    if (id === "google-calendar" && connection.syncEnabled) addAction("sync", "Обновить календарь");
+  } else {
+    addAction("connect", status === "reauth_required" ? "Подключить заново" : "Подключить",
+      status !== "disconnected" && status !== "reauth_required");
+  }
+  if (status === "connected" || status === "reauth_required") addAction("disconnect", "Отключить");
+  footer.append(details, actions);
+  card.append(heading, integrationElement("p", "integration-description", description), footer, feedback);
+  return card;
+}
+
+async function loadIntegrations(result, snapshot) {
+  const version = ++state.loadVersion;
+  const cards = byId("integration-cards");
+  const feedback = byId("integrations-feedback");
+  const retry = byId("reload-integrations");
+  cards.replaceChildren();
+  cards.setAttribute("aria-busy", "true");
+  retry.hidden = true;
+  showNotice("Проверяем подключения…", feedback);
+  try {
+    const data = snapshot || await request("/api/integrations", { csrf: true });
+    if (!integrationViewIsCurrent(version)) return;
+    const connections = new Map(data.integrations.map(item => [item.id, item]));
+    for (const service of integrationServices) {
+      cards.append(renderIntegrationCard(service, connections.get(service[0]), result?.id === service[0] ? result : null));
+    }
+    if (result) {
+      const card = byId(`integration-${result.id}`).parentElement;
+      (card.querySelector(`button[data-action="${result.action}"]:enabled`) ||
+        card.querySelector("button:enabled"))?.focus();
+    }
+    showNotice("", feedback);
+  } catch (error) {
+    if (!integrationViewIsCurrent(version)) return;
+    if (error.status === 401 || error.status === 403) {
+      await integrationSessionExpired();
+    } else {
+      showNotice("Не удалось загрузить подключения.", feedback);
+      retry.hidden = false;
+    }
+  } finally {
+    if (integrationViewIsCurrent(version)) cards.setAttribute("aria-busy", "false");
+  }
 }
 
 function openEditor(item) {
@@ -347,10 +618,12 @@ async function logout() {
 
 byId("email-form")?.addEventListener("submit", submitEmail);
 byId("home-tab").addEventListener("click", () => setSection("home"));
-byId("open-tasks").addEventListener("click", () => setSection("tasks"));
+byId("open-tasks")?.addEventListener("click", () => setSection("tasks"));
 byId("open-schedule").addEventListener("click", () => setSection("schedule"));
 byId("tasks-tab").addEventListener("click", () => setSection("tasks"));
 byId("schedule-tab").addEventListener("click", () => setSection("schedule"));
+byId("integrations-tab")?.addEventListener("click", () => void setSection("integrations"));
+byId("reload-integrations")?.addEventListener("click", () => void loadIntegrations());
 byId("filters").addEventListener("submit", (event) => {
   event.preventDefault();
   showNotice("");
@@ -362,4 +635,59 @@ byId("cancel-edit").addEventListener("click", () => byId("editor").close());
 byId("editor").addEventListener("close", () => { state.editing = null; });
 request("/api/session").then(showSession).catch(() => {
   showNotice("Не удалось проверить сессию. Проверьте локальный сервер и обновите страницу.");
+});
+
+byId("contacts-tab")?.addEventListener("click", () => void setSection("contacts"));
+
+let pendingAssistantCommand;
+
+function clearAssistantDialog() {
+  pendingAssistantCommand = null;
+  const log = byId("assistant-dialog-log");
+  if (!log) return;
+  const empty = byId("assistant-dialog-empty");
+  empty.hidden = false;
+  log.replaceChildren(empty);
+  byId("assistant-dialog-form").reset();
+}
+
+byId("assistant-dialog-form")?.addEventListener("submit", async event => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const input = byId("assistant-command");
+  const button = form.querySelector("button");
+  const csrf = state.csrf;
+  const command = input.value.trim();
+  if (!command || !csrf || button.disabled) return;
+  button.disabled = true;
+  if (pendingAssistantCommand?.command !== command) {
+    pendingAssistantCommand = {command, requestId: crypto.randomUUID()};
+  }
+  try {
+    const result = await request("/api/assistant/command", {
+      method: "POST", csrf: true, data: pendingAssistantCommand
+    });
+    if (state.csrf !== csrf) return;
+    const log = byId("assistant-dialog-log");
+    byId("assistant-dialog-empty").hidden = true;
+    for (const [label, value] of [["Вы", command], ["Зиночка", result.message]]) {
+      const row = document.createElement("p");
+      row.textContent = label + ": " + value;
+      log.append(row);
+    }
+    while (log.childElementCount > 41) log.children[1].remove();
+    log.scrollTop = log.scrollHeight;
+    pendingAssistantCommand = null;
+    if (input.value.trim() === command) input.value = "";
+    if ((result.created || result.meeting) && state.section === "home") void loadDay();
+    if ((result.created && state.section === "tasks") || (result.meeting && state.section === "schedule")) void loadRows();
+  } catch (error) {
+    if (state.csrf === csrf) showNotice(error.message);
+  } finally {
+    button.disabled = false;
+  }
+});
+
+byId("analytics-tab")?.addEventListener("click", event => {
+  if (!event.currentTarget.hidden) void setSection("analytics");
 });

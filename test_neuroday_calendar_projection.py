@@ -1,0 +1,159 @@
+"""SQLite Calendar projection regressions with synthetic Calendar pages."""
+import tempfile
+import unittest
+from unittest.mock import patch
+from pathlib import Path
+
+from demo_core import Rejected, Workspace
+from demo_workflows import prepare as prepare_workflows, snapshot
+from neuroday_calendar_projection import items, prepare, refresh
+from neuroday_google_calendar import OwnedCalendar, ProviderError
+from test_neuroday_google_calendar import CalendarFixture, event
+
+
+class ProjectionTest(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.workspace = Workspace(Path(directory.name) / "workspace.sqlite")
+        self.workspace.initialize()
+        prepare_workflows(self.workspace)
+        prepare(self.workspace)
+        self.transport = CalendarFixture()
+        self.subject, self.calendar_id, _ = self.transport.identity
+        self.calendar = OwnedCalendar(self.transport, subject=self.subject, calendar_id=self.calendar_id)
+
+    def items(self, account=1, display_timezone="Europe/Saratov", **binding):
+        return items(self.workspace, account, display_timezone=display_timezone, **{
+            "subject": self.subject, "calendar_id": self.calendar_id, **binding,
+        })
+
+    def test_scoped_projection_preserves_local_rows_and_canonical_bounds(self):
+        local = [snapshot(self.workspace, account) for account in (1, 2)]
+        self.transport.pages[(None, None)] = {
+            "items": [
+                event("timed"),
+                event("day", start={"date": "2026-12-06"}, end={"date": "2026-12-08"}),
+                event("foreign", organizer={"self": False}),
+            ],
+            "nextSyncToken": "first",
+        }
+        self.assertEqual(refresh(self.workspace, 1, self.calendar), {"events": 2})
+        timed, all_day = self.items()
+        self.assertEqual(timed["starts_at"], "2026-12-05T13:00")
+        self.assertEqual(timed["canonical_start"], "2026-12-05T09:00:00+00:00")
+        self.assertTrue(timed["read_only"])
+        displayed = self.items(display_timezone="Asia/Tokyo")
+        self.assertEqual(displayed[0]["id"], timed["id"])
+        self.assertEqual(displayed[0]["starts_at"], "2026-12-05T18:00")
+        self.assertEqual(displayed[0]["canonical_start"], timed["canonical_start"])
+        self.assertTrue(all_day["all_day"])
+        self.assertEqual((all_day["canonical_start"], all_day["canonical_end"]),
+                         ("2026-12-06", "2026-12-08"))
+        self.assertEqual(displayed[1], all_day)
+        self.assertEqual(self.items(account=2), [])
+        self.assertEqual(self.items(subject="other"), [])
+        self.assertEqual(self.items(calendar_id="other"), [])
+        self.assertEqual([snapshot(self.workspace, account) for account in (1, 2)], local)
+
+    def test_incremental_cancellation_and_failed_rebuild_are_atomic(self):
+        pages = self.transport.pages
+        pages[(None, None)] = {
+            "items": [event("old"), event("keep")], "nextSyncToken": "old-token",
+        }
+        refresh(self.workspace, 1, self.calendar)
+        initial = self.items()
+        pages[("old-token", None)] = {
+            "items": [{"id": "old", "status": "cancelled"}], "nextPageToken": "next",
+        }
+        pages[("old-token", "next")] = ProviderError(410)
+        pages[(None, None)] = {"items": [event("rebuild")], "nextPageToken": "broken"}
+        pages[(None, "broken")] = ProviderError(503)
+        with self.assertRaises(ProviderError):
+            refresh(self.workspace, 1, self.calendar)
+        self.assertEqual(self.items(), initial)
+        self.assertEqual(self.transport.list_calls[-3][1]["sync_token"], "old-token")
+        pages[("old-token", "next")] = {"items": [], "nextSyncToken": "new-token"}
+        self.assertEqual(refresh(self.workspace, 1, self.calendar), {"events": 1})
+        self.assertEqual(len(self.items()), 1)
+        self.assertEqual(len(snapshot(self.workspace, 1)["schedule"]), 2)
+
+    def test_missing_ownership_in_rebuild_and_delta_cannot_erase_the_snapshot(self):
+        pages = self.transport.pages
+        pages[(None, None)] = {"items": [event("original")], "nextSyncToken": "first"}
+        refresh(self.workspace, 1, self.calendar)
+        saved = self.items()
+        pages[("first", None)] = {
+            "items": [event("original", organizer={})], "nextSyncToken": "bad-delta",
+        }
+        with self.assertRaises(Rejected):
+            refresh(self.workspace, 1, self.calendar)
+        self.assertEqual(self.items(), saved)
+        pages[("first", None)] = ProviderError(410)
+        pages[(None, None)] = {
+            "items": [event("original", organizer={"self": "false"})], "nextSyncToken": "bad-rebuild",
+        }
+        with self.assertRaises(Rejected):
+            refresh(self.workspace, 1, self.calendar)
+        self.assertEqual(self.items(), saved)
+        pages[(None, None)] = {"items": [event("original")], "nextSyncToken": "recovered"}
+        self.assertEqual(refresh(self.workspace, 1, self.calendar), {"events": 1})
+        self.assertEqual(self.items(), saved)
+
+    def test_first_projection_rejects_revoked_guard_after_loading(self):
+        self.transport.pages[(None, None)] = {"items": [event("original")], "nextSyncToken": "first"}
+
+        def expired(db):
+            self.assertTrue(db.in_transaction)
+            self.assertEqual(len(self.transport.list_calls), 1)
+            raise Rejected(409, "Сессия истекла.")
+
+        with self.assertRaises(Rejected):
+            refresh(self.workspace, 1, self.calendar, guard=expired)
+        with self.workspace.connect() as db:
+            self.assertIsNone(db.execute("SELECT 1 FROM web_google_calendar_sync").fetchone())
+        self.assertEqual(self.items(), [])
+        self.assertEqual(refresh(self.workspace, 1, self.calendar), {"events": 1})
+
+    def test_cumulative_limit_rejects_partial_and_accumulated_overflow(self):
+        pages = self.transport.pages
+        pages[(None, None)] = {"items": [event("a")], "nextSyncToken": "first"}
+        refresh(self.workspace, 1, self.calendar)
+        saved = self.items()
+        with patch("neuroday_google_calendar.MAX_EVENTS", 1):
+            pages[("first", None)] = {"items": [event("b")], "nextSyncToken": "overflow"}
+            with self.assertRaises(Rejected):
+                refresh(self.workspace, 1, self.calendar)
+            pages[("first", None)] = {"items": [event("b")], "nextPageToken": "page"}
+            pages[("first", "page")] = {"items": [event("b")], "nextSyncToken": "overflow"}
+            with self.assertRaises(Rejected):
+                refresh(self.workspace, 1, self.calendar)
+        self.assertEqual(self.items(), saved)
+
+    def test_wrong_binding_and_losing_sync_cannot_replace_rows(self):
+        self.transport.pages[(None, None)] = {"items": [], "nextSyncToken": "one"}
+        refresh(self.workspace, 1, self.calendar)
+        other = CalendarFixture()
+        other.identity = ("other", "other-calendar", True)
+        with self.assertRaises(Rejected):
+            refresh(self.workspace, 1, OwnedCalendar(other, subject="other", calendar_id="other-calendar"))
+        self.assertEqual(other.list_calls, [])
+
+        class ConcurrentCalendar:
+            subject, calendar_id = self.subject, self.calendar_id
+
+            def sync(this, previous):
+                self.transport.pages[("one", None)] = {"items": [event("stale")], "nextSyncToken": "stale"}
+                stale = self.calendar.sync(previous)
+                self.transport.pages[("one", None)] = {"items": [event("winner", summary="Свежее")],
+                                                       "nextSyncToken": "winner"}
+                refresh(self.workspace, 1, self.calendar)
+                return stale
+
+        with self.assertRaisesRegex(Rejected, "уже обновились"):
+            refresh(self.workspace, 1, ConcurrentCalendar())
+        self.assertEqual([item["title"] for item in self.items()], ["Свежее"])
+
+
+if __name__ == "__main__":
+    unittest.main()

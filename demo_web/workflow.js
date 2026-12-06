@@ -1,0 +1,606 @@
+"use strict";
+
+const workflow = { data: null, tab: "current", protocol: "", collapsed: new Set() };
+const pendingStatus = "Требует верификации";
+const doneStatus = "Выполнено";
+const workflowDialog = byId("workflow-dialog");
+const taskDate = new Intl.DateTimeFormat("ru", { day: "numeric", month: "long", timeZone: "UTC" });
+
+function displayTaskDate(value) {
+  return value ? taskDate.format(new Date(value + "T00:00:00Z")) : "—";
+}
+
+function clearWorkflow() {
+  workflow.data = null;
+  workflow.protocol = "";
+  workflow.collapsed.clear();
+  byId("space-work").checked = byId("space-personal").checked = true;
+  for (const id of ["task-groups", "protocol-groups", "protocol-filters", "calendar-grid"]) {
+    byId(id).replaceChildren();
+  }
+  if (workflowDialog.open) workflowDialog.close();
+}
+
+function element(tag, value) {
+  const node = document.createElement(tag);
+  if (value !== undefined) node.textContent = value;
+  return node;
+}
+
+function control(label, callback, options = {}) {
+  const button = element("button", label);
+  button.className = "quiet";
+  button.type = options.submit ? "submit" : "button";
+  if (callback) button.addEventListener("click", callback);
+  return button;
+}
+
+function field(label, name, value = "", type = "text", required = false) {
+  const wrapping = element("label", label);
+  wrapping.className = "field";
+  const input = element(type === "textarea" ? "textarea" : "input");
+  if (type !== "textarea") input.type = type;
+  input.name = name;
+  input.required = required;
+  if (type === "checkbox") input.checked = value;
+  else input.value = value ?? "";
+  wrapping.append(input);
+  return wrapping;
+}
+
+function dialog(title, fields, actions, submit) {
+  byId("workflow-dialog-title").textContent = title;
+  byId("workflow-fields").replaceChildren(...fields);
+  byId("workflow-actions").replaceChildren(...actions, control("Закрыть", () => workflowDialog.close()));
+  showNotice("", byId("workflow-error"));
+  byId("workflow-form").onsubmit = async (event) => {
+    event.preventDefault();
+    if (!submit) return;
+    if (event.submitter) event.submitter.disabled = true;
+    try {
+      await submit(Object.fromEntries(new FormData(event.currentTarget)));
+      workflowDialog.close();
+      await loadRows();
+    } catch (error) {
+      showNotice(error.message, byId("workflow-error"));
+    } finally {
+      if (event.submitter) event.submitter.disabled = false;
+    }
+  };
+  if (!workflowDialog.open) workflowDialog.showModal();
+}
+
+function sendWorkflow(action, data) {
+  return request("/api/workspace/" + action, { method: "POST", data, csrf: true });
+}
+
+function localTimestamp(date) {
+  const adjusted = new Date(date.getTime() - date.getTimezoneOffset() * 60000);
+  return adjusted.toISOString().slice(0, 16);
+}
+
+function meetingAttendees(initial = "") {
+  const workspaceSession = state.csrf;
+  const box = element("fieldset");
+  box.className = "meeting-attendees";
+  box.append(element("legend", "Участники"));
+  const value = element("input");
+  value.type = "hidden";
+  value.name = "attendees";
+  value.value = initial;
+  const addresses = new Map(initial.split(/[,;\n]+/).map((entry) => entry.trim()).filter(Boolean)
+    .map((entry) => [entry.toLowerCase(), entry]));
+  const emailRule = /^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]+$/u;
+  const search = element("input");
+  search.type = "search";
+  search.maxLength = 254;
+  search.placeholder = "Найти контакт или ввести email";
+  search.setAttribute("aria-label", search.placeholder);
+  const picker = element("div");
+  const choices = element("div");
+  choices.className = "meeting-contact-choices";
+  const feedback = element("p");
+  feedback.setAttribute("role", "status");
+  const summary = element("p");
+  summary.className = "meeting-contact-summary";
+  const change = control("Изменить участников", () => {
+    picker.hidden = false;
+    change.hidden = true;
+    search.focus();
+  });
+  change.hidden = true;
+  let fetched = [];
+  let queryVersion = 0;
+  let searchTimer;
+  const current = () => workspaceSession === state.csrf && box.isConnected && workflowDialog.open;
+
+  function update() {
+    value.value = [...addresses.values()].join(", ");
+    summary.textContent = value.value;
+  }
+
+  function refreshChoices() {
+    choices.replaceChildren();
+    const contacts = new Map();
+    for (const contact of fetched) {
+      const name = [contact.first_name, contact.last_name].filter(Boolean).join(" ");
+      contacts.set(contact.email.toLowerCase(), { email: contact.email, label: name + " · " + contact.email });
+    }
+    for (const [key, email] of addresses) {
+      if (!contacts.has(key)) contacts.set(key, { email, label: email });
+    }
+    for (const [key, { email, label }] of contacts) {
+      const row = element("label");
+      const checkbox = element("input");
+      checkbox.type = "checkbox";
+      checkbox.checked = addresses.has(key);
+      checkbox.addEventListener("change", () => {
+        if (checkbox.checked) addresses.set(key, email);
+        else addresses.delete(key);
+        update();
+      });
+      row.append(checkbox, element("span", label));
+      choices.append(row);
+    }
+  }
+
+  async function loadMeetingContacts() {
+    const version = ++queryVersion;
+    try {
+      const query = search.value.trim().slice(0, 120);
+      const data = await request(`/api/contacts?q=${encodeURIComponent(query)}`, { csrf: true });
+      if (!current() || version !== queryVersion) return;
+      fetched = data.contacts;
+      refreshChoices();
+    } catch {
+      if (!current() || version !== queryVersion) return;
+      fetched = [];
+      refreshChoices();
+      feedback.textContent = "Не удалось загрузить контакты. Email можно ввести вручную.";
+    }
+  }
+
+  const add = control("+ Добавить участника по email", () => {
+    const email = search.value.trim();
+    if (!emailRule.test(email)) {
+      feedback.textContent = "Введите email участника.";
+      search.focus();
+      return;
+    }
+    addresses.set(email.toLowerCase(), email);
+    update();
+    search.value = "";
+    feedback.textContent = "";
+    refreshChoices();
+    void loadMeetingContacts();
+  });
+  search.addEventListener("input", () => {
+    clearTimeout(searchTimer);
+    queryVersion++;
+    feedback.textContent = "";
+    searchTimer = setTimeout(() => { if (current()) void loadMeetingContacts(); }, 180);
+  });
+  search.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      add.click();
+    }
+  });
+  const done = control("Готово", () => {
+    picker.hidden = true;
+    change.hidden = false;
+    change.focus();
+  });
+  done.className = "meeting-contact-done quiet";
+  picker.append(search, choices, add, feedback, done);
+  summary.textContent = initial;
+  box.append(value, picker, summary, change);
+  queueMicrotask(() => { if (current()) void loadMeetingContacts(); });
+  return box;
+}
+
+function showMeetingEditor(item = null) {
+  const start = item ? new Date(item.starts_at) : new Date(calendarDay);
+  if (!item) start.setHours(10, 0, 0, 0);
+  const end = item?.ends_at ? new Date(item.ends_at) : new Date(start.getTime() + 3600000);
+  dialog(item ? "Редактирование встречи" : "Создание встречи", [
+    field("Название встречи", "title", item?.title, "text", true),
+    field("Начало", "starts_at", localTimestamp(start), "datetime-local", true),
+    field("Окончание", "ends_at", localTimestamp(end), "datetime-local", true),
+    meetingAttendees(item?.attendees),
+    field("Место / сервис", "venue", item?.venue),
+    field("Описание", "description", item?.description, "textarea"),
+  ], [control("Сохранить", null, { submit: true })],
+  (values) => sendWorkflow("meeting", { ...values, id: item?.id, version: item?.version,
+    visibility: !item && byId("space-work").checked && !byId("space-personal").checked ? "work" : undefined }));
+}
+
+function openMeeting(item) {
+  const ended = new Date(!item.all_day && item.canonical_end || item.ends_at || item.starts_at) <= new Date();
+  const content = [
+    element("h3", item.title),
+    element("p", [item.starts_at, item.ends_at].filter(Boolean).map(x => x.replace("T", " ")).join(" — ")),
+  ];
+  for (const [label, value] of [["Участники", item.attendees], ["Место / сервис", item.venue],
+    ["Описание", item.description], ["Связанные материалы", "Нет связанных материалов"]]) {
+    const row = element("div");
+    row.append(element("strong", label), element("p", value || "—"));
+    content.push(row);
+  }
+  dialog(ended ? "Прошедшая встреча" : "Карточка встречи", content,
+         ended || item.read_only ? [] : [control("Редактировать", () => showMeetingEditor(item))]);
+}
+
+function showTaskEditor() {
+  dialog("Создание задачи", [
+    field("Формулировка задачи", "title", "", "text", true),
+    field("Поручитель", "assigner", "Я"),
+    field("Срок исполнения", "due", "", "date"),
+    field("Личная задача", "personal", true, "checkbox"),
+    element("p", "Источник: Neuroday"),
+  ], [control("Сохранить", null, { submit: true })],
+  (data) => sendWorkflow("create", { title: data.title, assigner: data.assigner,
+    due: data.due, visibility: data.personal === "on" ? "personal" : "work" }));
+}
+
+function taskIcon(action, label, callback) {
+  const button = control("", callback);
+  button.classList.add("task-icon");
+  button.setAttribute("aria-label", label);
+  button.title = label;
+  const icon = element("img");
+  icon.alt = "";
+  icon.src = "/workday/task-" + action + ".svg";
+  button.append(icon);
+  return button;
+}
+
+function editTaskRow(row, item, { protocol = false, titleOnly = false } = {}) {
+  if (document.querySelector(".workflow-table tr[data-editing]")) {
+    showNotice("Сохраните или отмените текущее редактирование.");
+    return;
+  }
+  row.dataset.editing = "";
+  const cells = Array.from(row.cells);
+  const original = cells.map(cell => Array.from(cell.childNodes));
+  const status = cells[0].querySelector("input");
+  const wasDisabled = status.disabled;
+  status.disabled = true;
+  const restore = () => {
+    cells.forEach((cell, index) => cell.replaceChildren(...original[index]));
+    status.disabled = wasDisabled;
+    delete row.dataset.editing;
+  };
+  const verify = !protocol && !titleOnly && item.status === pendingStatus;
+  const form = element("form");
+  form.className = "row-actions";
+  form.id = "task-row-edit-" + item.id;
+  let base = item;
+  const entries = new Map();
+  const input = (index, label, name, value, type = "text", required = false) => {
+    const entry = field(label, name, value, type, required).querySelector("input");
+    entry.setAttribute("aria-label", label);
+    entry.setAttribute("form", form.id);
+    cells[index].replaceChildren(entry);
+    entries.set(name, entry);
+    return entry;
+  };
+  const title = input(1, "Название задачи", "title", item.title, "text", true);
+  if (!titleOnly) {
+    const due = input(protocol ? 3 : 2, "Срок исполнения", "due", item.due, "date");
+    if (protocol) input(2, "Исполнитель", "assignee", item.assignee);
+    else input(3, "Поручитель", "assigner", item.assigner, "text", verify);
+    if (verify) {
+      const noDue = field("Подтверждаю отсутствие срока", "no_due", false, "checkbox");
+      const box = noDue.querySelector("input");
+      box.addEventListener("change", () => { if (box.checked) due.value = ""; });
+      due.addEventListener("change", () => { if (due.value) box.checked = false; });
+      form.append(noDue);
+    }
+  }
+  const save = control(verify ? "Подтвердить задачу" : "Сохранить", null, { submit: true });
+  const refresh = () => {
+    if (state.section === "home") return loadDay();
+    return loadRows();
+  };
+  const cancel = control("Отмена", () => {
+    restore();
+    void refresh();
+  });
+  const feedback = element("div");
+  feedback.setAttribute("role", "status");
+  feedback.className = "row-edit-feedback";
+  form.append(save, cancel, feedback);
+  const noDue = form.querySelector('[name="no_due"]');
+  let needsReview = false;
+  async function reviewConflict() {
+    feedback.textContent = "Задача изменилась. Ваш черновик сохранён. Получаем актуальную версию…";
+    try {
+      const result = await request("/api/workspace");
+      const latest = result.tasks.find(task => task.id === item.id);
+      if (!latest || verify && latest.status !== pendingStatus) {
+        feedback.textContent = "Задача недоступна для этого действия. Черновик оставлен в строке.";
+        return;
+      }
+      const summary = element("p", "Актуальная версия на сервере:");
+      const values = element("ul");
+      for (const [name, entry] of entries) {
+        values.append(element("li", entry.getAttribute("aria-label") + ": " + (latest[name] || "—")));
+      }
+      const continueEditing = control("Продолжить с актуальной версией", () => {
+        for (const [name, entry] of entries) {
+          if (entry.value === base[name] && !(name === "due" && noDue?.checked)) entry.value = latest[name];
+        }
+        base = latest;
+        needsReview = false;
+        save.disabled = false;
+        feedback.textContent = "Проверьте черновик и нажмите «Сохранить» или «Отмена».";
+      });
+      feedback.replaceChildren(summary, values, continueEditing);
+    } catch {
+      feedback.replaceChildren(element("p", "Не удалось загрузить актуальную версию. Черновик сохранён."),
+        control("Повторить загрузку", () => void reviewConflict()));
+    }
+  }
+  form.onsubmit = async (event) => {
+    event.preventDefault();
+    if (save.disabled || needsReview) return;
+    const values = new FormData(form);
+    for (const entry of entries.values()) entry.readOnly = true;
+    save.disabled = cancel.disabled = true;
+    if (noDue) noDue.disabled = true;
+    feedback.textContent = "";
+    try {
+      await sendWorkflow(verify ? "verify" : "edit", {
+        id: item.id, version: base.version, title: values.get("title"),
+        due: values.get("due") ?? base.due, assigner: values.get("assigner") ?? base.assigner,
+        assignee: values.get("assignee") ?? base.assignee, no_due: values.has("no_due"),
+      });
+      restore();
+      await refresh();
+    } catch (error) {
+      if (error.status === 409) {
+        needsReview = true;
+        await reviewConflict();
+      } else {
+        feedback.textContent = error.message;
+      }
+    } finally {
+      for (const entry of entries.values()) entry.readOnly = false;
+      save.disabled = needsReview;
+      cancel.disabled = false;
+      if (noDue) noDue.disabled = false;
+    }
+  };
+  cells.at(-1).replaceChildren(form);
+  title.focus();
+}
+
+function taskTitle(item, protocol = false) {
+  const title = element("span", item.title);
+  title.addEventListener("dblclick", () => editTaskRow(title.closest("tr"), item, { protocol, titleOnly: true }));
+  return title;
+}
+
+function taskActions(item, protocol = false) {
+  const actions = element("div");
+  actions.className = "row-actions";
+  const label = !protocol && item.status === pendingStatus ? "Проверить" : "Редактировать";
+  actions.append(taskIcon("edit", label, () => editTaskRow(actions.closest("tr"), item, { protocol })));
+  if (!protocol) actions.append(taskIcon("delete", "Удалить", () => deleteTask(item)));
+  return actions;
+}
+
+function deleteTask(item) {
+  dialog("Удаление задачи", [element("p", `Удалить задачу «${item.title}»?`),
+    element("p", "Это действие нельзя отменить.")], [control("Удалить", null, { submit: true })],
+    () => sendWorkflow("delete", { id: item.id, version: item.version }));
+}
+
+async function changeTaskStatus(item, checkbox) {
+  checkbox.disabled = true;
+  try {
+    await sendWorkflow("status", { id: item.id, version: item.version,
+      status: checkbox.checked ? doneStatus : "В работе" });
+    await loadRows();
+  } catch (error) {
+    checkbox.checked = !checkbox.checked;
+    checkbox.disabled = false;
+    showNotice(error.message);
+  }
+}
+
+function statusCheck(item) {
+  const checkbox = element("input");
+  checkbox.type = "checkbox";
+  checkbox.setAttribute("aria-label", "Выполнено: " + item.title);
+  checkbox.checked = item.status === doneStatus;
+  checkbox.disabled = item.status === pendingStatus || item.status === "Отменено";
+  checkbox.addEventListener("change", () => void changeTaskStatus(item, checkbox));
+  return checkbox;
+}
+
+function table(columns, rows) {
+  const wrapper = element("div");
+  wrapper.className = "workflow-table";
+  const result = element("table");
+  const head = element("thead");
+  const headerRow = element("tr");
+  for (const name of columns) {
+    const label = element("th", name);
+    label.scope = "col";
+    headerRow.append(label);
+  }
+  head.append(headerRow);
+  result.append(head, tableBody(rows));
+  wrapper.append(result);
+  return wrapper;
+}
+
+function tableBody(rows) {
+  const body = element("tbody");
+  for (const values of rows) {
+    const row = element("tr");
+    for (const value of values) {
+      const cell = element("td");
+      cell.append(value instanceof Node ? value : String(value));
+      row.append(cell);
+    }
+    body.append(row);
+  }
+  return body;
+}
+
+function dueGroup(due, today, tomorrow) {
+  if (!due) return ["3", "Без срока"];
+  if (due < today) return ["0", "Просроченные"];
+  if (due === today) return ["1", "Сегодня"];
+  if (due === tomorrow) return ["2", "Завтра"];
+  return ["2:" + due, displayTaskDate(due)];
+}
+
+function taskGroupBody(columns, key, label, rows) {
+  const body = tableBody(rows);
+  const heading = element("tr");
+  heading.className = "task-group-heading";
+  const cell = element("th");
+  cell.colSpan = columns;
+  const update = () => {
+    const open = !workflow.collapsed.has(key);
+    button.setAttribute("aria-expanded", String(open));
+    for (const row of body.rows) if (row !== heading) row.hidden = !open;
+  };
+  const button = control(label, () => {
+    if (!workflow.collapsed.delete(key)) workflow.collapsed.add(key);
+    update();
+  });
+  button.setAttribute("aria-label", label);
+  cell.append(button);
+  heading.append(cell);
+  body.prepend(heading);
+  update();
+  return body;
+}
+
+function renderTasks() {
+  const target = byId("task-groups");
+  if (target.querySelector("[data-editing]")) return;
+  target.replaceChildren();
+  if (!workflow.data) return;
+  const search = byId("task-search").value.trim().toLowerCase();
+  const source = byId("task-source").value;
+  const groups = new Map();
+  const bySource = byId("task-grouping").value === "source";
+  const date = new Date();
+  const today = localTimestamp(date).slice(0, 10);
+  date.setDate(date.getDate() + 1);
+  const tomorrow = localTimestamp(date).slice(0, 10);
+  const sourceOrder = ["Google Tasks", "Telegram", "MYmeet", "Neuroday"];
+  for (const item of workflow.data.tasks) {
+    if (!visibleSpace(item) || source && item.source !== source || !item.title.toLowerCase().includes(search)) continue;
+    if (workflow.tab === "current" && item.status !== "В работе"
+        || workflow.tab === "pending" && item.status !== pendingStatus
+        || workflow.tab === "undated" && (item.due || item.status !== "В работе")) continue;
+    const rank = sourceOrder.indexOf(item.source);
+    const [key, label] = bySource
+      ? [(rank < 0 ? sourceOrder.length : rank) + ":" + item.source, item.source]
+      : dueGroup(item.due, today, tomorrow);
+    if (!groups.has(key)) groups.set(key, { label, rows: [] });
+    groups.get(key).rows.push([statusCheck(item), taskTitle(item), displayTaskDate(item.due),
+      item.assigner || "—", item.source, taskActions(item)]);
+  }
+  if (!groups.size) {
+    target.append(element("p", "Подходящих задач пока нет."));
+    return;
+  }
+  const columns = ["Статус","Задача","Срок","Поручитель","Источник","Действия"];
+  const wrapper = table(columns, []);
+  const result = wrapper.querySelector("table");
+  result.tBodies[0].remove();
+  for (const key of [...groups.keys()].sort()) {
+    const { label, rows } = groups.get(key);
+    result.append(taskGroupBody(columns.length, (bySource ? "source:" : "due:") + key, label, rows));
+  }
+  target.append(wrapper);
+}
+
+function renderProtocols() {
+  const target = byId("protocol-groups");
+  if (target.querySelector("[data-editing]")) return;
+  const navigation = byId("protocol-filters");
+  target.replaceChildren();
+  navigation.replaceChildren();
+  if (!workflow.data) return;
+  const protocols = workflow.data.protocols;
+  const series = [...new Set(protocols.map(item => item.series).filter(Boolean))];
+  for (const [label, key] of [["Все совещания", ""], ...series.map(name => [name, "series:" + name]),
+                              ["Разовые совещания", "once"]]) {
+    const button = control(label, () => { workflow.protocol = key; renderProtocols(); });
+    button.setAttribute("aria-pressed", String(workflow.protocol === key));
+    navigation.append(button);
+  }
+  const includeDone = byId("include-completed").checked;
+  const shown = protocols.filter(item => !workflow.protocol || workflow.protocol === "id:" + item.id
+    || item.series && workflow.protocol === "series:" + item.series || !item.series && workflow.protocol === "once");
+  let onceHeading = false;
+  for (const protocol of shown) {
+    if (!protocol.series && !onceHeading) {
+      onceHeading = true;
+      target.append(element("h2", "Разовые совещания"));
+    }
+    const block = element("section");
+    block.className = "protocol-block";
+    block.append(element("h3", (protocol.series || protocol.title) + " · " + displayTaskDate(protocol.meeting_date)),
+                 element("p", `Организатор: ${protocol.organizer}`));
+    const tasks = workflow.data.tasks.filter(item => item.protocol === protocol.id && (includeDone || item.status !== doneStatus));
+    if (tasks.length) {
+      block.append(table(["","Задача","Исполнитель","Срок","Действия"], tasks.map(item => [
+        statusCheck(item), taskTitle(item, true), item.assignee || "—", displayTaskDate(item.due), taskActions(item, true),
+      ])));
+    } else block.append(element("p", "Задач для этого фильтра нет."));
+    target.append(block);
+  }
+  if (!shown.length) target.append(element("p", "Протоколов пока нет."));
+}
+
+async function loadWorkflowSection(section, version) {
+  try {
+    const data = await request("/api/workspace");
+    if (version !== state.loadVersion || section !== state.section) return;
+    workflow.data = data;
+    if (section === "schedule") renderCalendar(data.schedule);
+    else if (section === "tasks") renderTasks();
+    else renderProtocols();
+  } catch (error) {
+    if (version !== state.loadVersion) return;
+    if (error.status === 401) await showSession({ linked: false });
+    showNotice(error.message);
+  }
+}
+
+byId("create-meeting").addEventListener("click", () => showMeetingEditor());
+byId("create-task").addEventListener("click", () => showTaskEditor());
+byId("protocols-tab").addEventListener("click", () => { workflow.protocol = ""; void setSection("protocols"); });
+byId("include-completed").addEventListener("change", renderProtocols);
+for (const id of ["task-search", "task-source"]) {
+  byId(id).addEventListener("input", renderTasks);
+}
+byId("task-grouping").addEventListener("change", () => {
+  byId("task-grouping-label").textContent = byId("task-grouping").value === "source"
+    ? "Группировка: по источнику" : "По срокам";
+  byId("task-filters").open = false;
+  renderTasks();
+});
+byId("task-filters").addEventListener("keydown", event => {
+  if (event.key === "Escape" && byId("task-filters").open) {
+    byId("task-filters").open = false;
+    byId("task-filters").querySelector("summary").focus();
+  }
+});
+for (const button of document.querySelectorAll("[data-task-tab]")) {
+  button.addEventListener("click", () => {
+    workflow.tab = button.dataset.taskTab;
+    for (const tab of document.querySelectorAll("[data-task-tab]")) tab.setAttribute("aria-pressed", String(tab === button));
+    renderTasks();
+  });
+}

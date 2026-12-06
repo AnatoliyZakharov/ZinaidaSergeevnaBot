@@ -8,8 +8,16 @@
   <link rel="stylesheet" href="/app.css">
   <link rel="stylesheet" href="/entry.css">
   <link rel="stylesheet" href="/workday.css">
+  <link rel="stylesheet" href="/contacts.css">
   <script src="/app.js" defer></script>
+  <script src="/voice.js" defer></script>
+  <script src="/admin.js" defer></script>
+  <link rel="stylesheet" href="/admin.css">
+  <script src="/preferences.js" defer></script>
+  <script src="/contacts.js" defer></script>
   <script src="/entry.js" defer></script>
+  <script src="/workflow.js" defer></script>
+  <script src="/production-calendar.js" defer></script>
 </head>
 <body>
   <header class="topbar">
@@ -44,10 +52,11 @@
             <label class="field">Электронная почта
               <input id="entry-email" type="email" placeholder="name@example.com" autocomplete="email" required>
             </label>
-            <button type="submit" class="primary">Получить код</button>
+            <label class="field" id="preview-password-field" hidden>Пароль<input id="preview-password" type="password" autocomplete="current-password"></label>
+            <button type="submit" class="primary" id="entry-submit">Получить код</button>
             <button type="button" class="quiet" data-entry="landing">Назад</button>
           </form>
-          <p class="entry-demo">Тестовый адрес должен заканчиваться на neuroday.test.</p>
+          <p class="entry-demo" id="entry-email-help">Тестовый адрес должен заканчиваться на neuroday.test.</p>
         </section>
         <section id="code-step" hidden>
           <h1>Проверьте почту</h1>
@@ -92,25 +101,40 @@
       <img id="entry-portrait" class="entry-portrait" src="/assistant-portrait.png" alt="" width="500" height="500">
     </section>
     <section id="workspace" class="workspace" hidden aria-labelledby="workspace-heading">
-      <nav class="workspace-nav" aria-label="Разделы пространства">
+      <nav id="workspace-navigation" class="workspace-nav" aria-label="Разделы пространства">
         <button id="home-tab" type="button" aria-pressed="true"><img src="/workday/imgIconHome.svg" alt="" width="25" height="25">Мой день</button>
         <button id="schedule-tab" type="button" aria-pressed="false"><img src="/workday/imgIconCalendar.svg" alt="" width="25" height="25">Календарь</button>
         <button id="tasks-tab" type="button" aria-pressed="false"><img src="/workday/imgIconCheck.svg" alt="" width="25" height="25">Мои задачи</button>
         <button type="button" disabled><img src="/workday/imgIconCheck.svg" alt="" width="25" height="25">Мои поручения</button>
-        <button type="button" disabled><img src="/workday/imgIconDoc.svg" alt="" width="25" height="25">Протоколы</button>
+        <button id="protocols-tab" type="button" aria-pressed="false"><img src="/workday/imgIconDoc.svg" alt="" width="25" height="25">Протоколы</button>
+        <section id="protocol-navigation" hidden><h2>Совещания</h2><div id="protocol-filters"></div></section>
         <button class="nav-secondary" type="button" disabled><img src="/workday/imgIconMoney.svg" alt="" width="25" height="25">Счета</button>
-        <button type="button" disabled><img src="/workday/imgIconSettings.svg" alt="" width="25" height="25">Настройки</button>
+        <section class="regional-clocks" aria-label="Региональное время">
+          <h2>Время</h2>
+          <dl id="regional-clock-list"></dl>
+        </section>
+        <div class="workspace-service-nav">
+          <button id="contacts-tab" type="button" aria-pressed="false"><img src="/workday/contact-book.svg" alt="" width="25" height="25">Контакты</button>
+          <button id="integrations-tab" type="button" aria-pressed="false"><img src="/workday/imgIconFile.svg" alt="" width="25" height="25">Интеграции</button>
+          <button id="analytics-tab" type="button" aria-pressed="false" hidden>Аналитика</button>
+          <button id="settings-tab" type="button" aria-pressed="false"><img src="/workday/imgIconSettings.svg" alt="" width="25" height="25">Настройки</button>
+        </div>
       </nav>
       <div class="workspace-main">
       <div class="workday-heading">
-        <div class="space-switch" aria-label="Пространство">
-          <button type="button" disabled title="Рабочее пространство пока недоступно">Рабочее</button>
-          <span>Личное</span>
+        <button type="button" id="toggle-workspace-nav" class="quiet" aria-controls="workspace-navigation" aria-expanded="true" disabled>Свернуть меню</button>
+        <div class="space-filters" id="workspace-filters" role="group" aria-label="Пространство">
+          <label class="inline-check"><input id="space-work" type="checkbox" checked>Рабочее</label>
+          <label class="inline-check"><input id="space-personal" type="checkbox" checked>Личное</label>
         </div>
-        <h1 id="workspace-heading">Мой день</h1>
+        <div class="workspace-title">
+          <h1 id="workspace-heading">Мой день</h1>
+          <button id="create-task" type="button" class="quiet workflow-create" hidden>+ Создать</button>
+        </div>
         <p id="today-label" class="today-label"></p>
       </div>
       <div id="day-overview">
+        <p id="production-today" hidden></p>
         <section class="day-card">
           <h2>Расписание дня</h2>
           <ul id="day-events" class="day-list"></ul>
@@ -118,13 +142,10 @@
         </section>
         <section class="day-card">
           <h2>Мои задачи</h2>
-          <ul id="day-tasks" class="day-list"></ul>
+          <ul id="day-tasks" class="day-list" tabindex="0" aria-label="Список задач"></ul>
           <p id="day-tasks-empty" class="day-empty" hidden>В пространстве пока нет поручений.</p>
         </section>
-        <section class="day-card">
-          <h2>Требует внимания</h2>
-          <p id="day-attention" class="day-empty"></p>
-        </section>
+
       </div>
       <section id="calendar-view" aria-label="Календарь на неделю" hidden>
         <div class="calendar-controls">
@@ -132,8 +153,65 @@
           <button type="button" class="quiet" id="calendar-prev" aria-label="Предыдущая неделя">‹</button>
           <button type="button" class="quiet" id="calendar-next" aria-label="Следующая неделя">›</button>
           <strong id="calendar-range" aria-live="polite"></strong>
+          <button type="button" class="quiet workflow-create" id="create-meeting">+ Создать</button>
         </div>
+        <p id="production-coverage" class="day-empty" hidden></p>
         <div class="calendar-scroll"><div class="calendar-grid" id="calendar-grid"></div></div>
+      </section>
+      <section id="task-view" aria-label="Мои задачи" hidden>
+        <div class="workflow-tabs" aria-label="Вкладки задач">
+          <button type="button" data-task-tab="current" aria-pressed="true">Текущие</button>
+          <button type="button" data-task-tab="pending" aria-pressed="false">Требует верификации</button>
+          <button type="button" data-task-tab="undated" aria-pressed="false">Без срока</button>
+          <button type="button" data-task-tab="all" aria-pressed="false">Все</button>
+        </div>
+        <div class="workflow-toolbar task-toolbar">
+          <input id="task-search" type="search" aria-label="Поиск задач" placeholder="Поиск задач">
+          <details class="task-filter" id="task-filters">
+            <summary aria-label="Фильтры и группировка задач"><span id="task-grouping-label">По срокам</span></summary>
+            <div class="task-filter-menu">
+              <label>Группировка <select id="task-grouping"><option value="due">По срокам</option><option value="source">По источнику</option></select></label>
+              <label>Источник <select id="task-source"><option value="">Все источники</option><option>Google Tasks</option><option>Telegram</option><option>MYmeet</option><option>Neuroday</option></select></label>
+            </div>
+          </details>
+        </div>
+        <div id="task-groups"></div>
+      </section>
+      <section id="integrations-view" aria-labelledby="workspace-heading" hidden>
+        <p class="integrations-intro">Подключайте сервисы для работы с нейросекретарём.</p>
+        <p id="integrations-feedback" role="status" hidden></p>
+        <button type="button" id="reload-integrations" class="quiet" hidden>Повторить</button>
+        <div id="integration-cards"></div>
+      </section>
+      <section id="admin-view" aria-labelledby="workspace-heading" hidden></section>
+      <section id="contacts-view" aria-labelledby="workspace-heading" hidden></section>
+      <section id="settings-view" aria-label="Настройки" hidden>
+        <form id="preferences-form" class="workspace-preferences">
+          <h2>Рабочие часы</h2>
+          <p id="profile-timezone"></p>
+          <div class="preference-hours">
+            <label class="field">Начало рабочего дня<input type="time" name="workStart" required></label>
+            <label class="field">Окончание рабочего дня<input type="time" name="workEnd" required></label>
+          </div>
+          <label class="field">Имя пользователя<input name="name" maxlength="60" required></label>
+          <label class="field">Часовой пояс<select name="timezoneMode"><option value="auto">Автоматически</option><option value="manual">Вручную</option></select></label>
+          <label class="field">Часовой пояс IANA<input name="timezone" placeholder="Europe/Moscow" required></label>
+          <button class="quiet" type="submit">Сохранить</button>
+          <p id="preferences-feedback" role="status" hidden></p>
+        </form>
+        <div class="day-card calendar-settings">
+          <form id="calendar-settings-form">
+            <label class="field" for="calendar-region">Регион производственного календаря</label>
+            <select id="calendar-region" disabled></select>
+            <button type="submit" id="save-calendar-region" class="quiet" disabled>Сохранить</button>
+            <p id="calendar-settings-feedback" role="status"></p>
+          </form>
+        </div>
+        <a id="export" href="/api/export" download>Скачать данные JSON</a>
+      </section>
+      <section id="protocol-view" aria-label="Протоколы" hidden>
+        <label class="inline-check"><input id="include-completed" type="checkbox">Показывать выполненные</label>
+        <div id="protocol-groups"></div>
       </section>
       <section id="records" class="panel records" aria-label="Поручения и расписание" hidden>
         <form id="filters" class="filters">
@@ -162,25 +240,33 @@
           <p id="next-meeting">Загружаем расписание…</p>
           <button id="open-schedule" type="button">Открыть календарь</button>
         </section>
-        <section class="assistant-card">
-          <h2>Оперативная сводка</h2>
-          <p id="day-summary">Загружаем данные…</p>
-        </section>
-        <div class="assistant-tools">
-          <button class="voice-icon" type="button" disabled aria-label="Голосовой ввод недоступен"><img src="/workday/imgFrame.svg" alt=""></button>
-          <details class="assistant-actions">
-            <summary>Контекстные действия</summary>
-            <button id="open-tasks" type="button">Открыть задачи</button>
-            <a id="export" href="/api/export" download>Скачать данные JSON</a>
-          </details>
-          <div class="assistant-message">
-            <input disabled aria-label="Сообщение нейросекретарю" placeholder="Введите сообщение или запрос…">
-            <img src="/workday/imgIconSend.svg" alt="">
+        <section class="assistant-dialog" aria-label="Диалог с Зиночкой">
+          <h2>Диалог</h2>
+          <div id="assistant-dialog-log" role="log" aria-live="polite">
+            <p id="assistant-dialog-empty">Здесь появятся ваши команды и ответы Зиночки.</p>
           </div>
-        </div>
+          <button id="assistant-speak" class="assistant-speak" type="button" disabled title="Распознавание речи пока недоступно">
+            <img src="/workday/dialog-mic.svg" alt="" width="28" height="28"><span id="assistant-speak-caption">Говорить</span>
+          </button>
+          <p id="assistant-voice-status" role="status" hidden></p>
+          <form id="assistant-dialog-form" class="assistant-message">
+            <input id="assistant-command" aria-label="Сообщение нейросекретарю" placeholder="Введите сообщение…" maxlength="200" required>
+            <button type="submit" class="quiet" aria-label="Отправить">
+              <img src="/workday/dialog-send.svg" alt="" width="24" height="24">
+            </button>
+          </form>
+        </section>
       </aside>
     </section>
   </main>
+  <dialog id="workflow-dialog" aria-labelledby="workflow-dialog-title">
+    <form id="workflow-form">
+      <h2 id="workflow-dialog-title"></h2>
+      <div id="workflow-fields"></div>
+      <p class="notice" id="workflow-error" role="status" hidden></p>
+      <div id="workflow-actions" class="dialog-actions"></div>
+    </form>
+  </dialog>
   <dialog id="editor" aria-labelledby="editor-heading">
     <form id="edit-form">
       <h2 id="editor-heading">Редактирование</h2>

@@ -1,0 +1,70 @@
+.admin-toolbar {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: .8rem 1rem;
+  margin-bottom: 1.25rem;
+  font-weight: 600;
+}
+
+.admin-period {
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+  white-space: nowrap;
+  font-size: .875rem;
+}
+
+.admin-period select {
+  width: auto;
+  border-color: #d3d6dc;
+  border-radius: .5rem;
+  min-height: 44px;
+}
+
+.admin-kpis, .admin-panels {
+  display: grid;
+  gap: 1.25rem;
+  margin: 0 0 1.5rem;
+}
+
+.admin-kpis { grid-template-columns: repeat(auto-fit, minmax(min(10rem, 100%), 1fr)); }
+.admin-panels { grid-template-columns: repeat(auto-fit, minmax(min(13rem, 100%), 1fr)); }
+.admin-card {
+  min-width: 0;
+  background: white;
+  border: 1px solid #d3d6dc;
+  border-radius: .5rem;
+  padding: 1.25rem;
+}
+
+.admin-card h2 {
+  margin-bottom: .85rem;
+  font-size: 1.2rem;
+  letter-spacing: 0;
+}
+
+.admin-kpis .admin-card { min-height: 8.4rem; }
+.admin-kpis dt { font-size: 1.06rem; }
+.admin-kpis dd {
+  margin: 1.1rem 0 0;
+  font-size: 2.25rem;
+  font-weight: 650;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.admin-panel { min-height: 13rem; }
+.admin-empty { padding-block: 2.6rem; text-align: center; }
+.admin-empty, .admin-first-value p { color: var(--muted); }
+.admin-features dl { margin: 0; }
+.admin-features dl > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: .5rem 0;
+  border-bottom: 1px solid #e5e7eb;
+}
+.admin-features dd { margin: 0; font-variant-numeric: tabular-nums; }
+.admin-first-value { min-height: 10rem; }
+#admin-view > [role="status"] { margin-bottom: 1rem; }

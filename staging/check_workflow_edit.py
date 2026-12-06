@@ -1,0 +1,455 @@
+"""Browser regression for the isolated Neuroday row editor. No external calls."""
+import re
+import socket
+import ssl
+import subprocess
+import sys
+import tempfile
+import time
+from datetime import datetime, timedelta
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+from playwright.sync_api import expect, sync_playwright
+
+
+def check_space_filters(page, origin):
+    session = page.request.get(origin + "/api/session").json()
+    headers = {"Origin": origin, "X-CSRF-Token": session["csrf"]}
+    instant = datetime.now().replace(hour=12, minute=0, second=0, microsecond=0)
+    for category in ("work", "personal"):
+        title = "Filter " + category
+        assert page.request.post(origin + "/api/workspace/create", headers=headers, data={
+            "title": title, "visibility": category, "due": instant.date().isoformat(),
+        }).status == 200
+        assert page.request.post(origin + "/api/workspace/meeting", headers=headers, data={
+            "title": "Meeting " + category, "visibility": category,
+            "starts_at": instant.isoformat(timespec="minutes"),
+            "ends_at": (instant + timedelta(hours=1)).isoformat(timespec="minutes"),
+        }).status == 200
+    original = page.request.get(origin + "/api/workspace").json()
+    work = page.get_by_role("checkbox", name="Рабочее", exact=True)
+    personal = page.get_by_role("checkbox", name="Личное", exact=True)
+    expect(work).to_be_checked()
+    expect(personal).to_be_checked()
+    for section, container, kind in (("home", "#day-tasks", "Filter"),
+                                     ("schedule", "#calendar-grid", "Meeting"),
+                                     ("tasks", "#task-groups", "Filter")):
+        page.locator(f"#{section}-tab").click()
+        listing = page.locator(container)
+        for work_on, personal_on in ((True, True), (True, False), (False, True), (False, False)):
+            work.set_checked(work_on)
+            personal.set_checked(personal_on)
+            for label, enabled in (("work", work_on), ("personal", personal_on)):
+                task = listing.get_by_text(f"{kind} {label}", exact=True)
+                if enabled:
+                    expect(task).to_be_visible()
+                else:
+                    expect(task).to_have_count(0)
+        work.check()
+        personal.check()
+    page.locator("#task-filters summary").click()
+    page.locator("#task-grouping").select_option("source")
+    assert not page.locator("#task-filters").evaluate("(node) => node.open")
+    expect(page.locator("#task-grouping-label")).to_have_text("Группировка: по источнику")
+    group = page.locator("#task-groups").get_by_role("button", name="Neuroday", exact=True)
+    group.click()
+    expect(group).to_have_attribute("aria-expanded", "false")
+    expect(page.locator("#task-groups").get_by_text("Filter personal", exact=True)).to_be_hidden()
+    group.click()
+    expect(page.locator("#task-groups").get_by_text("Filter personal", exact=True)).to_be_visible()
+    page.locator("#task-filters summary").click()
+    page.locator("#task-source").select_option("MYmeet")
+    expect(page.locator("#task-groups").get_by_text("Filter personal", exact=True)).to_have_count(0)
+    page.locator("#task-source").select_option("")
+    page.locator("#task-grouping").select_option("due")
+    expect(page.locator("#task-grouping-label")).to_have_text("По срокам")
+    page.locator("#task-search").fill("Filter personal")
+    expect(page.locator("#task-groups").get_by_text("Filter work", exact=True)).to_have_count(0)
+    expect(page.locator("#task-groups").get_by_text("Filter personal", exact=True)).to_be_visible()
+    page.locator("#task-search").fill("")
+    assert page.request.get(origin + "/api/workspace").json() == original
+
+
+def check_integrations(page, origin):
+    page.locator("#integrations-tab").click()
+    expect(page.locator("#workspace-heading")).to_have_text("Интеграции")
+    view = page.locator("#integrations-view")
+    expect(view.get_by_role("heading")).to_have_text(
+        ["Google Calendar", "Google Tasks", "Telegram", "MYmeet"])
+    expect(view.locator(".integration-card")).to_have_count(4)
+    buttons = view.locator('button[data-action="connect"]:disabled')
+    expect(buttons).to_have_count(4)
+    expect(view.get_by_text("Доступ подтверждён", exact=True)).to_have_count(0)
+    expect(view.get_by_text("Синхронизация выключена.")).to_have_count(2)
+    expect(page.locator("#workspace-filters")).to_be_hidden()
+
+    page.goto(origin + "/?section=integrations&google=failed")
+    expect(page.locator("#workspace-heading")).to_have_text("Интеграции")
+    expect(page.locator("#notice")).to_have_text("Ошибка подключения Google. Попробуйте ещё раз.")
+    assert "google=" not in page.url
+    page.goto(origin + "/?section=integrations&google=mismatch")
+    expect(page.locator("#notice")).to_contain_text("Выберите тот же аккаунт Google")
+    assert "google=" not in page.url
+
+    calendar_status = "connected"
+    stale_session = False
+    expected_csrf = page.request.get(origin + "/api/session").json()["csrf"]
+    status_path = "**/api/integrations"
+    check_path = "**/api/integrations/google-calendar/check"
+    private_marker = "fixture-private-provider-response"
+
+    def integration_status(route):
+        assert route.request.headers["x-csrf-token"] == expected_csrf
+        if stale_session:
+            route.fulfill(status=403, json={"error": private_marker})
+            return
+        route.fulfill(json={"integrations": [
+            {"id": "google-calendar", "status": calendar_status, "lastChecked": "2026-12-03T12:00:00Z"},
+            {"id": "google-tasks", "status": "disconnected"},
+            {"id": "telegram", "status": "not_configured"},
+            {"id": "mymeet", "status": "not_configured"},
+        ]})
+
+    def revoke_access(route):
+        nonlocal calendar_status
+        calendar_status = "reauth_required"
+        route.fulfill(status=409, json={"error": private_marker})
+
+    page.route(status_path, integration_status)
+    page.route(check_path, revoke_access)
+    try:
+        page.locator("#home-tab").click()
+        page.locator("#integrations-tab").click()
+        calendar = view.get_by_role("article", name="Google Calendar", exact=True)
+        tasks = view.get_by_role("article", name="Google Tasks", exact=True)
+        expect(calendar.get_by_text("Доступ подтверждён", exact=True)).to_be_visible()
+        expect(calendar.get_by_text("Последняя проверка:")).to_be_visible()
+        expect(tasks.get_by_text("Не подключена", exact=True)).to_be_visible()
+        calendar.get_by_role("button", name="Проверить доступ Google Calendar").click()
+        expect(calendar.get_by_text("Требуется повторная авторизация", exact=True)).to_be_visible()
+        expect(calendar.get_by_text("Ошибка проверки доступа. Попробуйте ещё раз.")).to_be_visible()
+        expect(page.get_by_text(private_marker)).to_have_count(0)
+        expect(calendar.get_by_role("button", name="Подключить заново Google Calendar")).to_be_visible()
+
+        stale_session = True
+        page.locator("#home-tab").click()
+        page.locator("#integrations-tab").click()
+        expect(page.locator("#workspace")).to_be_hidden()
+        expect(page.locator("#notice")).to_contain_text("Сессия изменилась или истекла")
+        expect(page.get_by_text(private_marker)).to_have_count(0)
+    finally:
+        page.unroute(status_path)
+        page.unroute(check_path)
+
+    page.goto(origin)
+    expect(view).to_be_hidden()
+    expect(page.locator("#workspace-heading")).to_have_text("Мой день")
+
+
+def check_production_calendar(page, origin):
+    page.locator("#settings-tab").click()
+    region = page.locator("#calendar-region")
+    expect(region).to_have_value("Россия — федеральный календарь")
+    region.select_option("Саратовская область")
+    page.locator("#save-calendar-region").click()
+    expect(page.locator("#calendar-settings-feedback")).to_have_text("Регион сохранён.")
+    query = origin + "/api/production-calendar?start=2026-04-21&days=1"
+    assert page.request.get(query).json()["days"][0]["label"] == "Радоница"
+    assert page.request.get(origin + "/api/production-calendar?start=2026-12-31&days=2").json()["days"][1]["date"] == "2027-01-01"
+    assert page.request.get(origin + "/api/production-calendar?start=invalid&days=500").status == 400
+    assert page.request.post(origin + "/api/calendar-settings",
+                             headers={"Origin": origin}, data={"region": "Москва"}).status == 403
+
+    page.clock.set_fixed_time(datetime(2026, 4, 21, 12))
+    page.locator("#home-tab").click()
+    expect(page.locator("#production-today")).to_have_text("Радоница")
+    page.locator("#schedule-tab").click()
+    page.locator("#calendar-today").click()
+    holiday = page.locator('[data-production-date="2026-04-21"]')
+    expect(holiday.get_by_text("Радоница")).to_be_visible()
+    holiday_column = holiday.locator("..")
+    expect(holiday_column).to_have_css("background-color", "rgb(251, 238, 240)")
+    assert holiday_column.evaluate("(node) => getComputedStyle(node).backgroundImage.includes('gradient')")
+    work_column = page.locator('[data-production-date="2026-04-22"]').locator("..")
+    expect(work_column).to_have_css("background-color", "rgba(0, 0, 0, 0)")
+    page.locator("#space-work").uncheck()
+    page.locator("#space-personal").uncheck()
+    expect(holiday.get_by_text("Радоница")).to_be_visible()
+
+    with page.expect_response(lambda response: response.url.endswith("/api/logout")) as logout:
+        page.locator("#logout").click()
+    assert logout.value.status == 200
+    assert page.request.get(query).status == 401
+
+    page.goto(origin + "/?section=integrations&google=failed")
+    expect(page.locator("#notice")).to_have_text("Войдите в Neuroday и начните подключение Google заново.")
+    assert "google=" not in page.url
+
+
+def check_assistant_dialog(page, origin):
+    page.locator("#home-tab").click()
+    expect(page.get_by_text("Требует внимания", exact=True)).to_have_count(0)
+    command = page.locator("#assistant-command")
+    log = page.locator("#assistant-dialog-log")
+    command.fill("Добавь задачу: Проверка диалога")
+    command.press("Enter")
+    expect(log).to_contain_text("Задача добавлена.")
+    expect(page.locator("#day-tasks")).to_contain_text("Проверка диалога")
+    command.fill("Отправь приглашение")
+    command.press("Enter")
+    expect(log).to_contain_text("Команда не выполнена.")
+    csrf = page.request.get(origin + "/api/session").json()["csrf"]
+    request_id = "00000000-0000-4000-8000-000000000001"
+    data = {"command": "Создай задачу: Повтор команды", "requestId": request_id}
+    endpoint = origin + "/api/assistant/command"
+    forbidden = page.request.post(endpoint, headers={"Origin": origin}, data=data)
+    assert forbidden.status == 403
+    headers = {"Origin": origin, "X-CSRF-Token": csrf}
+    first = page.request.post(endpoint, headers=headers, data=data)
+    second = page.request.post(endpoint, headers=headers, data=data)
+    assert first.status == second.status == 200 and first.json() == second.json()
+
+
+def check_fixture_interfaces(page, origin):
+    speak = page.locator("#assistant-speak")
+    expect(speak).to_be_disabled()
+    expect(page.locator("#analytics-tab")).to_be_hidden()
+    page.evaluate("""() => {
+      Object.defineProperty(navigator.mediaDevices, 'getUserMedia', { value: async () => ({
+        getTracks: () => [{ stop: () => { window.fixtureMicrophoneReleased = true; } }]
+      })});
+      window.MediaRecorder = class extends EventTarget {
+        static isTypeSupported(type) { return type === "audio/mp4"; }
+        start() { this.state = 'recording'; }
+        stop() {
+          this.state = 'inactive';
+          this.dispatchEvent(Object.assign(new Event('dataavailable'), {data: new Blob(['fixture'])}));
+          this.dispatchEvent(new Event('stop'));
+        }
+      };
+      configureVoice({linked: true, voiceFixture: true});
+    }""")
+    voice = "**/api/fixture/voice"
+    analytics = "**/api/fixture/admin/analytics?days=*"
+    csrf = page.request.get(origin + "/api/session").json()["csrf"]
+    def transcribe(route):
+        assert route.request.headers["x-csrf-token"] == csrf
+        assert route.request.headers["content-type"] == "audio/mp4"
+        assert route.request.post_data == "fixture"
+        route.fulfill(json={"transcript": "Добавь задачу: Голосовой черновик"})
+    page.route(voice, transcribe)
+    speak.click()
+    expect(speak).to_have_text("Остановить")
+    speak.click()
+    expect(page.locator("#assistant-command")).to_have_value("Добавь задачу: Голосовой черновик")
+    assert page.evaluate("window.fixtureMicrophoneReleased")
+    expect(page.locator("#day-tasks")).not_to_contain_text("Голосовой черновик")
+    page.locator("#assistant-command").fill("")
+    page.unroute(voice)
+    page.evaluate("configureVoice({linked: true})")
+
+    def aggregates(route):
+        assert route.request.headers["x-csrf-token"] == csrf
+        days = int(route.request.url.rsplit("=", 1)[1])
+        route.fulfill(json={"days": days, "registeredAccounts": 3, "activeAccounts": days,
+                            "firstValue": 1, "features": {"tasks_used": 1, "calendar_used": 0}})
+    page.route(analytics, aggregates)
+    page.evaluate("byId('analytics-tab').hidden = false")
+    page.locator("#analytics-tab").click()
+    panel = page.locator("#admin-view")
+    expect(panel.get_by_text("Активные пользователи", exact=True)).to_be_visible()
+    expect(panel.locator(".admin-kpis dd").nth(1)).to_have_text("7")
+    panel.get_by_role("combobox").select_option("30")
+    expect(panel.locator(".admin-kpis dd").nth(1)).to_have_text("30")
+    page.locator("#home-tab").click()
+    page.unroute(analytics)
+    page.evaluate("byId('analytics-tab').hidden = true; clearAdminAnalytics()")
+
+
+def check_workspace_tools(page, origin):
+    page.locator("#home-tab").click()
+    navigation = page.locator("#workspace-navigation")
+    toggle = page.locator("#toggle-workspace-nav")
+    expect(navigation.locator("#regional-clock-list dd")).to_have_count(6)
+    expect(navigation.locator("#regional-clock-list dd").first).to_have_text(
+        re.compile(r"^\d{2}:\d{2}$"))
+    assistant = page.locator(".workspace-assistant").bounding_box()
+    central = page.locator(".workspace-main").bounding_box()
+    toggle.press("Enter")
+    expect(navigation).to_be_hidden()
+    assert page.locator(".workspace-assistant").bounding_box()["width"] == assistant["width"]
+    assert page.locator(".workspace-main").bounding_box()["width"] > central["width"]
+    page.reload()
+    expect(toggle).to_have_attribute("aria-expanded", "false")
+    toggle.press("Enter")
+    expect(navigation).to_be_visible()
+
+    page.locator("#settings-tab").click()
+    form = page.locator("#preferences-form")
+    expect(form.locator('[name="workStart"]')).to_have_value("09:00")
+    form.locator('[name="timezoneMode"]').select_option("manual")
+    form.locator('[name="timezone"]').fill("Asia/Anadyr")
+    form.locator('[name="workStart"]').fill("08:30")
+    form.get_by_role("button", name="Сохранить").click()
+    expect(form.locator("#profile-timezone")).to_have_text("Часовой пояс: Asia/Anadyr")
+    csrf = page.request.get(origin + "/api/session").json()["csrf"]
+    headers = {"Origin": origin, "X-CSRF-Token": csrf}
+    value = page.request.post(origin + "/api/preferences", headers=headers,
+                              data={"browserTimezone": "Europe/Moscow"}).json()
+    assert value["timezone"] == "Asia/Anadyr"
+
+    page.locator("#contacts-tab").click()
+    contacts = page.locator("#contacts-view")
+    contacts.get_by_role("button", name="Добавить контакт").click()
+    contacts.locator('input[name="first_name"]').fill("Тест")
+    contacts.locator('input[name="last_name"]').fill("Контакт")
+    contacts.locator('input[name="email"]').fill("contact@example.test")
+    contacts.get_by_role("button", name="Сохранить контакт").click()
+    expect(contacts.get_by_text("contact@example.test", exact=True)).to_be_visible()
+    contacts.get_by_role("searchbox").fill("no-such-contact")
+    expect(contacts.get_by_text("Контакты не найдены", exact=True)).to_be_visible()
+    contacts.get_by_role("searchbox").fill("Контакт")
+    expect(contacts.get_by_text("contact@example.test", exact=True)).to_be_visible()
+
+
+def check(browser, origin, mailbox):
+    page = browser.new_page(ignore_https_errors=True, viewport={"width": 1648, "height": 928})
+    page.goto(origin)
+    page.get_by_role("button", name="Начать работу").click()
+    email = "workflow-regression@neuroday.test"
+    page.locator("#entry-email").fill(email)
+    page.get_by_role("button", name="Получить код").click()
+    expect(page.locator("#entry-code")).to_be_visible()
+    page.locator("#entry-code").fill(next(mailbox.glob(email + "-*.txt")).read_text().strip())
+    page.locator("#verify-code button[type=submit]").click()
+    page.get_by_role("button", name="Выбрать внешность").click()
+    page.get_by_role("button", name="Продолжить").click()
+    page.get_by_role("button", name="Готово").click()
+    check_integrations(page, origin)
+    check_workspace_tools(page, origin)
+    check_assistant_dialog(page, origin)
+    check_fixture_interfaces(page, origin)
+    page.locator("#home-tab").click()
+    check_space_filters(page, origin)
+    page.locator("#tasks-tab").click()
+    page.get_by_role("button", name="Требует верификации").click()
+    page.get_by_role("button", name="Проверить").first.click()
+    row = page.locator("#task-groups tr[data-editing]")
+    row.get_by_role("textbox", name="Название задачи").fill("Аудит редактора")
+    row.get_by_role("textbox", name="Поручитель").fill("Поручитель QA")
+    row.get_by_role("checkbox", name="Подтверждаю отсутствие срока").check()
+    row.get_by_role("button", name="Подтвердить задачу").click()
+    expect(row).to_have_count(0)
+
+    page.locator("#protocols-tab").click()
+    expect(page.get_by_role("columnheader", name="Дата встречи")).to_have_count(0)
+    expect(page.locator("#protocol-groups h3").filter(has_text=" · ")).to_have_count(3)
+    block = page.locator("#protocol-groups tr").filter(has_text="Аудит редактора")
+    expect(block.get_by_role("button", name="Удалить")).to_have_count(0)
+    expect(block.locator("td").nth(2)).to_have_text("—")
+    block.get_by_role("button", name="Редактировать").click()
+    row = page.locator("#protocol-groups tr[data-editing]")
+    title = row.get_by_role("textbox", name="Название задачи")
+    assignee = row.get_by_role("textbox", name="Исполнитель")
+    title.fill("Локальный черновик")
+    assignee.fill("Исполнитель QA")
+
+    snapshot = page.request.get(origin + "/api/workspace").json()
+    item = next(task for task in snapshot["tasks"] if task["title"] == "Аудит редактора")
+    csrf = page.request.get(origin + "/api/session").json()["csrf"]
+    changed = page.request.post(origin + "/api/workspace/edit", headers={
+        "Origin": origin, "X-CSRF-Token": csrf,
+    }, data={"id": item["id"], "version": item["version"], "title": "Правка на сервере",
+             "due": "2026-12-10", "assigner": "Поручитель QA"})
+    assert changed.status == 200
+    row.get_by_role("button", name="Сохранить").click()
+    expect(row.get_by_text("Название задачи: Правка на сервере")).to_be_visible()
+    expect(title).to_have_value("Локальный черновик")
+    expect(assignee).to_have_value("Исполнитель QA")
+    expect(row.get_by_role("button", name="Сохранить")).to_be_disabled()
+    page.locator("#include-completed").check()
+    expect(title).to_have_value("Локальный черновик")
+    page.locator("#tasks-tab").click()
+    page.locator("#protocols-tab").click()
+    expect(title).to_have_value("Локальный черновик")
+    row.get_by_role("button", name="Продолжить с актуальной версией").click()
+    expect(row.locator('[name="due"]')).to_have_value("2026-12-10")
+    page.route("**/api/workspace/edit", lambda route: route.abort())
+    row.get_by_role("button", name="Сохранить").click()
+    expect(row.get_by_role("status")).not_to_be_empty()
+    expect(title).to_have_value("Локальный черновик")
+    expect(assignee).to_have_value("Исполнитель QA")
+    page.unroute("**/api/workspace/edit")
+    row.get_by_role("button", name="Сохранить").click()
+    expect(row).to_have_count(0)
+    block = page.locator("#protocol-groups tr").filter(has_text="Локальный черновик")
+    expect(block.locator("td").nth(2)).to_have_text("Исполнитель QA")
+    expect(block.locator("td").nth(3)).to_have_text("10 декабря")
+    page.locator("#tasks-tab").click()
+    page.locator('[data-task-tab="all"]').click()
+    block = page.locator("#task-groups tr").filter(has_text="Локальный черновик")
+    expect(block.get_by_text("Поручитель QA")).to_be_visible()
+    expect(block.get_by_role("button", name="Удалить")).to_be_visible()
+    block.get_by_text("Локальный черновик").dblclick()
+    row = page.locator("#task-groups tr[data-editing]")
+    row.get_by_role("textbox", name="Название задачи").fill("Правка для отмены")
+    row.get_by_role("button", name="Отмена").click()
+    expect(block).to_be_visible()
+
+    label = "Выполнено: Локальный черновик"
+    with page.expect_response(lambda response: response.url.endswith("/api/workspace/status")) as done:
+        block.get_by_role("checkbox", name=label).check()
+    assert done.value.status == 200
+    page.locator("#protocols-tab").click()
+    checkbox = page.locator("#protocol-groups").get_by_role("checkbox", name=label)
+    expect(checkbox).to_be_checked()
+    with page.expect_response(lambda response: response.url.endswith("/api/workspace/status")) as reopened:
+        checkbox.uncheck()
+    assert reopened.value.status == 200
+    expect(checkbox).not_to_be_checked()
+    check_production_calendar(page, origin)
+
+
+def main():
+    repo = Path(__file__).resolve().parent.parent
+    with tempfile.TemporaryDirectory() as directory, socket.socket() as listener:
+        root = Path(directory)
+        mailbox = root / "mail"
+        mailbox.mkdir(mode=0o700)
+        cert, key = root / "test.crt", root / "test.key"
+        db = root / "test.sqlite"
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+                        "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1",
+                        "-keyout", str(key), "-out", str(cert)], check=True, capture_output=True)
+        subprocess.run([sys.executable, "-m", "saas_demo", "init", "--db", str(db)], cwd=repo, check=True)
+        listener.bind(("127.0.0.1", 0))
+        port = listener.getsockname()[1]
+        listener.close()
+        origin = f"https://127.0.0.1:{port}"
+        with subprocess.Popen([sys.executable, "-m", "saas_demo", "serve", "--db", str(db),
+                               "--cert", str(cert), "--key", str(key), "--port", str(port),
+                               "--test-mailbox", str(mailbox)], cwd=repo, stdout=subprocess.DEVNULL) as server:
+            try:
+                context = ssl.create_default_context(cafile=str(cert))
+                for _ in range(100):
+                    try:
+                        with urllib.request.urlopen(origin + "/api/session", context=context, timeout=1):
+                            break
+                    except urllib.error.URLError:
+                        if server.poll() is not None:
+                            raise
+                        time.sleep(0.05)
+                else:
+                    raise RuntimeError("Synthetic server did not start")
+                with sync_playwright() as playwright:
+                    browser = playwright.chromium.launch(headless=True)
+                    check(browser, origin, mailbox)
+            finally:
+                server.terminate()
+    print("PASS integration statuses, OAuth feedback, space filters, inline editor and production calendar")
+
+
+if __name__ == "__main__":
+    main()

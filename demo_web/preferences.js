@@ -103,7 +103,7 @@ async function changeWorkspacePreferences(changes, feedback, fill, revision = wo
       data: { ...changes, revision } });
     if (csrf === state.csrf) {
       applyWorkspacePreferences(value, fill);
-      showNotice("Настройки сохранены.", feedback);
+      if (fill) showNotice("Настройки сохранены.", feedback);
     }
   } catch (error) {
     if (csrf === state.csrf) {

@@ -296,6 +296,7 @@ def check_workspace_tools(page, origin):
     toggle.press("Enter")
     expect(navigation).to_be_hidden()
     expect(toggle).to_have_accessible_name("Показать меню")
+    expect(page.locator("#notice")).to_be_hidden()
     expect(clocks).to_be_visible()
     assert page.locator(".workspace-assistant").bounding_box()["width"] == assistant["width"]
     assert page.locator(".workspace-main").bounding_box()["width"] > central["width"]
@@ -303,6 +304,7 @@ def check_workspace_tools(page, origin):
     expect(toggle).to_have_attribute("aria-expanded", "false")
     toggle.press("Enter")
     expect(navigation).to_be_visible()
+    expect(page.locator("#notice")).to_be_hidden()
 
     page.locator("#settings-tab").click()
     form = page.locator("#preferences-form")
@@ -332,6 +334,7 @@ def check_workspace_tools(page, origin):
     form.locator('[name="workStart"]').fill("08:30")
     form.get_by_role("button", name="Сохранить").click()
     expect(form.locator("#profile-timezone")).to_have_text("Часовой пояс: Asia/Anadyr")
+    expect(form.locator("#preferences-feedback")).to_have_text("Настройки сохранены.")
     csrf = page.request.get(origin + "/api/session").json()["csrf"]
     headers = {"Origin": origin, "X-CSRF-Token": csrf}
     value = page.request.post(origin + "/api/preferences", headers=headers,

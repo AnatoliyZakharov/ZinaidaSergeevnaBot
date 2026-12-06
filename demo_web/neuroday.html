@@ -143,13 +143,21 @@
           <ul id="day-birthday-list" class="day-list"></ul>
         </section>
         <section class="day-card">
-          <h2>Расписание дня</h2>
-          <ul id="day-events" class="day-list"></ul>
+          <h2 id="day-events-title">Расписание дня</h2>
+          <table class="day-table day-event-table" aria-labelledby="day-events-title">
+            <thead id="day-events-columns"><tr><th scope="col">Время</th><th scope="col">Длительность</th><th scope="col">Название</th><th scope="col">Организатор</th></tr></thead>
+            <tbody id="day-events"></tbody>
+          </table>
           <p id="day-events-empty" class="day-empty" hidden>В расписании пока нет событий.</p>
         </section>
         <section class="day-card">
-          <h2>Мои задачи</h2>
-          <ul id="day-tasks" class="day-list" tabindex="0" aria-label="Список задач"></ul>
+          <h2 id="day-tasks-title">Мои задачи</h2>
+          <div class="day-task-scroll" id="day-task-scroll" tabindex="0" role="region" aria-labelledby="day-tasks-title">
+            <table class="day-table day-task-table" aria-labelledby="day-tasks-title">
+              <thead id="day-task-columns"><tr><th scope="col">Статус</th><th scope="col">Задача</th><th scope="col">Поручитель</th></tr></thead>
+              <tbody id="day-tasks"></tbody>
+            </table>
+          </div>
           <p id="day-tasks-empty" class="day-empty" hidden>В пространстве пока нет поручений.</p>
         </section>
 

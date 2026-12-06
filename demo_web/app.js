@@ -262,6 +262,26 @@ function showTodayBirthdays(items, date) {
 
 byId("show-birthdays")?.addEventListener("change", () => void loadRows());
 
+function dayTableRow(values) {
+  const row = document.createElement("tr");
+  for (const value of values) {
+    const cell = row.insertCell();
+    cell.append(value);
+  }
+  return row;
+}
+
+function meetingDuration(item) {
+  if (item.all_day) return "Весь день";
+  if (!item.ends_at) return "—";
+  const start = new Date(item.canonical_start || item.starts_at);
+  const end = new Date(item.canonical_end || item.ends_at);
+  const minutes = Math.round((end - start) / 60000);
+  if (!Number.isFinite(minutes) || minutes <= 0) return "—";
+  const hours = Math.floor(minutes / 60);
+  return [hours ? hours + " ч" : "", minutes % 60 ? minutes % 60 + " мин" : ""].filter(Boolean).join(" ");
+}
+
 async function loadDay() {
   const version = ++state.dayVersion;
   try {
@@ -281,11 +301,13 @@ async function loadDay() {
     const scheduledToday = byId("workspace-portrait")
       ? calendar.items.filter(item => new Date(item.starts_at).toDateString() === instant.toDateString())
       : calendar.items;
+    const tableLayout = byId("day-events").tagName === "TBODY";
     const events = scheduledToday.map((item) => {
       const row = document.createElement("li");
       const time = document.createElement("time");
       time.dateTime = item.starts_at;
-      time.textContent = eventTime.format(new Date(item.starts_at));
+      time.textContent = item.all_day ? "Весь день" : (tableLayout ? calendarHour : eventTime).format(new Date(item.starts_at));
+      if (tableLayout) return dayTableRow([time, item.all_day ? "—" : meetingDuration(item), item.title, item.organizer || "—"]);
       const title = document.createElement("span");
       title.textContent = item.title;
       row.append(time, title);
@@ -293,14 +315,17 @@ async function loadDay() {
     });
     byId("day-events").replaceChildren(...events);
     byId("day-events-empty").hidden = events.length > 0;
+    if (tableLayout) byId("day-events-columns").hidden = !events.length;
     const taskRows = tasks.items.map((item) => {
       const row = document.createElement("li");
       const label = document.createElement("label");
       const checkbox = document.createElement("input");
       checkbox.type = "checkbox";
+      checkbox.setAttribute("aria-label", item.title);
       checkbox.checked = item.status === "Выполнено";
       checkbox.disabled = ["Отменено", "Требует верификации"].includes(item.status);
       checkbox.addEventListener("change", () => void changeDayTask(item, checkbox));
+      if (tableLayout) return dayTableRow([checkbox, item.title, item.assigner || "—"]);
       const title = document.createElement("span");
       title.textContent = item.title;
       label.append(checkbox, title);
@@ -309,6 +334,7 @@ async function loadDay() {
     });
     byId("day-tasks").replaceChildren(...taskRows);
     byId("day-tasks-empty").hidden = taskRows.length > 0;
+    if (tableLayout) byId("day-task-scroll").hidden = !taskRows.length;
     const open = tasks.items.filter((item) => item.status === "В работе").length;
     if (byId("day-summary")) byId("day-summary").textContent = `Событий в расписании — ${events.length}. Поручений в работе — ${open}.`;
     if (byId("day-attention")) byId("day-attention").textContent = open ? `Открытые поручения — ${open}.` : "Открытых поручений нет.";

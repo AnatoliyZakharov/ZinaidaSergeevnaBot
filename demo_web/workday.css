@@ -204,3 +204,21 @@
 .skill-card summary { cursor: pointer; }
 @media (max-width: 760px) { .skills-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 480px) { .skills-grid { grid-template-columns: minmax(0, 1fr); } }
+
+.day-table { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: .9rem; }
+.day-table th, .day-table td { padding: .4rem .65rem; text-align: left; overflow-wrap: anywhere; }
+.day-table th { font-size: .78rem; }
+.day-table tbody tr { border-top: 1px solid var(--line); }
+.day-event-table th:first-child { width: 13%; }
+.day-event-table th:nth-child(2) { width: 18%; }
+.day-table th:last-child { width: 23%; }
+.day-task-table th:first-child { width: 4.1rem; }
+.day-task-scroll { max-height: 15rem; overflow: auto; }
+.day-task-scroll thead { position: sticky; top: 0; background: #f6f7f9; }
+.day-task-table input[type="checkbox"] { width: 1rem; min-height: 1rem; margin: 0; }
+@media (max-width: 480px) {
+  .day-table th, .day-table td { padding: .35rem; }
+  .day-event-table th:nth-child(2) { width: 23%; }
+  .day-table th:last-child { width: 24%; }
+  .day-task-table th:first-child { width: 3.4rem; }
+}

@@ -31,6 +31,12 @@ def check_space_filters(page, origin):
     original = page.request.get(origin + "/api/workspace").json()
     work = page.get_by_role("checkbox", name="Рабочее", exact=True)
     personal = page.get_by_role("checkbox", name="Личное", exact=True)
+    page.locator("#home-tab").click()
+    expect(page.get_by_role("table", name="Расписание дня").get_by_role("columnheader")).to_have_text(
+        ["Время", "Длительность", "Название", "Организатор"])
+    expect(page.get_by_role("table", name="Мои задачи").get_by_role("columnheader")).to_have_text(
+        ["Статус", "Задача", "Поручитель"])
+    expect(page.get_by_role("row").filter(has_text="Meeting work")).to_contain_text("1 ч")
     expect(work).to_be_checked()
     expect(personal).to_be_checked()
     for section, container, kind in (("home", "#day-tasks", "Filter"),
@@ -376,10 +382,10 @@ def check_large_day_on_mobile(page, origin):
         page.reload()
         events = page.locator("#day-events")
         tasks = page.locator("#day-tasks")
-        expect(events.locator("li")).to_have_count(12)
-        expect(tasks.locator("li")).to_have_count(20)
+        expect(events.locator("tr")).to_have_count(12)
+        expect(tasks.locator("tr")).to_have_count(20)
         assert events.evaluate("el => el.scrollHeight <= el.clientHeight + 1")
-        assert tasks.evaluate("el => el.scrollHeight > el.clientHeight")
+        assert page.locator("#day-task-scroll").evaluate("el => el.scrollHeight > el.clientHeight")
         assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
     finally:
         page.unroute("**/api/workspace")

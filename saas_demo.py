@@ -270,6 +270,8 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
                 raise
             return web.json_response({"linked": False, "passwordLogin": True} if private_preview else {"linked": False})
         result = {"linked": True, "csrf": csrf, "name": name}
+        if private_preview:
+            result["passwordLogin"] = True
         if neuroday:
             result["assistant"] = demo_otp.assistant_profile(workspace, account)
             if voice_fixture is not None:

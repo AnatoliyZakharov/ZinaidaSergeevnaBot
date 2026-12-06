@@ -430,3 +430,42 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
             await self.integration.sync_google_calendar(1, self.session)
         self.assertEqual(self.integration.calendar_items(1, "Europe/Saratov"), original)
         self.assertTrue(all("/primary/events?" in url for url in client.calls))
+
+    async def test_calendar_provider_outage_and_revocation_have_distinct_statuses(self):
+        from neuroday_google_calendar import ProviderError
+        from test_neuroday_google_calendar import event
+
+        provider = "google-calendar"
+        self.google.scope = GOOGLE[provider][0] + " openid"
+        params, proof = self.begin(provider)
+        await self.integration.finish(proof, params["state"][0], "code")
+
+        class Client:
+            error = None
+
+            def get(self, target, token):
+                if self.error is not None:
+                    raise ProviderError(self.error)
+                return {"accessRole": "owner", "items": [event("bound-event")], "nextSyncToken": "first"}
+
+        client = Client()
+        env = {**self.env, "NEURODAY_GOOGLE_CALENDAR_READ_APPROVED": "1"}
+        with patch.dict(os.environ, env, clear=True):
+            self.integration = Integrations(self.workspace, ORIGIN, transport=self.google, calendar_client=client)
+        await self.integration.sync_google_calendar(1, self.session)
+        last_sync = self.integration.list(1)[0]["lastSync"]
+
+        client.error = 503
+        with self.assertRaises(Rejected) as outage:
+            await self.integration.sync_google_calendar(1, self.session)
+        self.assertEqual(outage.exception.status, 502)
+        self.assertEqual(self.integration.list(1)[0]["status"], "connected")
+        self.assertEqual(len(self.integration.calendar_items(1, "Europe/Saratov")), 1)
+
+        client.error = 401
+        with self.assertRaises(Rejected) as revoked:
+            await self.integration.sync_google_calendar(1, self.session)
+        self.assertEqual(revoked.exception.status, 409)
+        self.assertEqual(self.integration.list(1)[0]["status"], "reauth_required")
+        self.assertEqual(self.integration.list(1)[0]["lastSync"], last_sync)
+        self.assertEqual(self.integration.calendar_items(1, "Europe/Saratov"), [])

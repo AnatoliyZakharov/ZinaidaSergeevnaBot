@@ -691,7 +691,7 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
                            "imgIconCheck.svg", "imgIconDoc.svg", "imgIconMoney.svg",
                            "imgIconSettings.svg", "imgIconFile.svg", "imgIconSend.svg", "imgFrame.svg",
                            "task-edit.svg", "task-delete.svg", "contact-edit.svg", "contact-book.svg",
-                           "dialog-send.svg", "dialog-mic.svg"):
+                           "dialog-send.svg", "dialog-mic.svg", "clock-sun.svg"):
             app.router.add_get(f"/workday/{image_name}", asset(f"assets/workday/{image_name}"))
         app.router.add_get("/api/workday", workday)
         app.router.add_get("/entry.js", asset("entry.js"))

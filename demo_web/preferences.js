@@ -10,14 +10,36 @@ const regionalClocks = regionalZones.map(([label, timeZone]) => {
   const title = document.createElement("dt");
   title.textContent = label;
   const value = document.createElement("dd");
+  const time = document.createElement("time");
+  const sun = document.createElement("img");
+  sun.src = "/workday/clock-sun.svg";
+  sun.alt = "День";
+  sun.width = 20;
+  sun.height = 20;
+  const moon = document.createElement("span");
+  moon.className = "clock-moon";
+  moon.setAttribute("role", "img");
+  moon.setAttribute("aria-label", "Ночь");
+  moon.textContent = "☾";
+  sun.hidden = moon.hidden = true;
+  value.append(time, sun, moon);
   item.append(title, value);
   byId("regional-clock-list").append(item);
-  return [value, new Intl.DateTimeFormat("ru-RU", { timeZone, hour: "2-digit", minute: "2-digit", hourCycle: "h23" })];
+  return [time, sun, moon, new Intl.DateTimeFormat("ru-RU", {
+    timeZone, hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+  })];
 });
 
-function renderRegionalClocks() {
-  const now = new Date();
-  for (const [node, formatter] of regionalClocks) node.textContent = formatter.format(now);
+function renderRegionalClocks(now = new Date()) {
+  for (const [time, sun, moon, formatter] of regionalClocks) {
+    const value = formatter.format(now);
+    const hour = Number(value.slice(0, 2));
+    const daytime = hour >= 6 && hour < 18;
+    time.textContent = value;
+    time.dateTime = value;
+    sun.hidden = !daytime;
+    moon.hidden = daytime;
+  }
 }
 
 let workspacePreferences = null;

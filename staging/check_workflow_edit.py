@@ -278,13 +278,20 @@ def check_workspace_tools(page, origin):
     page.locator("#home-tab").click()
     navigation = page.locator("#workspace-navigation")
     toggle = page.locator("#toggle-workspace-nav")
-    expect(navigation.locator("#regional-clock-list dd")).to_have_count(6)
-    expect(navigation.locator("#regional-clock-list dd").first).to_have_text(
-        re.compile(r"^\d{2}:\d{2}$"))
+    clocks = page.locator(".workspace-assistant #regional-clock-list")
+    expect(clocks.locator("dd")).to_have_count(6)
+    expect(navigation.locator("#regional-clock-list")).to_have_count(0)
+    expect(clocks.locator("time").first).to_have_text(re.compile(r"^\d{2}:\d{2}$"))
+    page.evaluate("renderRegionalClocks(new Date('2026-12-06T09:00:00Z'))")
+    expect(clocks.get_by_role("img", name="День")).to_have_count(5)
+    expect(clocks.get_by_role("img", name="Ночь")).to_have_count(1)
+    expect(clocks.locator("dd").nth(4).get_by_role("img", name="Ночь")).to_be_visible()
+    assert clocks.get_by_role("img", name="День").first.evaluate("img => img.complete && img.naturalWidth > 0")
     assistant = page.locator(".workspace-assistant").bounding_box()
     central = page.locator(".workspace-main").bounding_box()
     toggle.press("Enter")
     expect(navigation).to_be_hidden()
+    expect(clocks).to_be_visible()
     assert page.locator(".workspace-assistant").bounding_box()["width"] == assistant["width"]
     assert page.locator(".workspace-main").bounding_box()["width"] > central["width"]
     page.reload()

@@ -135,10 +135,10 @@
 
 #toggle-workspace-nav { display: block; margin-bottom: .65rem; }
 #regional-clock-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .55rem; margin: .5rem 0 0; }
-.regional-clocks { margin: 1rem 0; padding: .7rem; background: #fff; border: 1px solid var(--line); border-radius: .6rem; }
+.regional-clocks { margin: 0 0 1rem; padding: .7rem; background: #fff; border: 1px solid var(--line); border-radius: .6rem; }
 .regional-clocks h2 { font-size: 1rem; }
 .regional-clocks dt { font-size: .8rem; color: var(--muted); }
-.regional-clocks dd { margin: 0; font-weight: 650; font-variant-numeric: tabular-nums; }
+.regional-clocks dd { margin: 0; display: flex; align-items: center; gap: .65rem; font-weight: 650; font-variant-numeric: tabular-nums; }
 .workspace.workspace-nav-collapsed .workspace-nav { display: none; }
 .workspace-preferences { max-width: 32rem; }
 .workspace-preferences h2 { margin-bottom: .35rem; font-size: 1.3rem; }
@@ -151,9 +151,7 @@
   .workspace.workspace-nav-collapsed { grid-template-columns: minmax(0, 1fr); }
   .workspace.workspace-nav-collapsed .workspace-assistant { grid-column: 1; }
 }
-@media (max-width: 590px) {
-  .regional-clocks { flex: 0 0 13rem; margin: 0; }
-}
+.clock-moon { width: 20px; text-align: center; color: var(--muted); }
 
 #day-tasks { max-height: 15rem; overflow-y: auto; }
 .assistant-dialog { display: flex; flex-direction: column; min-width: 0; margin-top: auto; }

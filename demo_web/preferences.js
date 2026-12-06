@@ -52,7 +52,8 @@ function applyWorkspacePreferences(value, fill = false) {
   workspacePreferences = value;
   byId("workspace").classList.toggle("workspace-nav-collapsed", value.navCollapsed);
   navToggle.setAttribute("aria-expanded", String(!value.navCollapsed));
-  navToggle.textContent = value.navCollapsed ? "Показать меню" : "Свернуть меню";
+  navToggle.title = value.navCollapsed ? "Показать меню" : "Свернуть меню";
+  navToggle.setAttribute("aria-label", navToggle.title);
   byId("account-name").textContent = value.name;
   if (!fill) return;
   formRevision = value.revision;
@@ -68,7 +69,8 @@ function resetWorkspacePreferences() {
   formRevision = null;
   byId("workspace").classList.remove("workspace-nav-collapsed");
   navToggle.setAttribute("aria-expanded", "true");
-  navToggle.textContent = "Свернуть меню";
+  navToggle.title = "Свернуть меню";
+  navToggle.setAttribute("aria-label", navToggle.title);
   navToggle.disabled = true;
   preferenceForm.reset();
   byId("profile-timezone").textContent = "";

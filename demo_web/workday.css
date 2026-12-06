@@ -133,7 +133,18 @@
   .integration-card { padding-inline: .8rem; }
 }
 
-#toggle-workspace-nav { display: block; margin-bottom: .65rem; }
+#toggle-workspace-nav {
+  display: grid; place-items: center; width: 2rem; min-height: 2rem;
+  margin-bottom: .65rem; padding: 0; border-radius: .4rem;
+}
+#toggle-workspace-nav span {
+  width: .5rem; height: .5rem; border: solid currentColor; border-width: 0 0 2px 2px;
+  transform: translateX(1px) rotate(45deg);
+}
+#toggle-workspace-nav[aria-expanded="false"] span { transform: translateX(-1px) rotate(225deg); }
+@media (pointer: coarse) {
+  #toggle-workspace-nav { width: 2.75rem; min-height: 2.75rem; }
+}
 #regional-clock-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .55rem; margin: .5rem 0 0; }
 .regional-clocks { margin: 0 0 1rem; padding: .7rem; background: #fff; border: 1px solid var(--line); border-radius: .6rem; }
 .regional-clocks h2 { font-size: 1rem; }

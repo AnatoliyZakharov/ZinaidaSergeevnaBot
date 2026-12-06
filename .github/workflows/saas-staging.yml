@@ -30,6 +30,7 @@ on:
       - 'test_schedule_utc_dry_run.py'
       - 'test_migrate_legacy_google_tasks.py'
       - 'test_neuroday_commands.py'
+      - 'test_designer_preview.py'
       - 'test_verify_ui_release.py'
       - 'test_ui_release_intake.py'
       - 'neuroday_google_calendar.py'
@@ -78,7 +79,8 @@ jobs:
           bash -n staging/prepare.sh
           bash -n staging/check_egress.sh
           bash -n staging/release-neuroday-selectel.sh
-          python -m unittest -v test_demo_otp test_saas_demo test_staging_backup test_demo_workflows test_production_calendar test_neuroday_integrations test_neuroday_contacts test_neuroday_preferences test_neuroday_migration test_neuroday_task_ingest test_neuroday_google_tasks test_neuroday_tasks_sync test_fixture_boundary test_neuroday_google_calendar test_neuroday_commands test_neuroday_telegram_link test_neuroday_calendar_projection test_neuroday_daily_jobs test_neuroday_daily_runner test_neuroday_daily_notifications test_schedule_utc_dry_run test_neuroday_mymeet_projection test_migrate_legacy_google_tasks test_migrate_legacy_contacts test_migrate_legacy_protocol_tasks test_migration_rehearsal test_neuroday_calendar_read_transport test_verify_ui_release test_ui_release_intake
+          bash -n staging/designer_preview_access.sh
+          python -m unittest -v test_demo_otp test_saas_demo test_staging_backup test_demo_workflows test_production_calendar test_neuroday_integrations test_neuroday_contacts test_neuroday_preferences test_neuroday_migration test_neuroday_task_ingest test_neuroday_google_tasks test_neuroday_tasks_sync test_fixture_boundary test_neuroday_google_calendar test_neuroday_commands test_neuroday_telegram_link test_neuroday_calendar_projection test_neuroday_daily_jobs test_neuroday_daily_runner test_neuroday_daily_notifications test_schedule_utc_dry_run test_neuroday_mymeet_projection test_migrate_legacy_google_tasks test_migrate_legacy_contacts test_migrate_legacy_protocol_tasks test_migration_rehearsal test_neuroday_calendar_read_transport test_verify_ui_release test_ui_release_intake test_designer_preview
       - name: Validate Selectel Compose configuration
         working-directory: staging
         run: |

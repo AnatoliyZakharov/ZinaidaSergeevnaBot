@@ -573,8 +573,11 @@ function renderProtocols() {
     }
     const block = element("section");
     block.className = "protocol-block";
-    block.append(element("h3", (protocol.series || protocol.title) + " · " + displayTaskDate(protocol.meeting_date)),
-                 element("p", `Организатор: ${protocol.organizer}`));
+    const header = element("header");
+    header.className = "protocol-block-heading";
+    header.append(element("h3", (protocol.series || protocol.title) + " · " + displayTaskDate(protocol.meeting_date)));
+    if (protocol.organizer) header.append(element("p", `Организатор: ${protocol.organizer}`));
+    block.append(header);
     const tasks = workflow.data.tasks.filter(item => item.protocol === protocol.id && (includeDone || item.status !== doneStatus));
     if (tasks.length) {
       block.append(table(["","Задача","Исполнитель","Срок","Действия"], tasks.map(item => [

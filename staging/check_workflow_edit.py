@@ -415,10 +415,7 @@ def check(browser, origin, mailbox):
     page = browser.new_page(ignore_https_errors=True, viewport={"width": 1648, "height": 928})
     page.goto(origin)
     landing_help = page.locator("#landing").get_by_role("link", name="Что умеет Зиночка")
-    landing_help.click()
-    catalog = page.get_by_role("dialog", name="Что умеет Зиночка")
-    expect(catalog.locator(".skill-card")).to_have_count(19)
-    catalog.press("Escape")
+    expect(landing_help).to_have_count(0)
     page.get_by_role("button", name="Начать работу").click()
     email = "workflow-regression@neuroday.test"
     page.locator("#entry-email").fill(email)

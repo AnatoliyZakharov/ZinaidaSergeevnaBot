@@ -303,14 +303,14 @@ OAuth callback. Приватный preview, Basic Auth и закрытая ре�
 Для разрешённого включения ограничьте окно проверки. Создайте защищённый
 локальный файл окружения с `NEURODAY_GOOGLE_CLIENT_ID`,
 `NEURODAY_GOOGLE_CLIENT_SECRET`, `NEURODAY_INTEGRATIONS_KEY` и
-`NEURODAY_GOOGLE_CALENDAR_ACCOUNTS` и `NEURODAY_GOOGLE_CALENDAR_SUBJECT`.
-Последний параметр содержит неизменяемый Google OIDC `sub`, сопоставленный
-с согласованной учётной записью через независимый авторизованный источник
-идентификации. Храните сопоставление локально. Адрес почты, `login_hint` и
-результат первой попытки входа не подтверждают эту привязку. Без заданного
-`sub` подключение выключено. При несовпадении callback завершается до вызова
-Calendar API и записи привязки. Используйте отдельный ключ шифрования
-стенда. Передайте путь к этому файлу в `NEURODAY_CALENDAR_ENV_FILE`.
+`NEURODAY_GOOGLE_CALENDAR_ACCOUNTS` и `NEURODAY_GOOGLE_CALENDAR_EMAIL`.
+Последний параметр содержит согласованный Google email и остаётся вне GitHub.
+В режиме ограниченной приёмки Calendar запрашивает `openid email` и
+`calendar.events.owned.readonly`. Перед Calendar API и сохранением привязки
+Google UserInfo должен вернуть согласованный email с `email_verified: true`.
+Последующая синхронизация перепроверяет email и ранее привязанный OIDC
+`sub`. При отсутствии настроенного адреса подключение выключено.
+Используйте отдельный ключ шифрования стенда. Передайте путь к этому файлу в `NEURODAY_CALENDAR_ENV_FILE`.
 Добавляйте `staging/compose.neuroday-calendar-read.yml` последним `-f`
 только после штатной выкладки с выключенным OAuth. Overlay включает
 чтение Calendar и явно выключает Google Tasks. Перед применением запустите

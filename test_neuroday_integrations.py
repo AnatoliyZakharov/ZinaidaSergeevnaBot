@@ -59,11 +59,11 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
         with patch.dict(os.environ, self.env, clear=True):
             self.integration = Integrations(self.workspace, ORIGIN, transport=self.google)
 
-    def begin(self, provider=PROVIDER):
+    def begin(self, provider=PROVIDER, *, identity_scope="openid"):
         url, proof = self.integration.start(1, provider, self.session)
         self.assertEqual(urlsplit(url).hostname, "accounts.google.com")
         params = parse_qs(urlsplit(url).query)
-        self.assertEqual(params["scope"], ["openid " + GOOGLE[provider][0]])
+        self.assertEqual(params["scope"], [identity_scope + " " + GOOGLE[provider][0]])
         self.assertEqual(params["redirect_uri"], [ORIGIN + "/api/integrations/google/callback"])
         return params, {CALLBACK_COOKIES[provider]: proof}
 
@@ -285,6 +285,7 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
         with self.workspace.connect(write=True) as db:
             db.execute("ALTER TABLE web_google_connections DROP COLUMN subject")
             db.execute("ALTER TABLE web_google_connections DROP COLUMN last_sync")
+            db.execute("ALTER TABLE web_google_connections DROP COLUMN calendar_email")
             db.execute("INSERT INTO web_google_connections VALUES (?,?,?,?,?,0)",
                        (1, PROVIDER, "old-revision", b"old-encrypted-token", "old-check"))
         with patch.dict(os.environ, self.env, clear=True):
@@ -435,13 +436,15 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
         from test_neuroday_google_calendar import event
 
         provider = "google-calendar"
-        self.google.scope = GOOGLE[provider][0] + " openid"
+        self.google.scope = GOOGLE[provider][0] + " openid https://www.googleapis.com/auth/userinfo.email"
+        identity = {"sub": "synthetic-subject", "email": "owner@example.test", "email_verified": True}
+        self.google.identity = AsyncMock(return_value=identity)
         client = MagicMock()
         client.get.return_value = {"accessRole": "owner", "items": [event("worker-event")],
                                    "nextSyncToken": "first"}
         env = {**self.env, "NEURODAY_GOOGLE_CALENDAR_READ_APPROVED": "1",
                "NEURODAY_GOOGLE_TASKS_SYNC_APPROVED": "1", "NEURODAY_GOOGLE_CALENDAR_ACCOUNTS": "1",
-               "NEURODAY_GOOGLE_CALENDAR_SUBJECT": "synthetic-subject"}
+               "NEURODAY_GOOGLE_CALENDAR_EMAIL": "owner@example.test"}
         with patch.dict(os.environ, env, clear=True):
             self.integration = Integrations(self.workspace, ORIGIN, transport=self.google,
                                             calendar_client=client, calendar_only=True)
@@ -450,7 +453,7 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.integration.list(1)[1]["status"], "not_configured")
         with self.assertRaises(Rejected):
             self.begin("google-tasks")
-        params, proof = self.begin(provider)
+        params, proof = self.begin(provider, identity_scope="openid email")
         await self.integration.finish(proof, params["state"][0], "code")
         original_schedule = self.workspace.items(1, "schedule")
         with patch("neuroday_integrations.asyncio.sleep", AsyncMock(side_effect=asyncio.CancelledError)):
@@ -475,15 +478,21 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.integration.disconnect(1, provider)
         self.assertEqual(self.integration.calendar_items(1, "Europe/Saratov"), [])
         self.assertEqual(self.workspace.items(1, "schedule"), original_schedule)
-        self.google.subject_value = "replacement-subject"
+        identity["email"] = "other@example.test"
         self.google.check_access = AsyncMock()
-        params, proof = self.begin(provider)
+        params, proof = self.begin(provider, identity_scope="openid email")
         with self.assertRaises(SubjectMismatch):
             await self.integration.finish(proof, params["state"][0], "code")
+        for claims in ({"email": "owner@example.test", "email_verified": False},
+                       {"email_verified": True}, {"email": "owner@example.test", "email_verified": "true"}):
+            self.google.identity.return_value = {"sub": "synthetic-subject", **claims}
+            params, proof = self.begin(provider, identity_scope="openid email")
+            with self.assertRaises(SubjectMismatch):
+                await self.integration.finish(proof, params["state"][0], "code")
         self.google.check_access.assert_not_awaited()
         self.assertEqual(self.integration.list(1)[0]["status"], "disconnected")
         self.assertEqual(client.get.call_count, 1)
-        with patch.dict(os.environ, {**env, "NEURODAY_GOOGLE_CALENDAR_SUBJECT": ""}, clear=True):
+        with patch.dict(os.environ, {**env, "NEURODAY_GOOGLE_CALENDAR_EMAIL": ""}, clear=True):
             disabled = Integrations(self.workspace, ORIGIN, transport=self.google, calendar_only=True)
         self.assertEqual(disabled.list(1)[0]["status"], "not_configured")
 

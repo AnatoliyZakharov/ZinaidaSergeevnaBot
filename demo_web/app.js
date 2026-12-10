@@ -282,31 +282,76 @@ function meetingDuration(item) {
   return [hours ? hours + " ч" : "", minutes % 60 ? minutes % 60 + " мин" : ""].filter(Boolean).join(" ");
 }
 
+
+function meetingClock(item, formatter) {
+  return item.read_only ? item.starts_at.slice(11, 16) : formatter.format(new Date(item.starts_at));
+}
+
+function calendarDateKey(date) {
+  return localTimestamp(date).slice(0, 10);
+}
+
+function conferenceLink(value) {
+  if (typeof value !== "string" || !value) return null;
+  try {
+    const url = new URL(value);
+    const host = url.hostname;
+    const telemost = ["telemost.yandex.ru", "telemost.yandex.com", "telemost.yandex.net",
+      "telemost.360.yandex.ru", "telemost.360.yandex.com"].includes(host) &&
+      /^[/]j[/][0-9]{1,40}$/.test(url.pathname) && !url.search;
+    const meet = host === "meet.google.com" && /^[/][a-z]{3}-[a-z]{4}-[a-z]{3}$/.test(url.pathname) && !url.search;
+    const zoom = /^(?:[a-z0-9-]+[.])*zoom[.]us$/.test(host) && /^[/]j[/][0-9]{1,20}$/.test(url.pathname)
+      && (!url.search || /^[?]pwd=[a-zA-Z0-9._~-]{1,256}$/.test(url.search));
+    if (url.protocol !== "https:" || url.username || url.password || url.port || url.hash
+        || !(telemost || meet || zoom)) return null;
+    const link = document.createElement("a");
+    link.href = url.href;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    link.textContent = "Подключиться";
+    return link;
+  } catch {
+    return null;
+  }
+}
+
 async function loadDay() {
   const version = ++state.dayVersion;
   try {
     const [calendar, tasks, birthdays = []] = byId("workspace-portrait")
-      ? await request("/api/workspace").then(({ schedule, tasks, birthdays }) => [{ items: schedule.filter(visibleSpace) }, { items: tasks.filter(visibleSpace) }, birthdays])
+      ? await request("/api/workspace").then(({ schedule, tasks, birthdays, calendarTimezone }) =>
+        [{ items: schedule.filter(visibleSpace), timezone: calendarTimezone }, { items: tasks.filter(visibleSpace) }, birthdays])
       : await Promise.all([request("/api/schedule"), request("/api/tasks")]);
     if (version !== state.dayVersion) return;
     const instant = new Date();
     showTodayBirthdays(birthdays, instant);
-    const day = fullDay.format(instant);
+    const zone = calendar.timezone;
+    const localDate = new Intl.DateTimeFormat("sv-SE", { timeZone: zone, year: "numeric",
+      month: "2-digit", day: "2-digit" }).format(instant);
+    const day = zone ? new Intl.DateTimeFormat("ru", { timeZone: zone, weekday: "long",
+      day: "numeric", month: "long" }).format(instant) : fullDay.format(instant);
     byId("today-label").textContent = day.charAt(0).toUpperCase() + day.slice(1);
     if (typeof addProductionToday === "function") void addProductionToday(instant);
-    const upcoming = calendar.items.find((item) => new Date(!item.all_day && item.canonical_start || item.starts_at) >= instant);
-    byId("next-meeting").textContent = upcoming
-      ? eventTime.format(new Date(upcoming.starts_at)) + " · " + upcoming.title
+    const starts = item => new Date(item.canonical_start || item.starts_at);
+    const upcoming = calendar.items.reduce((nearest, item) =>
+      !item.all_day && starts(item) >= instant && (!nearest || starts(item) < starts(nearest)) ? item : nearest, null);
+    const nextMeeting = byId("next-meeting");
+    nextMeeting.textContent = upcoming
+      ? meetingClock(upcoming, eventTime) + " · " + upcoming.title
       : "Предстоящих встреч нет.";
+    const join = conferenceLink(upcoming?.join_url);
+    if (join) nextMeeting.append(" · ", join);
     const scheduledToday = byId("workspace-portrait")
-      ? calendar.items.filter(item => new Date(item.starts_at).toDateString() === instant.toDateString())
+      ? calendar.items.filter(item => item.all_day
+        ? item.canonical_start <= localDate && localDate < item.canonical_end
+        : item.starts_at.slice(0, 10) === localDate)
       : calendar.items;
     const tableLayout = byId("day-events").tagName === "TBODY";
     const events = scheduledToday.map((item) => {
       const row = document.createElement("li");
       const time = document.createElement("time");
       time.dateTime = item.starts_at;
-      time.textContent = item.all_day ? "Весь день" : (tableLayout ? calendarHour : eventTime).format(new Date(item.starts_at));
+      time.textContent = item.all_day ? "Весь день" : meetingClock(item, tableLayout ? calendarHour : eventTime);
       if (tableLayout) return dayTableRow([time, item.all_day ? "—" : meetingDuration(item), item.title, item.organizer || "—"]);
       const title = document.createElement("span");
       title.textContent = item.title;
@@ -359,20 +404,28 @@ function renderCalendar(items, birthdays = []) {
   const day = new Date(monday);
   const weekEnd = new Date(monday);
   weekEnd.setDate(weekEnd.getDate() + 7);
+  const firstDay = calendarDateKey(monday);
+  const endDay = calendarDateKey(weekEnd);
+  const hourOf = item => Number(item.starts_at.slice(11, 13));
   const visible = items.filter(item => {
-    const start = new Date(item.starts_at);
-    return visibleSpace(item) && start >= monday && start < weekEnd;
+    const dayKey = item.starts_at.slice(0, 10);
+    return !item.all_day && visibleSpace(item) && dayKey >= firstDay && dayKey < endDay;
   });
-  const dayBirthdays = Array.from({length: 7}, (_, index) => {
+  const allDayMeetings = items.filter(item => item.all_day && visibleSpace(item));
+  const dayDetails = Array.from({length: 7}, (_, index) => {
     const date = new Date(monday);
     date.setDate(date.getDate() + index);
-    return birthdaysOn(birthdays, date);
+    const dateKey = calendarDateKey(date);
+    return {
+      birthdays: byId("show-birthdays")?.checked ? birthdaysOn(birthdays, date) : [],
+      meetings: allDayMeetings.filter(item => item.canonical_start <= dateKey && dateKey < item.canonical_end),
+    };
   });
-  const showBirthdays = Boolean(byId("show-birthdays")?.checked && dayBirthdays.some(items => items.length));
-  grid.classList.toggle("calendar-has-birthdays", showBirthdays);
-  const slotStart = showBirthdays ? 3 : 2;
-  const firstHour = Math.min(8, ...visible.map(item => new Date(item.starts_at).getHours()));
-  const lastHour = Math.max(18, ...visible.map(item => new Date(item.starts_at).getHours() + 1));
+  const showAllDay = dayDetails.some(({birthdays, meetings}) => birthdays.length || meetings.length);
+  grid.classList.toggle("calendar-has-birthdays", showAllDay);
+  const slotStart = showAllDay ? 3 : 2;
+  const firstHour = Math.min(8, ...visible.map(hourOf));
+  const lastHour = Math.max(18, ...visible.map(item => hourOf(item) + 1));
   grid.style.setProperty("--calendar-slots", (lastHour - firstHour) * 4);
   const rail = document.createElement("section");
   rail.className = "calendar-hours";
@@ -383,7 +436,7 @@ function renderCalendar(items, birthdays = []) {
     label.textContent = String(hour).padStart(2, "0") + ":00";
     rail.append(label);
   }
-  if (showBirthdays) {
+  if (showAllDay) {
     const allDay = document.createElement("small");
     allDay.className = "calendar-birthdays";
     allDay.textContent = "Весь день";
@@ -397,10 +450,10 @@ function renderCalendar(items, birthdays = []) {
     title.textContent = calendarColumn.format(dates);
     if (typeof productionDate === "function") title.dataset.productionDate = productionDate(dates);
     panel.append(title);
-    if (showBirthdays) {
+    if (showAllDay) {
       const strip = document.createElement("div");
       strip.className = "calendar-birthdays";
-      for (const birthday of dayBirthdays[column]) {
+      for (const birthday of dayDetails[column].birthdays) {
         const detail = document.createElement("button");
         detail.type = "button";
         detail.textContent = birthdayName(birthday);
@@ -412,13 +465,20 @@ function renderCalendar(items, birthdays = []) {
         });
         strip.append(detail);
       }
+      for (const meeting of dayDetails[column].meetings) {
+        const detail = document.createElement("button");
+        detail.type = "button";
+        detail.textContent = meeting.title;
+        detail.addEventListener("click", () => openMeeting(meeting));
+        strip.append(detail);
+      }
       panel.append(strip);
     }
     const slots = new Map();
+    const dateKey = calendarDateKey(dates);
     for (const item of visible) {
-      const event = new Date(item.starts_at);
-      if (event.toDateString() !== dates.toDateString()) continue;
-      const slot = (event.getHours() - firstHour) * 4 + Math.floor(event.getMinutes() / 15) + slotStart;
+      if (item.starts_at.slice(0, 10) !== dateKey) continue;
+      const slot = (hourOf(item) - firstHour) * 4 + Math.floor(Number(item.starts_at.slice(14, 16)) / 15) + slotStart;
       if (!slots.has(slot)) {
         const group = document.createElement("div");
         group.className = "calendar-slot";
@@ -430,7 +490,7 @@ function renderCalendar(items, birthdays = []) {
       button.type = "button";
       const time = document.createElement("time");
       time.dateTime = item.starts_at;
-      time.textContent = calendarHour.format(event);
+      time.textContent = meetingClock(item, calendarHour);
       const eventTitle = document.createElement("span");
       eventTitle.textContent = item.title;
       button.append(time, eventTitle);

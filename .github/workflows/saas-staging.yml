@@ -89,6 +89,10 @@ jobs:
           docker compose -p neuroday-web-test -f compose.yml -f compose.neuroday-selectel.yml config --quiet
           export NEURODAY_DOMAIN=neuroday.example.test
           docker compose -p neuroday-web-test -f compose.yml -f compose.neuroday-selectel.yml -f compose.neuroday-domain.yml config --quiet
+          export NEURODAY_CALENDAR_ENV_FILE="$(mktemp)"
+          trap 'rm -f -- "$NEURODAY_CALENDAR_ENV_FILE"' EXIT
+          printf 'NEURODAY_GOOGLE_CALENDAR_ACCOUNTS=1\n' > "$NEURODAY_CALENDAR_ENV_FILE"
+          docker compose -p neuroday-web-test -f compose.yml -f compose.neuroday-selectel.yml -f compose.neuroday-domain.yml -f compose.neuroday-calendar-read.yml config --quiet
       - name: Validate domain proxy configuration
         run: |
           proxy_fixture="$(mktemp -d)"

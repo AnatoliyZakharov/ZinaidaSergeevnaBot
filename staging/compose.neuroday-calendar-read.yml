@@ -1,0 +1,9 @@
+# Apply only to the approved private-preview Calendar acceptance window.
+services:
+  workspace:
+    env_file:
+      - "${NEURODAY_CALENDAR_ENV_FILE:?Set the path to the protected Calendar environment file}"
+    environment:
+      NEURODAY_GOOGLE_OIDC_APPROVED: "1"
+      NEURODAY_GOOGLE_CALENDAR_READ_APPROVED: "1"
+      NEURODAY_GOOGLE_TASKS_SYNC_APPROVED: "0"

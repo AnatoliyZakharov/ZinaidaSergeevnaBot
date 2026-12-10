@@ -6,7 +6,7 @@ from pathlib import Path
 
 from demo_core import Rejected, Workspace
 from demo_workflows import prepare as prepare_workflows, snapshot
-from neuroday_calendar_projection import items, prepare, refresh
+from neuroday_calendar_projection import disconnect, items, prepare, refresh
 from neuroday_google_calendar import OwnedCalendar, ProviderError
 from test_neuroday_google_calendar import CalendarFixture, event
 
@@ -153,6 +153,61 @@ class ProjectionTest(unittest.TestCase):
         with self.assertRaisesRegex(Rejected, "уже обновились"):
             refresh(self.workspace, 1, ConcurrentCalendar())
         self.assertEqual([item["title"] for item in self.items()], ["Свежее"])
+
+
+    def test_real_metadata_received_events_guard_and_legacy_mirror(self):
+        pages = self.transport.pages
+        pages[(None, None)] = {"items": [event("own")], "nextSyncToken": "legacy"}
+        refresh(self.workspace, 1, self.calendar)
+
+        real = OwnedCalendar(self.transport, subject=self.subject, calendar_id=self.calendar_id,
+                             include_received=True)
+        pages[(None, None)] = {
+            "items": [
+                event("received", organizer={"email": "host@example.test"},
+                      attendees=[{"displayName": "Гость"}], location="must-not-persist",
+                      description='<a href="https://telemost.yandex.ru/j/342">private-description</a>'),
+                event("unsafe", hangoutLink="https://meet.google.com.attacker.test/abc-defg-hij",
+                      conferenceData={"entryPoints": [
+                          {"entryPointType": "phone", "uri": "https://meet.google.com/abc-defg-hij"},
+                          {"entryPointType": "video", "uri": "javascript:alert(1)"},
+                      ]}),
+                event("video", conferenceData={"entryPoints": [
+                    {"entryPointType": "video", "uri": "https://meet.google.com/abc-defg-hij"},
+                ]}),
+            ],
+            "nextSyncToken": "real",
+        }
+        def view(account=1, **options):
+            return items(self.workspace, account, subject=self.subject, calendar_id=self.calendar_id,
+                         display_timezone="Europe/Saratov", include_received=True, **options)
+
+        self.assertEqual(refresh(self.workspace, 1, real), {"events": 3})
+        self.assertEqual(len(self.items()), 1)
+        self.assertEqual(view(account=2), [])
+        received = next(row for row in view() if row["organizer"])
+        self.assertEqual(received["attendees"], "Гость")
+        self.assertEqual(received["join_url"], "https://telemost.yandex.ru/j/342")
+        self.assertCountEqual([row["join_url"] for row in view()],
+                              ["https://telemost.yandex.ru/j/342", "https://meet.google.com/abc-defg-hij", None])
+        with self.workspace.connect() as db:
+            stored = " ".join(row["payload"] for row in db.execute(
+                "SELECT payload FROM web_google_calendar_real_events"))
+        self.assertNotIn("private-description", stored)
+        self.assertNotIn("must-not-persist", stored)
+
+        def revoked(db):
+            self.assertTrue(db.in_transaction)
+            raise Rejected(403, "revoked")
+
+        with self.assertRaisesRegex(Rejected, "revoked"):
+            view(guard=revoked)
+        self.assertEqual(view(guard=lambda db: False), [])
+        with self.workspace.connect(write=True) as db:
+            disconnect(db, 1)
+        self.assertEqual(view(), [])
+        self.assertEqual(self.items(), [])
+        self.assertEqual(len(snapshot(self.workspace, 1)["schedule"]), 2)
 
 
 if __name__ == "__main__":

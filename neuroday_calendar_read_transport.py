@@ -15,7 +15,9 @@ from neuroday_google_calendar import PRIMARY, ProviderError, _event_id, _provide
 
 HOST = "www.googleapis.com"
 EVENTS = "/calendar/v3/calendars/primary/events"
-EVENT_FIELDS = "id,etag,summary,status,organizer(self),start,end,recurringEventId,originalStartTime"
+EVENT_FIELDS = ("id,etag,summary,status,organizer(self,displayName,email),start,end,recurringEventId,"
+                "originalStartTime,attendees(displayName,email),description,hangoutLink,"
+                "conferenceData(entryPoints(entryPointType,uri))")
 LIST_FIELDS = f"accessRole,nextPageToken,nextSyncToken,items({EVENT_FIELDS})"
 TOKEN = re.compile(r"[A-Za-z0-9._~+/-]+={0,2}\Z")
 PAGE_SIZE = 250
@@ -64,6 +66,11 @@ class HttpsCalendarClient:
             connection.close()
 
 
+class CalendarOwnershipLost(Rejected):
+    def __init__(self):
+        super().__init__(403, "Google не подтвердил доступ владельца к основному календарю.")
+
+
 class CalendarReadTransport:
     """OwnedCalendar transport with a credential scoped to one synchronization."""
 
@@ -106,8 +113,10 @@ class CalendarReadTransport:
             if token is not None:
                 params[key] = _provider_value(token, 4096)
         payload = self._client.get(EVENTS + "?" + urlencode(params), self._authorize().access_token)
-        if not isinstance(payload, dict) or payload.get("accessRole") != "owner":
-            raise Rejected(403, "Google не подтвердил доступ владельца к основному календарю.")
+        if not isinstance(payload, dict) or not isinstance(payload.get("accessRole"), str):
+            raise Rejected(502, "Не удалось подтвердить роль основного календаря.")
+        if payload["accessRole"] != "owner":
+            raise CalendarOwnershipLost()
         return payload
 
     def get_event(self, calendar, event_id):

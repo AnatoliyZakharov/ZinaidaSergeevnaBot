@@ -303,7 +303,13 @@ OAuth callback. Приватный preview, Basic Auth и закрытая ре�
 Для разрешённого включения ограничьте окно проверки. Создайте защищённый
 локальный файл окружения с `NEURODAY_GOOGLE_CLIENT_ID`,
 `NEURODAY_GOOGLE_CLIENT_SECRET`, `NEURODAY_INTEGRATIONS_KEY` и
-`NEURODAY_GOOGLE_CALENDAR_ACCOUNTS`. Используйте отдельный ключ шифрования
+`NEURODAY_GOOGLE_CALENDAR_ACCOUNTS` и `NEURODAY_GOOGLE_CALENDAR_SUBJECT`.
+Последний параметр содержит неизменяемый Google OIDC `sub`, сопоставленный
+с согласованной учётной записью через независимый авторизованный источник
+идентификации. Храните сопоставление локально. Адрес почты, `login_hint` и
+результат первой попытки входа не подтверждают эту привязку. Без заданного
+`sub` подключение выключено. При несовпадении callback завершается до вызова
+Calendar API и записи привязки. Используйте отдельный ключ шифрования
 стенда. Передайте путь к этому файлу в `NEURODAY_CALENDAR_ENV_FILE`.
 Добавляйте `staging/compose.neuroday-calendar-read.yml` последним `-f`
 только после штатной выкладки с выключенным OAuth. Overlay включает

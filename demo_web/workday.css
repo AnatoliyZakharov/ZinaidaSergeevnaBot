@@ -16,6 +16,8 @@
 .assistant-actions summary { cursor: pointer; color: var(--muted); }
 .assistant-message { display: flex; align-items: center; gap: .75rem; border: 1px solid var(--line); border-radius: .65rem; padding: .3rem .85rem; margin-top: 1rem; }
 .assistant-message input { border: 0; background: transparent; padding-left: 0; min-width: 0; }
+.assistant-message:has(input:focus-visible) { outline: 3px solid #7d58d9; outline-offset: -1px; }
+.assistant-message input:focus-visible { outline: none; }
 .space-switch[hidden], .window-controls[hidden] { display: none; }
 @media (min-width: 951px) {
   .workspace { grid-template-columns: minmax(12rem, 17.6%) minmax(0, 1fr) minmax(17rem, 30.6%); }

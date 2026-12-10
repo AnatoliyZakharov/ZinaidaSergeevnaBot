@@ -98,10 +98,6 @@
 
 #production-today { color: var(--muted); font-size: .9rem; margin: -.2rem 0 .65rem; }
 .production-day-label { display: block; font-size: .72rem; font-weight: 500; line-height: 1.15; overflow-wrap: anywhere; }
-.calendar-settings { padding: 1rem; }
-.calendar-settings form { max-width: 30rem; }
-.calendar-settings button { margin-top: .75rem; }
-#calendar-settings-feedback { margin: .5rem 0 0; color: var(--muted); }
 .calendar-grid section {
   --calendar-header-height: 3.75rem;
   grid-template-rows: var(--calendar-header-height) repeat(var(--calendar-slots, 40), minmax(12px, auto));

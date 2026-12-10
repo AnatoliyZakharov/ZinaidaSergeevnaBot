@@ -501,7 +501,7 @@ function setSection(section) {
   if (integrations) return loadIntegrations();
   if (contacts) return loadContacts();
   if (analytics) return loadAdminAnalytics();
-  if (settings) return Promise.all([loadCalendarSettings(), loadWorkspacePreferences({ fill: true })]);
+  if (settings) return loadWorkspacePreferences({ fill: true });
   return home ? loadDay() : loadRows();
 }
 

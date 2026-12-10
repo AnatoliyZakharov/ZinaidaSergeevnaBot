@@ -156,11 +156,14 @@ def check_integrations(page, origin):
 
 def check_production_calendar(page, origin):
     page.locator("#settings-tab").click()
-    region = page.locator("#calendar-region")
-    expect(region).to_have_value("Россия — федеральный календарь")
-    region.select_option("Саратовская область")
-    page.locator("#save-calendar-region").click()
-    expect(page.locator("#calendar-settings-feedback")).to_have_text("Регион сохранён.")
+    expect(page.locator("#calendar-region")).to_have_count(0)
+    expect(page.get_by_role("link", name="Скачать данные JSON")).to_have_count(0)
+    assert page.request.get(origin + "/api/calendar-settings").json()["region"] == "Россия — федеральный календарь"
+    csrf = page.request.get(origin + "/api/session").json()["csrf"]
+    saved = page.request.post(origin + "/api/calendar-settings",
+                              headers={"Origin": origin, "X-CSRF-Token": csrf},
+                              data={"region": "Саратовская область"})
+    assert saved.ok and saved.json()["region"] == "Саратовская область"
     query = origin + "/api/production-calendar?start=2026-04-21&days=1"
     assert page.request.get(query).json()["days"][0]["label"] == "Радоница"
     assert page.request.get(origin + "/api/production-calendar?start=2026-12-31&days=2").json()["days"][1]["date"] == "2027-01-01"

@@ -231,3 +231,31 @@
   .day-table th:last-child { width: 24%; }
   .day-task-table th:first-child { width: 3.4rem; }
 }
+
+.verification-fields { display: flex; flex-wrap: wrap; align-items: center; gap: .55rem; }
+.verification-inputs { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr)); gap: .55rem; flex: 0 0 100%; }
+.verification-inputs .field { margin: 0; min-width: 0; }
+.verification-fields .row-edit-feedback { flex-basis: 100%; }
+.workflow-table:focus-visible { outline-offset: -3px; }
+
+@media (min-width: 951px) {
+  .workspace-assistant {
+    position: sticky;
+    align-self: start;
+    top: 0;
+    height: calc(100dvh - 42px);
+    overflow-y: auto;
+  }
+}
+@media (max-width: 590px) {
+  .workspace-nav { display: flex; flex-wrap: wrap; min-width: 0; overflow: visible; }
+  .workspace-service-nav { flex-wrap: wrap; min-width: 0; }
+  .workspace-nav #protocol-navigation { flex: 0 0 100%; min-width: 0; margin-top: .5rem; }
+  #protocol-filters { display: flex; flex-wrap: wrap; gap: .25rem; }
+  #protocol-filters button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+  .workflow-table { scrollbar-width: auto; }
+  .workflow-table table { min-width: min(33rem, 100%); }
+  .workflow-table :is(td,th) { overflow-wrap: anywhere; }
+  .workflow-table td:last-child { white-space: normal; }
+  .workflow-table .row-actions { flex-wrap: wrap; }
+}

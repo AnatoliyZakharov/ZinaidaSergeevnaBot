@@ -269,6 +269,10 @@ function editTaskRow(row, item, { protocol = false, titleOnly = false } = {}) {
   const restore = () => {
     cells.forEach((cell, index) => cell.replaceChildren(...original[index]));
     status.disabled = wasDisabled;
+    if (verify) {
+      cells[0].colSpan = 1;
+      for (const cell of cells.slice(1)) cell.hidden = false;
+    }
     delete row.dataset.editing;
   };
   const verify = !protocol && !titleOnly && item.status === pendingStatus;
@@ -372,7 +376,23 @@ function editTaskRow(row, item, { protocol = false, titleOnly = false } = {}) {
       if (noDue) noDue.disabled = false;
     }
   };
-  cells.at(-1).replaceChildren(form);
+  if (verify) {
+    form.classList.add("verification-fields");
+    const fields = element("div");
+    fields.className = "verification-inputs";
+    for (const entry of entries.values()) {
+      const label = element("label", entry.getAttribute("aria-label"));
+      label.className = "field";
+      label.append(entry);
+      fields.append(label);
+    }
+    form.prepend(fields);
+    cells[0].colSpan = cells.length;
+    for (const cell of cells.slice(1)) cell.hidden = true;
+    cells[0].replaceChildren(form);
+  } else {
+    cells.at(-1).replaceChildren(form);
+  }
   title.focus();
 }
 
@@ -423,6 +443,9 @@ function statusCheck(item) {
 function table(columns, rows) {
   const wrapper = element("div");
   wrapper.className = "workflow-table";
+  wrapper.tabIndex = 0;
+  wrapper.setAttribute("role", "region");
+  wrapper.setAttribute("aria-label", "Таблица задач. При необходимости прокрутите по горизонтали.");
   const result = element("table");
   const head = element("thead");
   const headerRow = element("tr");

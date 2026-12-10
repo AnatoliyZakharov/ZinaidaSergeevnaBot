@@ -393,8 +393,12 @@ def check_large_day_on_mobile(page, origin):
     ]
     page.route("**/api/workspace", lambda route: route.fulfill(json=data))
     try:
-        page.set_viewport_size({"width": 390, "height": 844})
+        page.set_viewport_size({"width": 1648, "height": 928})
         page.reload()
+        expect(page.locator("#day-events tr")).to_have_count(12)
+        composer = page.locator("#assistant-command")
+        expect(composer).to_be_in_viewport()
+        page.set_viewport_size({"width": 390, "height": 844})
         events = page.locator("#day-events")
         tasks = page.locator("#day-tasks")
         expect(events.locator("tr")).to_have_count(12)
@@ -439,11 +443,19 @@ def check(browser, origin, mailbox):
     row = page.locator("#task-groups tr[data-editing]")
     row.get_by_role("textbox", name="Название задачи").fill("Аудит редактора")
     row.get_by_role("textbox", name="Поручитель").fill("Поручитель QA")
+    page.set_viewport_size({"width": 390, "height": 844})
+    verify_button = row.get_by_role("button", name="Подтвердить задачу")
+    expect(verify_button).to_be_visible()
+    bounds = verify_button.bounding_box()
+    assert bounds["x"] >= 0 and bounds["x"] + bounds["width"] <= 390
     row.get_by_role("checkbox", name="Подтверждаю отсутствие срока").check()
     row.get_by_role("button", name="Подтвердить задачу").click()
     expect(row).to_have_count(0)
 
     page.locator("#protocols-tab").click()
+    expect(page.locator("#protocol-filters button").first).to_be_visible()
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    page.set_viewport_size({"width": 1648, "height": 928})
     expect(page.get_by_role("columnheader", name="Дата встречи")).to_have_count(0)
     expect(page.locator("#protocol-groups h3").filter(has_text=" · ")).to_have_count(3)
     block = page.locator("#protocol-groups tr").filter(has_text="Аудит редактора")

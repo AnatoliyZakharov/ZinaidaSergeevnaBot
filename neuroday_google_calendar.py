@@ -40,6 +40,13 @@ class ProviderError(Exception):
 
 
 @dataclass(frozen=True)
+class MeetingDetails:
+    organizer: str
+    attendees: tuple[str, ...]
+    join_url: str | None
+
+
+@dataclass(frozen=True)
 class Event:
     id: str
     version: str
@@ -50,6 +57,7 @@ class Event:
     time_zone: str | None
     recurring_id: str | None
     original_start: str | None
+    details: MeetingDetails | None = None
 
 
 @dataclass(frozen=True)
@@ -99,8 +107,8 @@ def _bounds(start, end):
     return first.isoformat(), last.isoformat(), all_day, start_zone or end_zone
 
 
-def normalize(item):
-    """Project an owned occurrence and preserve exclusive all-day end dates."""
+def normalize(item, *, include_received=False):
+    """Project an occurrence and preserve exclusive all-day end dates."""
     if not isinstance(item, dict):
         raise Rejected(502, "Календарь вернул недопустимое событие.")
     event_id = _event_id(item.get("id"))
@@ -108,9 +116,9 @@ def normalize(item):
         return None
     organizer = item.get("organizer")
     owns = organizer.get("self") if isinstance(organizer, dict) else None
-    if owns is False:
+    if owns is False and not include_received:
         return None
-    if owns is not True:
+    if owns is not True and not include_received:
         raise Rejected(502, "Календарь не подтвердил организатора события.")
     if item.get("status") not in ("confirmed", "tentative"):
         raise Rejected(502, "Календарь вернул недопустимый статус.")
@@ -135,7 +143,8 @@ def normalize(item):
     except (KeyError, TypeError, ValueError, OverflowError, ZoneInfoNotFoundError):
         raise Rejected(502, "Календарь вернул недопустимые границы события.") from None
     return Event(event_id, version, title.strip()[:160] or "Без названия",
-                 start, end, all_day, zone, recurring, anchor)
+                 start, end, all_day, zone, recurring, anchor,
+                 _meeting_details(item) if include_received else None)
 
 
 def _write_fields(title, start, end):
@@ -166,11 +175,60 @@ def _telemost_url(link):
     return link
 
 
+def _participant(value):
+    if not isinstance(value, dict):
+        return ""
+    for key in ("displayName", "email"):
+        text = value.get(key)
+        if isinstance(text, str) and text.strip() and text.strip().isprintable():
+            return text.strip()[:254]
+    return ""
+
+
+def _video_url(url):
+    if (not isinstance(url, str) or not 1 <= len(url) <= 1024
+            or any(not 33 <= ord(char) <= 126 for char in url) or "\\" in url):
+        return None
+    try:
+        parts = urlsplit(url)
+        if parts.scheme != "https" or parts.fragment or not parts.netloc:
+            return None
+        if parts.netloc in _TELEMOST:
+            return _telemost_url(url)
+        if (parts.netloc == "meet.google.com" and not parts.query
+                and re.fullmatch(r"/[a-z]{3}-[a-z]{4}-[a-z]{3}", parts.path)):
+            return url
+        if (re.fullmatch(r"(?:[a-z0-9-]+[.])*zoom[.]us", parts.netloc)
+                and re.fullmatch(r"/j/[0-9]{1,20}", parts.path)
+                and (not parts.query or re.fullmatch(r"pwd=[a-zA-Z0-9._~-]{1,256}", parts.query))):
+            return url
+    except (ValueError, Rejected):
+        pass
+    return None
+
+
+def _meeting_details(item):
+    attendees = item.get("attendees")
+    names = tuple(dict.fromkeys(filter(None, map(_participant, attendees[:50])))) if isinstance(attendees, list) else ()
+    conference = item.get("conferenceData")
+    entries = conference.get("entryPoints") if isinstance(conference, dict) else None
+    options = [item.get("hangoutLink")]
+    if isinstance(entries, list):
+        options.extend(entry.get("uri") for entry in entries[:12]
+                       if isinstance(entry, dict) and entry.get("entryPointType") == "video")
+    description = item.get("description")
+    if isinstance(description, str):
+        options.extend(re.findall(r'https://[^\s<>"\']+', html.unescape(description[:32768])))
+    link = next((safe for value in options if (safe := _video_url(value)) is not None), None)
+    return MeetingDetails(_participant(item.get("organizer")), names, link)
+
+
 class OwnedCalendar:
-    def __init__(self, transport, *, subject, calendar_id):
+    def __init__(self, transport, *, subject, calendar_id, include_received=False):
         self.transport = transport
         self.subject = _provider_value(subject, 255)
         self.calendar_id = _provider_value(calendar_id, 255)
+        self.include_received = include_received is True
 
     def _authorize(self):
         # The transport verifies the credential subject and owns the mapping
@@ -199,7 +257,7 @@ class OwnedCalendar:
                 if not isinstance(item, dict):
                     raise Rejected(502, "Календарь вернул недопустимое событие.")
                 key = _event_id(item.get("id"))
-                event = normalize(item)
+                event = normalize(item, include_received=self.include_received)
                 if key in received and received[key] != event:
                     raise Rejected(502, "Календарь вернул разные версии события.")
                 received[key] = event

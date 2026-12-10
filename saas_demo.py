@@ -3,6 +3,7 @@ import argparse
 import asyncio
 import hmac
 import json
+import os
 import re
 import secrets
 import tempfile
@@ -190,7 +191,10 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
     if mymeet_fixture is not None:
         neuroday_mymeet_projection.prepare(workspace)
     calendar = production_calendar.Calendar(Path(workspace.path).parent) if neuroday else None
-    integrations = Integrations(workspace, origin, transport=integration_transport) if neuroday else None
+    integrations = Integrations(
+        workspace, origin, transport=integration_transport,
+        calendar_only=private_preview and os.environ.get("NEURODAY_GOOGLE_CALENDAR_READ_APPROVED") == "1",
+    ) if neuroday else None
     otp_key = secrets.token_bytes(32)
     host = origin.removeprefix("https://")
     windows = defaultdict(deque)
@@ -232,16 +236,21 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
 
     app = web.Application(middlewares=[boundary], client_max_size=8192)
 
-    if private_preview and integrations is not None and integrations.tasks_sync_enabled:
-        async def tasks_sync_lifecycle(_app):
-            worker = asyncio.create_task(integrations.run_google_tasks_sync())
+    if private_preview and integrations is not None:
+        async def integration_sync_lifecycle(_app):
+            workers = []
+            if integrations.tasks_sync_enabled:
+                workers.append(asyncio.create_task(integrations.run_google_tasks_sync()))
+            if integrations.calendar_read_enabled:
+                workers.append(asyncio.create_task(integrations.run_google_calendar_sync()))
             try:
                 yield
             finally:
-                worker.cancel()
-                await asyncio.gather(worker, return_exceptions=True)
+                for worker in workers:
+                    worker.cancel()
+                await asyncio.gather(*workers, return_exceptions=True)
 
-        app.cleanup_ctx.append(tasks_sync_lifecycle)
+        app.cleanup_ctx.append(integration_sync_lifecycle)
 
     async def body(request):
         try:
@@ -517,8 +526,9 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
                 workspace, account, subject=bound_calendar.subject, calendar_id=bound_calendar.calendar_id,
                 display_timezone=prefs["timezone"]))
             result["schedule"].sort(key=lambda item: item["starts_at"])
-        elif integrations.calendar_read_enabled:
+        elif integrations.calendar_read_enabled and integrations.provider_available("google-calendar", account):
             prefs = neuroday_preferences.get(workspace, account)
+            result["calendarTimezone"] = prefs["timezone"]
             result["schedule"].extend(integrations.calendar_items(account, prefs["timezone"]))
             result["schedule"].sort(key=lambda item: item["starts_at"])
         return web.json_response(result)

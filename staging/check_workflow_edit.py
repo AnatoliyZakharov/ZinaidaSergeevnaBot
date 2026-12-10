@@ -6,7 +6,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -414,6 +414,50 @@ def check_large_day_on_mobile(page, origin):
         page.set_viewport_size({"width": 1648, "height": 928})
 
 
+def check_google_calendar_projection(page, origin):
+    workspace = page.request.get(origin + "/api/workspace").json()
+    native = {"source": "Google Calendar", "visibility": "personal", "read_only": True}
+    meeting = {**native, "id": "google-calendar:meeting", "title": "Синтетическая встреча Google",
+               "starts_at": "2026-12-09T18:00", "ends_at": "2026-12-09T19:00",
+               "canonical_start": "2026-12-09T14:00:00+00:00",
+               "canonical_end": "2026-12-09T15:00:00+00:00",
+               "organizer": "Организатор Google", "attendees": "Синтетический участник",
+               "join_url": "https://telemost.yandex.ru/j/342"}
+    all_day = {**native, "id": "google-calendar:all-day", "title": "Событие на весь день Google",
+               "starts_at": "2026-12-08T00:00", "ends_at": "2026-12-10T00:00",
+               "canonical_start": "2026-12-08", "canonical_end": "2026-12-10", "all_day": True,
+               "join_url": "javascript:alert(1)"}
+    path = "**/api/workspace"
+    page.route(path, lambda route: route.fulfill(json={**workspace, "calendarTimezone": "Europe/Saratov",
+                                                           "schedule": [all_day, meeting]}))
+    page.clock.set_fixed_time(datetime(2026, 12, 9, 12, tzinfo=timezone.utc))
+    try:
+        page.locator("#home-tab").click()
+        day = page.get_by_role("table", name="Расписание дня")
+        expect(day.get_by_role("row").filter(has_text=meeting["title"])).to_contain_text("Организатор Google")
+        expect(day.get_by_role("row").filter(has_text=all_day["title"])).to_contain_text("Весь день")
+        expect(page.locator("#next-meeting").get_by_role("link", name="Подключиться")).to_have_attribute(
+            "href", meeting["join_url"])
+        page.locator("#schedule-tab").click()
+        page.locator("#calendar-today").click()
+        calendar = page.locator("#calendar-grid")
+        expect(calendar.get_by_role("button", name=all_day["title"], exact=True)).to_have_count(2)
+        calendar.get_by_role("button", name=re.compile(meeting["title"])).click()
+        dialog = page.locator("#workflow-dialog")
+        expect(dialog.get_by_text("Синтетический участник")).to_be_visible()
+        join = dialog.get_by_role("link", name="Подключиться")
+        expect(join).to_have_attribute("href", meeting["join_url"])
+        expect(join).to_have_attribute("rel", "noopener noreferrer")
+        expect(dialog.get_by_role("button", name="Редактировать")).to_have_count(0)
+        dialog.get_by_role("button", name="Закрыть").click()
+        calendar.get_by_role("button", name=all_day["title"], exact=True).first.click()
+        expect(dialog.get_by_role("link", name="Подключиться")).to_have_count(0)
+        dialog.get_by_role("button", name="Закрыть").click()
+    finally:
+        page.unroute(path)
+        page.clock.set_fixed_time(datetime.now(timezone.utc))
+
+
 def check(browser, origin, mailbox):
     page = browser.new_page(ignore_https_errors=True, viewport={"width": 1648, "height": 928})
     page.goto(origin)
@@ -522,6 +566,7 @@ def check(browser, origin, mailbox):
     assert reopened.value.status == 200
     expect(checkbox).not_to_be_checked()
     check_large_day_on_mobile(page, origin)
+    check_google_calendar_projection(page, origin)
     check_production_calendar(page, origin)
 
 

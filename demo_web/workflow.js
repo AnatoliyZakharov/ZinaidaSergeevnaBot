@@ -221,6 +221,10 @@ function openMeeting(item) {
     element("h3", item.title),
     element("p", [item.starts_at, item.ends_at].filter(Boolean).map(x => x.replace("T", " ")).join(" — ")),
   ];
+  if (item.read_only) content.push(element("p", meetingDuration(item)));
+  if (item.organizer) content.push(element("p", "Организатор: " + item.organizer));
+  const join = conferenceLink(item.join_url);
+  if (join) content.push(join);
   for (const [label, value] of [["Участники", item.attendees], ["Место / сервис", item.venue],
     ["Описание", item.description], ["Связанные материалы", "Нет связанных материалов"]]) {
     const row = element("div");

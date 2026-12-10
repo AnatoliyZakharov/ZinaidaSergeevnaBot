@@ -15,7 +15,9 @@ from neuroday_google_calendar import PRIMARY, ProviderError, _event_id, _provide
 
 HOST = "www.googleapis.com"
 EVENTS = "/calendar/v3/calendars/primary/events"
-EVENT_FIELDS = "id,etag,summary,status,organizer(self),start,end,recurringEventId,originalStartTime"
+EVENT_FIELDS = ("id,etag,summary,status,organizer(self,displayName,email),start,end,recurringEventId,"
+                "originalStartTime,attendees(displayName,email),description,hangoutLink,"
+                "conferenceData(entryPoints(entryPointType,uri))")
 LIST_FIELDS = f"accessRole,nextPageToken,nextSyncToken,items({EVENT_FIELDS})"
 TOKEN = re.compile(r"[A-Za-z0-9._~+/-]+={0,2}\Z")
 PAGE_SIZE = 250

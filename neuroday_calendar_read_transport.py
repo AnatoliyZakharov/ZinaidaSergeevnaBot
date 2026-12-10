@@ -66,6 +66,11 @@ class HttpsCalendarClient:
             connection.close()
 
 
+class CalendarOwnershipLost(Rejected):
+    def __init__(self):
+        super().__init__(403, "Google не подтвердил доступ владельца к основному календарю.")
+
+
 class CalendarReadTransport:
     """OwnedCalendar transport with a credential scoped to one synchronization."""
 
@@ -108,8 +113,10 @@ class CalendarReadTransport:
             if token is not None:
                 params[key] = _provider_value(token, 4096)
         payload = self._client.get(EVENTS + "?" + urlencode(params), self._authorize().access_token)
-        if not isinstance(payload, dict) or payload.get("accessRole") != "owner":
-            raise Rejected(403, "Google не подтвердил доступ владельца к основному календарю.")
+        if not isinstance(payload, dict) or not isinstance(payload.get("accessRole"), str):
+            raise Rejected(502, "Не удалось подтвердить роль основного календаря.")
+        if payload["accessRole"] != "owner":
+            raise CalendarOwnershipLost()
         return payload
 
     def get_event(self, calendar, event_id):

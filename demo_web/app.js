@@ -283,6 +283,14 @@ function meetingDuration(item) {
 }
 
 
+function meetingClock(item, formatter) {
+  return item.read_only ? item.starts_at.slice(11, 16) : formatter.format(new Date(item.starts_at));
+}
+
+function calendarDateKey(date) {
+  return localTimestamp(date).slice(0, 10);
+}
+
 function conferenceLink(value) {
   if (typeof value !== "string" || !value) return null;
   try {
@@ -324,10 +332,12 @@ async function loadDay() {
       day: "numeric", month: "long" }).format(instant) : fullDay.format(instant);
     byId("today-label").textContent = day.charAt(0).toUpperCase() + day.slice(1);
     if (typeof addProductionToday === "function") void addProductionToday(instant);
-    const upcoming = calendar.items.find((item) => new Date(!item.all_day && item.canonical_start || item.starts_at) >= instant);
+    const starts = item => new Date(item.canonical_start || item.starts_at);
+    const upcoming = calendar.items.reduce((nearest, item) =>
+      !item.all_day && starts(item) >= instant && (!nearest || starts(item) < starts(nearest)) ? item : nearest, null);
     const nextMeeting = byId("next-meeting");
     nextMeeting.textContent = upcoming
-      ? eventTime.format(new Date(upcoming.starts_at)) + " · " + upcoming.title
+      ? meetingClock(upcoming, eventTime) + " · " + upcoming.title
       : "Предстоящих встреч нет.";
     const join = conferenceLink(upcoming?.join_url);
     if (join) nextMeeting.append(" · ", join);
@@ -341,7 +351,7 @@ async function loadDay() {
       const row = document.createElement("li");
       const time = document.createElement("time");
       time.dateTime = item.starts_at;
-      time.textContent = item.all_day ? "Весь день" : (tableLayout ? calendarHour : eventTime).format(new Date(item.starts_at));
+      time.textContent = item.all_day ? "Весь день" : meetingClock(item, tableLayout ? calendarHour : eventTime);
       if (tableLayout) return dayTableRow([time, item.all_day ? "—" : meetingDuration(item), item.title, item.organizer || "—"]);
       const title = document.createElement("span");
       title.textContent = item.title;
@@ -394,16 +404,18 @@ function renderCalendar(items, birthdays = []) {
   const day = new Date(monday);
   const weekEnd = new Date(monday);
   weekEnd.setDate(weekEnd.getDate() + 7);
+  const firstDay = calendarDateKey(monday);
+  const endDay = calendarDateKey(weekEnd);
+  const hourOf = item => Number(item.starts_at.slice(11, 13));
   const visible = items.filter(item => {
-    const start = new Date(item.starts_at);
-    return !item.all_day && visibleSpace(item) && start >= monday && start < weekEnd;
+    const dayKey = item.starts_at.slice(0, 10);
+    return !item.all_day && visibleSpace(item) && dayKey >= firstDay && dayKey < endDay;
   });
   const allDayMeetings = items.filter(item => item.all_day && visibleSpace(item));
   const dayDetails = Array.from({length: 7}, (_, index) => {
     const date = new Date(monday);
     date.setDate(date.getDate() + index);
-    const dateKey = [date.getFullYear(), date.getMonth() + 1, date.getDate()]
-      .map((part, position) => String(part).padStart(position ? 2 : 4, "0")).join("-");
+    const dateKey = calendarDateKey(date);
     return {
       birthdays: byId("show-birthdays")?.checked ? birthdaysOn(birthdays, date) : [],
       meetings: allDayMeetings.filter(item => item.canonical_start <= dateKey && dateKey < item.canonical_end),
@@ -412,8 +424,8 @@ function renderCalendar(items, birthdays = []) {
   const showAllDay = dayDetails.some(({birthdays, meetings}) => birthdays.length || meetings.length);
   grid.classList.toggle("calendar-has-birthdays", showAllDay);
   const slotStart = showAllDay ? 3 : 2;
-  const firstHour = Math.min(8, ...visible.map(item => new Date(item.starts_at).getHours()));
-  const lastHour = Math.max(18, ...visible.map(item => new Date(item.starts_at).getHours() + 1));
+  const firstHour = Math.min(8, ...visible.map(hourOf));
+  const lastHour = Math.max(18, ...visible.map(item => hourOf(item) + 1));
   grid.style.setProperty("--calendar-slots", (lastHour - firstHour) * 4);
   const rail = document.createElement("section");
   rail.className = "calendar-hours";
@@ -463,10 +475,10 @@ function renderCalendar(items, birthdays = []) {
       panel.append(strip);
     }
     const slots = new Map();
+    const dateKey = calendarDateKey(dates);
     for (const item of visible) {
-      const event = new Date(item.starts_at);
-      if (event.toDateString() !== dates.toDateString()) continue;
-      const slot = (event.getHours() - firstHour) * 4 + Math.floor(event.getMinutes() / 15) + slotStart;
+      if (item.starts_at.slice(0, 10) !== dateKey) continue;
+      const slot = (hourOf(item) - firstHour) * 4 + Math.floor(Number(item.starts_at.slice(14, 16)) / 15) + slotStart;
       if (!slots.has(slot)) {
         const group = document.createElement("div");
         group.className = "calendar-slot";
@@ -478,7 +490,7 @@ function renderCalendar(items, birthdays = []) {
       button.type = "button";
       const time = document.createElement("time");
       time.dateTime = item.starts_at;
-      time.textContent = calendarHour.format(event);
+      time.textContent = meetingClock(item, calendarHour);
       const eventTitle = document.createElement("span");
       eventTitle.textContent = item.title;
       button.append(time, eventTitle);

@@ -490,11 +490,12 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
 
         class Client:
             error = None
+            role = "owner"
 
             def get(self, target, token):
                 if self.error is not None:
                     raise ProviderError(self.error)
-                return {"accessRole": "owner", "items": [event("bound-event")], "nextSyncToken": "first"}
+                return {"accessRole": self.role, "items": [event("bound-event")], "nextSyncToken": "first"}
 
         client = Client()
         env = {**self.env, "NEURODAY_GOOGLE_CALENDAR_READ_APPROVED": "1"}
@@ -516,4 +517,15 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(revoked.exception.status, 409)
         self.assertEqual(self.integration.list(1)[0]["status"], "reauth_required")
         self.assertEqual(self.integration.list(1)[0]["lastSync"], last_sync)
+        self.assertEqual(self.integration.calendar_items(1, "Europe/Saratov"), [])
+
+        client.error = None
+        client.role = "writer"
+        params, proof = self.begin(provider)
+        await self.integration.finish(proof, params["state"][0], "code")
+        self.assertEqual(self.integration.calendar_items(1, "Europe/Saratov"), [])
+        with self.assertRaises(Rejected) as ownership:
+            await self.integration.check(1, provider, self.session)
+        self.assertEqual(ownership.exception.status, 409)
+        self.assertEqual(self.integration.list(1)[0]["status"], "reauth_required")
         self.assertEqual(self.integration.calendar_items(1, "Europe/Saratov"), [])

@@ -432,6 +432,15 @@ def check_google_calendar_projection(page, origin):
                                                            "schedule": [all_day, meeting]}))
     page.clock.set_fixed_time(datetime(2026, 12, 9, 12, tzinfo=timezone.utc))
     try:
+        # Calendar wall time cannot be reparsed in the device timezone at a DST gap.
+        protocol = page.context.new_cdp_session(page)
+        protocol.send("Emulation.setTimezoneOverride", {"timezoneId": "America/Los_Angeles"})
+        try:
+            assert page.evaluate("""() => meetingClock(
+                {read_only: true, starts_at: "2026-03-08T02:30"}, calendarHour)""") == "02:30"
+        finally:
+            protocol.send("Emulation.setTimezoneOverride", {"timezoneId": ""})
+            protocol.detach()
         page.locator("#home-tab").click()
         day = page.get_by_role("table", name="Расписание дня")
         expect(day.get_by_role("row").filter(has_text=meeting["title"])).to_contain_text("Организатор Google")

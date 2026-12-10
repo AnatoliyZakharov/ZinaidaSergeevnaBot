@@ -17,7 +17,7 @@ import neuroday_google_tasks
 from neuroday_tasks_sync import complete_snapshot
 import neuroday_calendar_projection
 from neuroday_google_calendar import OwnedCalendar, ProviderError
-from neuroday_calendar_read_transport import CalendarReadTransport, VerifiedPrimary
+from neuroday_calendar_read_transport import CalendarOwnershipLost, CalendarReadTransport, VerifiedPrimary
 
 GOOGLE = {
     "google-calendar": (
@@ -257,6 +257,9 @@ class Integrations:
 
     async def check(self, account, provider, session):
         self.require_provider(provider, account)
+        if provider == "google-calendar" and self.calendar_read_enabled:
+            await self.sync_google_calendar(account, session)
+            return
         with self.workspace.connect() as db:
             row = db.execute("SELECT * FROM web_google_connections WHERE account=? AND provider=?",
                              (account, provider)).fetchone()
@@ -296,7 +299,7 @@ class Integrations:
 
     def _active_calendar(self, account):
         with self.workspace.connect() as db:
-            return db.execute("""SELECT revision,refresh,subject FROM web_google_connections
+            return db.execute("""SELECT revision,refresh,subject,last_sync FROM web_google_connections
                 WHERE account=? AND provider='google-calendar' AND subject IS NOT NULL AND retry=0""",
                               (account,)).fetchone()
 
@@ -304,7 +307,7 @@ class Integrations:
         if not self.calendar_read_enabled or not self.provider_available("google-calendar", account):
             return []
         row = self._active_calendar(account)
-        if row is None:
+        if row is None or row["last_sync"] is None:
             return []
         return neuroday_calendar_projection.items(self.workspace, account,
             subject=self.decrypt(row["subject"]), calendar_id="primary", display_timezone=display_timezone,
@@ -359,13 +362,17 @@ class Integrations:
                 raise Rejected(409, "Сессия или подключение Google Calendar изменилось.")
             replacement = (self.cipher.encrypt(self.token(payload, "refresh_token").encode())
                            if "refresh_token" in payload else None)
-            db.execute("""UPDATE web_google_connections SET refresh=COALESCE(?,refresh),revision=?,last_sync=?
-                WHERE account=? AND provider='google-calendar'""",
-                       (replacement, secrets.token_hex(16), timestamp(), account))
+            checked = timestamp()
+            db.execute("""UPDATE web_google_connections SET refresh=COALESCE(?,refresh),revision=?,
+                last_sync=?,last_checked=? WHERE account=? AND provider='google-calendar'""",
+                       (replacement, secrets.token_hex(16), checked, checked, account))
 
         try:
             return await asyncio.to_thread(neuroday_calendar_projection.refresh, self.workspace, account,
                                            adapter, guard=guard)
+        except CalendarOwnershipLost:
+            self.update_check(account, "google-calendar", row["revision"], session, retry=1)
+            raise Rejected(409, "Подключите Google Calendar повторно.") from None
         except ProviderError as error:
             if error.status == 401:
                 self.update_check(account, "google-calendar", row["revision"], session, retry=1)

@@ -75,3 +75,27 @@ class ContactsTests(unittest.TestCase):
             with self.subTest(fields=tuple(values)), self.assertRaises(Rejected):
                 self.add(**values)
         self.assertEqual(contacts.list_contacts(self.workspace, 1), [])
+
+    def test_optional_birth_year_and_category_survive_legacy_edit(self):
+        contact = self.add(birth_day=29, birth_month=2, category="work")
+        changes = {field: contact[field] for field in contacts.FIELDS}
+        edited = contacts.update_contact(self.workspace, 1, contact["id"], 1, changes)
+        self.assertEqual((edited["birth_day"], edited["birth_month"], edited["birth_year"], edited["category"]),
+                         (29, 2, None, "work"))
+        with self.assertRaises(Rejected):
+            contacts.update_contact(self.workspace, 1, contact["id"], 2, {**changes, "birth_year": 2025})
+        self.assertEqual(contacts.list_contacts(self.workspace, 1), [edited])
+        self.assertEqual(contacts.list_contacts(self.workspace, 2), [])
+
+    def test_birthday_projection_and_greetings_are_scoped(self):
+        contact = self.add(birth_day=29, birth_month=2, birth_year=2000, category="work")
+        projected, = contacts.birthdays(self.workspace, 1)
+        self.assertNotIn("birth_year", projected)
+        self.assertNotIn("email", projected)
+        self.assertEqual(contacts.birthdays(self.workspace, 2), [])
+        with self.assertRaises(Rejected):
+            contacts.set_greeting(self.workspace, 2, contact["id"], "2028-02-29", True)
+        contacts.set_greeting(self.workspace, 1, contact["id"], "2028-02-29", True)
+        self.assertEqual(contacts.birthdays(self.workspace, 1)[0]["greeted"], "2028-02-29")
+        contacts.set_greeting(self.workspace, 1, contact["id"], "2028-02-29", False)
+        self.assertIsNone(contacts.birthdays(self.workspace, 1)[0]["greeted"])

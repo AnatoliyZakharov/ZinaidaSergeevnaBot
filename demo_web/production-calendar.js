@@ -59,37 +59,4 @@ async function addProductionWeek(start, grid) {
   }
 }
 
-async function loadCalendarSettings() {
-  const select = byId("calendar-region");
-  const save = byId("save-calendar-region");
-  const feedback = byId("calendar-settings-feedback");
-  select.disabled = save.disabled = true;
-  feedback.textContent = "";
-  try {
-    const result = await request("/api/calendar-settings");
-    select.replaceChildren(...result.regions.map(region => new Option(region, region)));
-    select.value = result.region;
-    select.disabled = save.disabled = false;
-  } catch (error) {
-    feedback.textContent = error.message;
-  }
-}
-
 byId("settings-tab").addEventListener("click", () => void setSection("settings"));
-byId("calendar-settings-form").addEventListener("submit", async event => {
-  event.preventDefault();
-  const select = byId("calendar-region");
-  const save = byId("save-calendar-region");
-  const feedback = byId("calendar-settings-feedback");
-  select.disabled = save.disabled = true;
-  try {
-    const result = await request("/api/calendar-settings",
-      { method: "POST", csrf: true, data: { region: select.value } });
-    select.value = result.region;
-    feedback.textContent = "Регион сохранён.";
-  } catch (error) {
-    feedback.textContent = error.message;
-  } finally {
-    select.disabled = save.disabled = false;
-  }
-});

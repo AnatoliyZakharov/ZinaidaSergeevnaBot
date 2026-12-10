@@ -89,6 +89,7 @@ async function showSession(session) {
     byId("integration-cards")?.replaceChildren();
     byId("day-events").replaceChildren();
     byId("day-tasks").replaceChildren();
+    showTodayBirthdays([], new Date());
     if (byId("day-summary")) byId("day-summary").textContent = "";
     byId("next-meeting").textContent = "";
     state.editing = null;
@@ -215,14 +216,81 @@ for (const id of ["space-work", "space-personal"]) {
   });
 }
 
+function birthdayName(item) {
+  return [item.first_name, item.last_name].filter(Boolean).join(" ");
+}
+
+function birthdaysOn(items, date) {
+  return items.filter(item => visibleSpace(item) &&
+    item.birth_day === date.getDate() && item.birth_month === date.getMonth() + 1);
+}
+
+function showTodayBirthdays(items, date) {
+  const panel = byId("day-birthdays");
+  if (!panel) return;
+  const day = [date.getFullYear(), date.getMonth() + 1, date.getDate()]
+    .map((part, index) => String(part).padStart(index ? 2 : 4, "0")).join("-");
+  const rows = birthdaysOn(items, date).map(item => {
+    const row = document.createElement("li");
+    const name = document.createElement("span");
+    name.textContent = birthdayName(item) + (item.visibility === "work" ? " · Рабочее" : " · Личное");
+    const label = document.createElement("label");
+    const mark = document.createElement("input");
+    mark.type = "checkbox";
+    mark.checked = item.greeted === day;
+    mark.setAttribute("aria-label", "Поздравили: " + birthdayName(item));
+    mark.addEventListener("change", async () => {
+      mark.disabled = true;
+      try {
+        await request("/api/contacts/" + item.id + "/birthday-greeting", {
+          method: "POST", csrf: true, data: {day, greeted: mark.checked},
+        });
+      } catch {
+        mark.checked = !mark.checked;
+        showNotice("Не удалось сохранить отметку о поздравлении.");
+      } finally {
+        mark.disabled = false;
+      }
+    });
+    label.append(mark, "Поздравил");
+    row.append(name, label);
+    return row;
+  });
+  byId("day-birthday-list").replaceChildren(...rows);
+  panel.hidden = !rows.length;
+}
+
+byId("show-birthdays")?.addEventListener("change", () => void loadRows());
+
+function dayTableRow(values) {
+  const row = document.createElement("tr");
+  for (const value of values) {
+    const cell = row.insertCell();
+    cell.append(value);
+  }
+  return row;
+}
+
+function meetingDuration(item) {
+  if (item.all_day) return "Весь день";
+  if (!item.ends_at) return "—";
+  const start = new Date(item.canonical_start || item.starts_at);
+  const end = new Date(item.canonical_end || item.ends_at);
+  const minutes = Math.round((end - start) / 60000);
+  if (!Number.isFinite(minutes) || minutes <= 0) return "—";
+  const hours = Math.floor(minutes / 60);
+  return [hours ? hours + " ч" : "", minutes % 60 ? minutes % 60 + " мин" : ""].filter(Boolean).join(" ");
+}
+
 async function loadDay() {
   const version = ++state.dayVersion;
   try {
-    const [calendar, tasks] = byId("workspace-portrait")
-      ? await request("/api/workspace").then(({ schedule, tasks }) => [{ items: schedule.filter(visibleSpace) }, { items: tasks.filter(visibleSpace) }])
+    const [calendar, tasks, birthdays = []] = byId("workspace-portrait")
+      ? await request("/api/workspace").then(({ schedule, tasks, birthdays }) => [{ items: schedule.filter(visibleSpace) }, { items: tasks.filter(visibleSpace) }, birthdays])
       : await Promise.all([request("/api/schedule"), request("/api/tasks")]);
     if (version !== state.dayVersion) return;
     const instant = new Date();
+    showTodayBirthdays(birthdays, instant);
     const day = fullDay.format(instant);
     byId("today-label").textContent = day.charAt(0).toUpperCase() + day.slice(1);
     if (typeof addProductionToday === "function") void addProductionToday(instant);
@@ -233,11 +301,13 @@ async function loadDay() {
     const scheduledToday = byId("workspace-portrait")
       ? calendar.items.filter(item => new Date(item.starts_at).toDateString() === instant.toDateString())
       : calendar.items;
+    const tableLayout = byId("day-events").tagName === "TBODY";
     const events = scheduledToday.map((item) => {
       const row = document.createElement("li");
       const time = document.createElement("time");
       time.dateTime = item.starts_at;
-      time.textContent = eventTime.format(new Date(item.starts_at));
+      time.textContent = item.all_day ? "Весь день" : (tableLayout ? calendarHour : eventTime).format(new Date(item.starts_at));
+      if (tableLayout) return dayTableRow([time, item.all_day ? "—" : meetingDuration(item), item.title, item.organizer || "—"]);
       const title = document.createElement("span");
       title.textContent = item.title;
       row.append(time, title);
@@ -245,14 +315,17 @@ async function loadDay() {
     });
     byId("day-events").replaceChildren(...events);
     byId("day-events-empty").hidden = events.length > 0;
+    if (tableLayout) byId("day-events-columns").hidden = !events.length;
     const taskRows = tasks.items.map((item) => {
       const row = document.createElement("li");
       const label = document.createElement("label");
       const checkbox = document.createElement("input");
       checkbox.type = "checkbox";
+      checkbox.setAttribute("aria-label", item.title);
       checkbox.checked = item.status === "Выполнено";
       checkbox.disabled = ["Отменено", "Требует верификации"].includes(item.status);
       checkbox.addEventListener("change", () => void changeDayTask(item, checkbox));
+      if (tableLayout) return dayTableRow([checkbox, item.title, item.assigner || "—"]);
       const title = document.createElement("span");
       title.textContent = item.title;
       label.append(checkbox, title);
@@ -261,6 +334,7 @@ async function loadDay() {
     });
     byId("day-tasks").replaceChildren(...taskRows);
     byId("day-tasks-empty").hidden = taskRows.length > 0;
+    if (tableLayout) byId("day-task-scroll").hidden = !taskRows.length;
     const open = tasks.items.filter((item) => item.status === "В работе").length;
     if (byId("day-summary")) byId("day-summary").textContent = `Событий в расписании — ${events.length}. Поручений в работе — ${open}.`;
     if (byId("day-attention")) byId("day-attention").textContent = open ? `Открытые поручения — ${open}.` : "Открытых поручений нет.";
@@ -276,7 +350,7 @@ const calendarDate = new Intl.DateTimeFormat("ru", { day: "numeric", month: "sho
 const calendarColumn = new Intl.DateTimeFormat("ru", { weekday: "short", day: "numeric" });
 const calendarHour = new Intl.DateTimeFormat("ru", { hour: "2-digit", minute: "2-digit" });
 
-function renderCalendar(items) {
+function renderCalendar(items, birthdays = []) {
   const monday = new Date(calendarDay);
   monday.setHours(0, 0, 0, 0);
   monday.setDate(monday.getDate() - ((monday.getDay() + 6) % 7));
@@ -289,6 +363,14 @@ function renderCalendar(items) {
     const start = new Date(item.starts_at);
     return visibleSpace(item) && start >= monday && start < weekEnd;
   });
+  const dayBirthdays = Array.from({length: 7}, (_, index) => {
+    const date = new Date(monday);
+    date.setDate(date.getDate() + index);
+    return birthdaysOn(birthdays, date);
+  });
+  const showBirthdays = Boolean(byId("show-birthdays")?.checked && dayBirthdays.some(items => items.length));
+  grid.classList.toggle("calendar-has-birthdays", showBirthdays);
+  const slotStart = showBirthdays ? 3 : 2;
   const firstHour = Math.min(8, ...visible.map(item => new Date(item.starts_at).getHours()));
   const lastHour = Math.max(18, ...visible.map(item => new Date(item.starts_at).getHours() + 1));
   grid.style.setProperty("--calendar-slots", (lastHour - firstHour) * 4);
@@ -297,9 +379,15 @@ function renderCalendar(items) {
   rail.append(document.createElement("h2"));
   for (let hour = firstHour; hour < lastHour; hour++) {
     const label = document.createElement("span");
-    label.style.gridRow = 2 + (hour - firstHour) * 4;
+    label.style.gridRow = slotStart + (hour - firstHour) * 4;
     label.textContent = String(hour).padStart(2, "0") + ":00";
     rail.append(label);
+  }
+  if (showBirthdays) {
+    const allDay = document.createElement("small");
+    allDay.className = "calendar-birthdays";
+    allDay.textContent = "Весь день";
+    rail.append(allDay);
   }
   grid.append(rail);
   for (let column = 0; column < 7; column++, day.setDate(day.getDate() + 1)) {
@@ -309,11 +397,28 @@ function renderCalendar(items) {
     title.textContent = calendarColumn.format(dates);
     if (typeof productionDate === "function") title.dataset.productionDate = productionDate(dates);
     panel.append(title);
+    if (showBirthdays) {
+      const strip = document.createElement("div");
+      strip.className = "calendar-birthdays";
+      for (const birthday of dayBirthdays[column]) {
+        const detail = document.createElement("button");
+        detail.type = "button";
+        detail.textContent = birthdayName(birthday);
+        detail.setAttribute("aria-label", "День рождения: " + birthdayName(birthday));
+        detail.addEventListener("click", () => {
+          byId("birthday-details").textContent = birthdayName(birthday) + " · " + calendarDate.format(dates)
+            + (birthday.visibility === "work" ? " · Рабочее" : " · Личное");
+          byId("birthday-dialog").showModal();
+        });
+        strip.append(detail);
+      }
+      panel.append(strip);
+    }
     const slots = new Map();
     for (const item of visible) {
       const event = new Date(item.starts_at);
       if (event.toDateString() !== dates.toDateString()) continue;
-      const slot = (event.getHours() - firstHour) * 4 + Math.floor(event.getMinutes() / 15) + 2;
+      const slot = (event.getHours() - firstHour) * 4 + Math.floor(event.getMinutes() / 15) + slotStart;
       if (!slots.has(slot)) {
         const group = document.createElement("div");
         group.className = "calendar-slot";
@@ -354,6 +459,7 @@ function setSection(section) {
   state.loadVersion++;
   state.dayVersion++;
   state.section = section;
+  if (byId("show-birthdays-label")) byId("show-birthdays-label").hidden = section !== "schedule";
   const home = section === "home";
   const tasks = section === "tasks";
   const settings = section === "settings";
@@ -395,7 +501,7 @@ function setSection(section) {
   if (integrations) return loadIntegrations();
   if (contacts) return loadContacts();
   if (analytics) return loadAdminAnalytics();
-  if (settings) return Promise.all([loadCalendarSettings(), loadWorkspacePreferences({ fill: true })]);
+  if (settings) return loadWorkspacePreferences({ fill: true });
   return home ? loadDay() : loadRows();
 }
 
@@ -649,6 +755,7 @@ function clearAssistantDialog() {
   empty.hidden = false;
   log.replaceChildren(empty);
   byId("assistant-dialog-form").reset();
+  showNotice("", byId("assistant-command-status"));
 }
 
 byId("assistant-dialog-form")?.addEventListener("submit", async event => {
@@ -660,6 +767,8 @@ byId("assistant-dialog-form")?.addEventListener("submit", async event => {
   const command = input.value.trim();
   if (!command || !csrf || button.disabled) return;
   button.disabled = true;
+  const status = byId("assistant-command-status");
+  showNotice("Выполняю команду…", status);
   if (pendingAssistantCommand?.command !== command) {
     pendingAssistantCommand = {command, requestId: crypto.randomUUID()};
   }
@@ -672,17 +781,23 @@ byId("assistant-dialog-form")?.addEventListener("submit", async event => {
     byId("assistant-dialog-empty").hidden = true;
     for (const [label, value] of [["Вы", command], ["Зиночка", result.message]]) {
       const row = document.createElement("p");
-      row.textContent = label + ": " + value;
+      row.className = label === "Вы" ? "assistant-user-turn" : "assistant-reply-turn";
+      const speaker = document.createElement("strong");
+      speaker.textContent = label;
+      const message = document.createElement("span");
+      message.textContent = value;
+      row.append(speaker, message);
       log.append(row);
     }
     while (log.childElementCount > 41) log.children[1].remove();
     log.scrollTop = log.scrollHeight;
     pendingAssistantCommand = null;
+    showNotice("", status);
     if (input.value.trim() === command) input.value = "";
     if ((result.created || result.meeting) && state.section === "home") void loadDay();
     if ((result.created && state.section === "tasks") || (result.meeting && state.section === "schedule")) void loadRows();
   } catch (error) {
-    if (state.csrf === csrf) showNotice(error.message);
+    if (state.csrf === csrf) showNotice(error.message, status);
   } finally {
     button.disabled = false;
   }
@@ -690,4 +805,12 @@ byId("assistant-dialog-form")?.addEventListener("submit", async event => {
 
 byId("analytics-tab")?.addEventListener("click", event => {
   if (!event.currentTarget.hidden) void setSection("analytics");
+});
+
+
+document.querySelectorAll(".neuroday-help-link").forEach(link => {
+  link.addEventListener("click", event => {
+    event.preventDefault();
+    byId("neuroday-help").showModal();
+  });
 });

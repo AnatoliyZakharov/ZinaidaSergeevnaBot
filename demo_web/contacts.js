@@ -137,6 +137,34 @@ async function loadContacts() {
       void fetchContacts();
     }, "contacts-action");
     actions.append(save, cancel);
+    const profileRow = body.insertRow();
+    profileRow.className = "contacts-profile-row";
+    const cell = profileRow.insertCell();
+    cell.colSpan = contactFields.length + 1;
+    const birthday = contactElement("fieldset");
+    birthday.append(contactElement("legend", "Дата рождения (необязательно)"));
+    for (const [key, label, min, max] of [
+      ["birth_day", "День", 1, 31], ["birth_month", "Месяц", 1, 12], ["birth_year", "Год", 1, 9999],
+    ]) {
+      const field = contactElement("label", label);
+      const input = contactElement("input");
+      Object.assign(input, {name: key, type: "number", min, max, value: editing.contact?.[key] ?? ""});
+      input.setAttribute("form", editForm.id);
+      field.append(input);
+      birthday.append(field);
+    }
+    const category = contactElement("fieldset");
+    category.append(contactElement("legend", "Категория контакта"));
+    for (const [value, caption] of [["work", "Рабочее"], ["personal", "Личное"]]) {
+      const label = contactElement("label");
+      const radio = contactElement("input");
+      Object.assign(radio, {name: "category", type: "radio", value,
+        checked: (editing.contact?.category ?? "personal") === value});
+      radio.setAttribute("form", editForm.id);
+      label.append(radio, caption);
+      category.append(label);
+    }
+    cell.append(birthday, category);
     return first;
   }
 
@@ -169,9 +197,12 @@ async function loadContacts() {
     if (!editing || saving || !current()) return;
     saving = true;
     const fields = Object.fromEntries(new FormData(editForm));
+    for (const key of ["birth_day", "birth_month", "birth_year"]) {
+      fields[key] = fields[key] ? Number(fields[key]) : null;
+    }
     const contact = editing.contact;
     const row = body.querySelector(".contacts-edit-row");
-    const controls = row.querySelectorAll("input, button");
+    const controls = [...row.querySelectorAll("input, button"), ...row.nextElementSibling.querySelectorAll("input")];
     controls.forEach((control) => { control.disabled = true; });
     feedback("");
     try {

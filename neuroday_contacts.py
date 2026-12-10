@@ -1,5 +1,6 @@
 """Tenant-scoped address book commands shared by the Neuroday workspace."""
 
+from datetime import date
 import re
 import unicodedata
 
@@ -7,7 +8,8 @@ from demo_core import Rejected
 
 FIELDS = ("first_name", "last_name", "email", "phone", "telegram")
 LIMITS = dict(zip(FIELDS, (120, 120, 254, 64, 120)))
-PUBLIC_COLUMNS = "id, version, first_name, last_name, email, phone, telegram"
+PUBLIC_COLUMNS = "id, version, first_name, last_name, email, phone, telegram, birth_day, birth_month, birth_year, category"
+PROFILE = {"birth_day", "birth_month", "birth_year", "category"}
 EMAIL = re.compile(
     r"[a-zA-Z0-9!#$%&'*+\-/=?^_`{|}~]+(?:\.[a-zA-Z0-9!#$%&'*+\-/=?^_`{|}~]+)*"
     r"@(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+"
@@ -31,8 +33,50 @@ def prepare(workspace):
             email_key TEXT NOT NULL,
             search_key TEXT NOT NULL,
             version INTEGER NOT NULL DEFAULT 1)""")
+        columns = {row["name"] for row in db.execute("PRAGMA table_info(web_contacts)")}
+        for column, definition in (
+            ("birth_day", "INTEGER"), ("birth_month", "INTEGER"), ("birth_year", "INTEGER"),
+            ("category", "TEXT NOT NULL DEFAULT 'personal'"),
+        ):
+            if column not in columns:
+                db.execute(f"ALTER TABLE web_contacts ADD COLUMN {column} {definition}")
         db.execute("""CREATE INDEX IF NOT EXISTS web_contacts_space_name
             ON web_contacts(space, name_key, id)""")
+        db.execute("""CREATE TABLE IF NOT EXISTS web_birthday_greetings (
+            contact INTEGER PRIMARY KEY REFERENCES web_contacts(id) ON DELETE CASCADE,
+            day TEXT NOT NULL)""")
+
+
+def birthdays(workspace, account):
+    with workspace.connect() as db:
+        space = workspace.actor(db, account)["space"]
+        return [dict(row) for row in db.execute("""SELECT c.id,first_name,last_name,
+            birth_day,birth_month,category AS visibility,g.day AS greeted
+            FROM web_contacts c LEFT JOIN web_birthday_greetings g ON g.contact=c.id
+            WHERE c.space=? AND c.birth_day IS NOT NULL AND c.birth_month IS NOT NULL
+            ORDER BY name_key,c.id""", (space,))]
+
+
+def set_greeting(workspace, account, contact_id, day, greeted):
+    try:
+        occurrence = date.fromisoformat(day)
+        if occurrence.isoformat() != day or type(greeted) is not bool:
+            raise ValueError
+    except (ValueError, TypeError):
+        raise Rejected(400, "Укажите дату и отметку поздравления.") from None
+    with workspace.connect(write=True) as db:
+        space = workspace.actor(db, account)["space"]
+        contact = db.execute("SELECT birth_day,birth_month FROM web_contacts WHERE space=? AND id=?",
+                             (space, contact_id)).fetchone()
+        if contact is None:
+            raise Rejected(404, "Контакт не найден.")
+        if (occurrence.day, occurrence.month) != tuple(contact):
+            raise Rejected(409, "Дата рождения контакта изменилась.")
+        if greeted:
+            db.execute("INSERT INTO web_birthday_greetings VALUES (?,?) ON CONFLICT(contact) DO UPDATE SET day=excluded.day",
+                       (contact_id, day))
+        else:
+            db.execute("DELETE FROM web_birthday_greetings WHERE contact=? AND day=?", (contact_id, day))
 
 
 def _key(value):
@@ -87,11 +131,37 @@ def resolve_contact(workspace, account, name):
         return dict(rows[0]) if rows else None
 
 
+def _split_profile(payload):
+    if not isinstance(payload, dict):
+        raise Rejected(400, "Проверьте заполнение полей контакта.")
+    return ({key: value for key, value in payload.items() if key not in PROFILE},
+            {key: value for key, value in payload.items() if key in PROFILE})
+
+
+def _save_profile(db, contact, profile):
+    values = {**contact, **profile}
+    day, month, year = (values[key] for key in ("birth_day", "birth_month", "birth_year"))
+    if any(value is not None and type(value) is not int for value in (day, month, year)):
+        raise Rejected(400, "Укажите корректную дату рождения.")
+    if any(value is not None for value in (day, month, year)):
+        try:
+            date(2000 if year is None else year, month, day)
+        except (ValueError, TypeError):
+            raise Rejected(400, "Укажите корректные день и месяц рождения.") from None
+    if values["category"] not in ("personal", "work"):
+        raise Rejected(400, "Укажите категорию контакта.")
+    return dict(db.execute(f"""UPDATE web_contacts SET birth_day=?,birth_month=?,birth_year=?,category=?
+        WHERE id=? RETURNING {PUBLIC_COLUMNS}""",
+                           (day, month, year, values["category"], contact["id"])).fetchone())
+
+
 def create_contact(workspace, account, payload):
-    fields = _contact_fields(payload)
+    fields, profile = _split_profile(payload)
+    fields = _contact_fields(fields)
     with workspace.connect(write=True) as db:
         space = workspace.actor(db, account)["space"]
-        return insert_contact(db, space, fields)
+        contact = insert_contact(db, space, fields)
+        return _save_profile(db, contact, profile) if profile else contact
 
 
 def insert_contact(db, space, fields):
@@ -113,7 +183,8 @@ def _require_current(db, space, contact_id, version):
 
 
 def update_contact(workspace, account, contact_id, version, payload):
-    fields = _contact_fields(payload)
+    fields, profile = _split_profile(payload)
+    fields = _contact_fields(fields)
     with workspace.connect(write=True) as db:
         space = workspace.actor(db, account)["space"]
         _require_current(db, space, contact_id, version)
@@ -121,7 +192,8 @@ def update_contact(workspace, account, contact_id, version, payload):
             telegram=?, name_key=?, first_key=?, last_key=?, email_key=?, search_key=?, version=version+1
             WHERE space=? AND id=? AND version=? RETURNING {PUBLIC_COLUMNS}""",
                             (*fields, space, contact_id, version))
-        return dict(result.fetchone())
+        contact = dict(result.fetchone())
+        return _save_profile(db, contact, profile) if profile else contact
 
 
 def delete_contact(workspace, account, contact_id, version):

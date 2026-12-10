@@ -7,6 +7,8 @@ let passwordLogin = false;
 
 function enablePreviewPassword() {
   passwordLogin = true;
+  byId("entry-email-heading").textContent = "Вход в Neuroday";
+  byId("entry-email-description").textContent = "Введите email и пароль тестовой учётной записи.";
   byId("preview-password-field").hidden = false;
   byId("preview-password").required = true;
   byId("entry-submit").textContent = "Войти";

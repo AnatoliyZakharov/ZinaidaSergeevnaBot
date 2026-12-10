@@ -31,6 +31,12 @@ def check_space_filters(page, origin):
     original = page.request.get(origin + "/api/workspace").json()
     work = page.get_by_role("checkbox", name="Рабочее", exact=True)
     personal = page.get_by_role("checkbox", name="Личное", exact=True)
+    page.locator("#home-tab").click()
+    expect(page.get_by_role("table", name="Расписание дня").get_by_role("columnheader")).to_have_text(
+        ["Время", "Длительность", "Название", "Организатор"])
+    expect(page.get_by_role("table", name="Мои задачи").get_by_role("columnheader")).to_have_text(
+        ["Статус", "Задача", "Поручитель"])
+    expect(page.get_by_role("row").filter(has_text="Meeting work")).to_contain_text("1 ч")
     expect(work).to_be_checked()
     expect(personal).to_be_checked()
     for section, container, kind in (("home", "#day-tasks", "Filter"),
@@ -150,11 +156,14 @@ def check_integrations(page, origin):
 
 def check_production_calendar(page, origin):
     page.locator("#settings-tab").click()
-    region = page.locator("#calendar-region")
-    expect(region).to_have_value("Россия — федеральный календарь")
-    region.select_option("Саратовская область")
-    page.locator("#save-calendar-region").click()
-    expect(page.locator("#calendar-settings-feedback")).to_have_text("Регион сохранён.")
+    expect(page.locator("#calendar-region")).to_have_count(0)
+    expect(page.get_by_role("link", name="Скачать данные JSON")).to_have_count(0)
+    assert page.request.get(origin + "/api/calendar-settings").json()["region"] == "Россия — федеральный календарь"
+    csrf = page.request.get(origin + "/api/session").json()["csrf"]
+    saved = page.request.post(origin + "/api/calendar-settings",
+                              headers={"Origin": origin, "X-CSRF-Token": csrf},
+                              data={"region": "Саратовская область"})
+    assert saved.ok and saved.json()["region"] == "Саратовская область"
     query = origin + "/api/production-calendar?start=2026-04-21&days=1"
     assert page.request.get(query).json()["days"][0]["label"] == "Радоница"
     assert page.request.get(origin + "/api/production-calendar?start=2026-12-31&days=2").json()["days"][1]["date"] == "2027-01-01"
@@ -272,28 +281,63 @@ def check_workspace_tools(page, origin):
     page.locator("#home-tab").click()
     navigation = page.locator("#workspace-navigation")
     toggle = page.locator("#toggle-workspace-nav")
-    expect(navigation.locator("#regional-clock-list dd")).to_have_count(6)
-    expect(navigation.locator("#regional-clock-list dd").first).to_have_text(
-        re.compile(r"^\d{2}:\d{2}$"))
+    expect(toggle).to_have_accessible_name("Свернуть меню")
+    expect(toggle).to_have_text("")
+    assert toggle.bounding_box()["width"] <= 44
+
+    clocks = page.locator(".workspace-assistant #regional-clock-list")
+    expect(clocks.locator("dd")).to_have_count(6)
+    expect(navigation.locator("#regional-clock-list")).to_have_count(0)
+    expect(clocks.locator("time").first).to_have_text(re.compile(r"^\d{2}:\d{2}$"))
+    page.evaluate("renderRegionalClocks(new Date('2026-12-06T09:00:00Z'))")
+    expect(clocks.get_by_role("img", name="День")).to_have_count(5)
+    expect(clocks.get_by_role("img", name="Ночь")).to_have_count(1)
+    expect(clocks.locator("dd").nth(4).get_by_role("img", name="Ночь")).to_be_visible()
+    assert clocks.get_by_role("img", name="День").first.evaluate("img => img.complete && img.naturalWidth > 0")
     assistant = page.locator(".workspace-assistant").bounding_box()
     central = page.locator(".workspace-main").bounding_box()
     toggle.press("Enter")
     expect(navigation).to_be_hidden()
+    expect(toggle).to_have_accessible_name("Показать меню")
+    expect(page.locator("#notice")).to_be_hidden()
+    expect(clocks).to_be_visible()
     assert page.locator(".workspace-assistant").bounding_box()["width"] == assistant["width"]
     assert page.locator(".workspace-main").bounding_box()["width"] > central["width"]
     page.reload()
     expect(toggle).to_have_attribute("aria-expanded", "false")
     toggle.press("Enter")
     expect(navigation).to_be_visible()
+    expect(page.locator("#notice")).to_be_hidden()
 
     page.locator("#settings-tab").click()
     form = page.locator("#preferences-form")
     expect(form.locator('[name="workStart"]')).to_have_value("09:00")
+    help_link = page.locator("#settings-view").get_by_role("link", name="Что умеет Зиночка")
+    help_link.press("Enter")
+    help_dialog = page.get_by_role("dialog", name="Что умеет Зиночка")
+    expect(help_dialog).to_be_visible()
+    cards = help_dialog.locator(".skill-card")
+    expect(cards).to_have_count(19)
+    expect(cards.first.locator("h4")).to_have_text("Автоматическое добавление Телемоста")
+    expect(cards.last.locator("h4")).to_have_text("Персональная память")
+    assert all(card["loaded"] and card["width"] == 28 for card in help_dialog.locator(".skill-card img").evaluate_all(
+        """images => images.map(image => ({loaded: image.complete && image.naturalWidth > 0,
+                                         width: image.getBoundingClientRect().width}))"""
+    ))
+    old_viewport = page.viewport_size
+    page.set_viewport_size({"width": 390, "height": 844})
+    assert help_dialog.evaluate("el => el.scrollWidth <= el.clientWidth")
+    page.set_viewport_size(old_viewport)
+
+    help_dialog.press("Escape")
+    expect(help_link).to_be_focused()
+    form.get_by_text("Профиль и часовой пояс", exact=True).click()
     form.locator('[name="timezoneMode"]').select_option("manual")
     form.locator('[name="timezone"]').fill("Asia/Anadyr")
     form.locator('[name="workStart"]').fill("08:30")
     form.get_by_role("button", name="Сохранить").click()
     expect(form.locator("#profile-timezone")).to_have_text("Часовой пояс: Asia/Anadyr")
+    expect(form.locator("#preferences-feedback")).to_have_text("Настройки сохранены.")
     csrf = page.request.get(origin + "/api/session").json()["csrf"]
     headers = {"Origin": origin, "X-CSRF-Token": csrf}
     value = page.request.post(origin + "/api/preferences", headers=headers,
@@ -306,17 +350,75 @@ def check_workspace_tools(page, origin):
     contacts.locator('input[name="first_name"]').fill("Тест")
     contacts.locator('input[name="last_name"]').fill("Контакт")
     contacts.locator('input[name="email"]').fill("contact@example.test")
+    birthday_day, birthday_month = page.evaluate("() => [new Date().getDate(), new Date().getMonth() + 1]")
+    contacts.locator('input[name="birth_day"]').fill(str(birthday_day))
+    contacts.locator('input[name="birth_month"]').fill(str(birthday_month))
+    contacts.locator('input[name="category"][value="work"]').check()
+
     contacts.get_by_role("button", name="Сохранить контакт").click()
     expect(contacts.get_by_text("contact@example.test", exact=True)).to_be_visible()
+    page.locator("#home-tab").click()
+    mark = page.get_by_role("checkbox", name="Поздравили: Тест Контакт")
+    mark.check()
+    expect(mark).to_be_enabled()
+    page.locator("#schedule-tab").click()
+    birthday = page.get_by_role("button", name="День рождения: Тест Контакт")
+    birthday.click()
+    expect(page.locator("#birthday-dialog")).to_be_visible()
+    page.locator("#birthday-dialog").get_by_role("button", name="Закрыть").click()
+    page.locator("#show-birthdays").uncheck()
+    expect(birthday).to_have_count(0)
+    page.locator("#show-birthdays").check()
+    page.locator("#home-tab").click()
+    expect(mark).to_be_checked()
+    page.locator("#contacts-tab").click()
     contacts.get_by_role("searchbox").fill("no-such-contact")
     expect(contacts.get_by_text("Контакты не найдены", exact=True)).to_be_visible()
     contacts.get_by_role("searchbox").fill("Контакт")
     expect(contacts.get_by_text("contact@example.test", exact=True)).to_be_visible()
 
 
+def check_large_day_on_mobile(page, origin):
+    page.locator("#home-tab").click()
+    response = page.request.get(origin + "/api/workspace")
+    assert response.ok
+    data = response.json()
+    start = datetime.now().replace(hour=9, minute=0, second=0, microsecond=0)
+    data["schedule"] = [
+        {"id": 1000 + index, "starts_at": (start + timedelta(minutes=30 * index)).isoformat(),
+         "title": f"Встреча нагрузки {index + 1}", "visibility": "personal"}
+        for index in range(12)
+    ]
+    data["tasks"] = [
+        {"id": 2000 + index, "title": f"Задача нагрузки {index + 1}", "visibility": "personal",
+         "status": "В работе"}
+        for index in range(20)
+    ]
+    page.route("**/api/workspace", lambda route: route.fulfill(json=data))
+    try:
+        page.set_viewport_size({"width": 1648, "height": 928})
+        page.reload()
+        expect(page.locator("#day-events tr")).to_have_count(12)
+        composer = page.locator("#assistant-command")
+        expect(composer).to_be_in_viewport()
+        page.set_viewport_size({"width": 390, "height": 844})
+        events = page.locator("#day-events")
+        tasks = page.locator("#day-tasks")
+        expect(events.locator("tr")).to_have_count(12)
+        expect(tasks.locator("tr")).to_have_count(20)
+        assert events.evaluate("el => el.scrollHeight <= el.clientHeight + 1")
+        assert page.locator("#day-task-scroll").evaluate("el => el.scrollHeight > el.clientHeight")
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    finally:
+        page.unroute("**/api/workspace")
+        page.set_viewport_size({"width": 1648, "height": 928})
+
+
 def check(browser, origin, mailbox):
     page = browser.new_page(ignore_https_errors=True, viewport={"width": 1648, "height": 928})
     page.goto(origin)
+    landing_help = page.locator("#landing").get_by_role("link", name="Что умеет Зиночка")
+    expect(landing_help).to_have_count(0)
     page.get_by_role("button", name="Начать работу").click()
     email = "workflow-regression@neuroday.test"
     page.locator("#entry-email").fill(email)
@@ -327,6 +429,8 @@ def check(browser, origin, mailbox):
     page.get_by_role("button", name="Выбрать внешность").click()
     page.get_by_role("button", name="Продолжить").click()
     page.get_by_role("button", name="Готово").click()
+    expect(page.locator("#workspace-heading")).to_have_text("Мой день")
+    expect(page.locator(".workspace-main").get_by_role("link", name="Что умеет Зиночка")).to_have_count(0)
     check_integrations(page, origin)
     check_workspace_tools(page, origin)
     check_assistant_dialog(page, origin)
@@ -339,11 +443,19 @@ def check(browser, origin, mailbox):
     row = page.locator("#task-groups tr[data-editing]")
     row.get_by_role("textbox", name="Название задачи").fill("Аудит редактора")
     row.get_by_role("textbox", name="Поручитель").fill("Поручитель QA")
+    page.set_viewport_size({"width": 390, "height": 844})
+    verify_button = row.get_by_role("button", name="Подтвердить задачу")
+    expect(verify_button).to_be_visible()
+    bounds = verify_button.bounding_box()
+    assert bounds["x"] >= 0 and bounds["x"] + bounds["width"] <= 390
     row.get_by_role("checkbox", name="Подтверждаю отсутствие срока").check()
     row.get_by_role("button", name="Подтвердить задачу").click()
     expect(row).to_have_count(0)
 
     page.locator("#protocols-tab").click()
+    expect(page.locator("#protocol-filters button").first).to_be_visible()
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    page.set_viewport_size({"width": 1648, "height": 928})
     expect(page.get_by_role("columnheader", name="Дата встречи")).to_have_count(0)
     expect(page.locator("#protocol-groups h3").filter(has_text=" · ")).to_have_count(3)
     block = page.locator("#protocol-groups tr").filter(has_text="Аудит редактора")
@@ -409,6 +521,7 @@ def check(browser, origin, mailbox):
         checkbox.uncheck()
     assert reopened.value.status == 200
     expect(checkbox).not_to_be_checked()
+    check_large_day_on_mobile(page, origin)
     check_production_calendar(page, origin)
 
 

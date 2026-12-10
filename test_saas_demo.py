@@ -58,6 +58,11 @@ class DemoTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(login.status, 200)
         cookie = login.cookies[COOKIE]
         self.assertTrue(cookie["secure"] and cookie["httponly"])
+        session = await self.request("GET", "/api/session", token=cookie.value, **headers)
+        active = await session.json()
+        self.assertTrue(active["linked"])
+        self.assertTrue(active["passwordLogin"])
+
         data = await self.request("GET", "/api/workspace", token=cookie.value, **headers)
         self.assertEqual(len((await data.json())["protocols"]), 3)
 

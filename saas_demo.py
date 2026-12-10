@@ -270,6 +270,8 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
                 raise
             return web.json_response({"linked": False, "passwordLogin": True} if private_preview else {"linked": False})
         result = {"linked": True, "csrf": csrf, "name": name}
+        if private_preview:
+            result["passwordLogin"] = True
         if neuroday:
             result["assistant"] = demo_otp.assistant_profile(workspace, account)
             if voice_fixture is not None:
@@ -507,6 +509,7 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
     async def workflow_snapshot(request):
         account, _, _ = authenticate(request)
         result = demo_workflows.snapshot(workspace, account)
+        result["birthdays"] = neuroday_contacts.birthdays(workspace, account)
         bound_calendar = calendar_fixture.get(account) if calendar_fixture is not None else None
         if bound_calendar is not None:
             prefs = neuroday_preferences.get(workspace, account)
@@ -583,6 +586,13 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
                 workspace, account, request.query.get("q", ""))})
         return web.json_response({"contact": neuroday_contacts.create_contact(workspace, account, await body(request))})
 
+    async def birthday_greeting(request):
+        account, _, _ = authenticate(request, mutation=True)
+        data = await body(request)
+        neuroday_contacts.set_greeting(workspace, account, int(request.match_info["contact_id"]),
+                                       data.get("day"), data.get("greeted"))
+        return web.json_response({"ok": True})
+
     async def contact_item(request):
         account, _, _ = authenticate(request, mutation=True)
         payload = await body(request)
@@ -639,6 +649,8 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
     if neuroday:
         app.router.add_get("/entry.css", asset("entry.css"))
         app.router.add_get("/workday.css", asset("workday.css"))
+        for skill in range(1, 20):
+            app.router.add_get(f"/skills/{skill}.svg", asset(f"assets/skills/{skill}.svg"))
         app.router.add_get("/workflow.js", asset("workflow.js"))
         app.router.add_get("/voice.js", asset("voice.js"))
         app.router.add_get("/admin.js", asset("admin.js"))
@@ -648,6 +660,7 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
         app.router.add_get("/contacts.css", asset("contacts.css"))
         app.router.add_get("/api/contacts", contact_collection)
         app.router.add_post("/api/contacts", contact_collection)
+        app.router.add_post(r"/api/contacts/{contact_id:" + ID_RE + "}/birthday-greeting", birthday_greeting)
         app.router.add_patch(r"/api/contacts/{contact_id:" + ID_RE + "}", contact_item)
         app.router.add_delete(r"/api/contacts/{contact_id:" + ID_RE + "}", contact_item)
         app.router.add_get("/api/preferences", workspace_preferences)
@@ -678,7 +691,7 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
                            "imgIconCheck.svg", "imgIconDoc.svg", "imgIconMoney.svg",
                            "imgIconSettings.svg", "imgIconFile.svg", "imgIconSend.svg", "imgFrame.svg",
                            "task-edit.svg", "task-delete.svg", "contact-edit.svg", "contact-book.svg",
-                           "dialog-send.svg", "dialog-mic.svg"):
+                           "dialog-send.svg", "dialog-mic.svg", "clock-sun.svg"):
             app.router.add_get(f"/workday/{image_name}", asset(f"assets/workday/{image_name}"))
         app.router.add_get("/api/workday", workday)
         app.router.add_get("/entry.js", asset("entry.js"))

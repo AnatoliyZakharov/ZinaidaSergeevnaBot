@@ -437,7 +437,8 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
 
         provider = "google-calendar"
         self.google.scope = GOOGLE[provider][0] + " openid https://www.googleapis.com/auth/userinfo.email"
-        identity = {"sub": "synthetic-subject", "email": "owner@example.test", "email_verified": True}
+        identity = {"sub": "synthetic-subject", "email": "owner@example.test",
+                    "email_verified": True, "hd": "example.test"}
         self.google.identity = AsyncMock(return_value=identity)
         client = MagicMock()
         client.get.return_value = {"accessRole": "owner", "items": [event("worker-event")],
@@ -484,7 +485,9 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(SubjectMismatch):
             await self.integration.finish(proof, params["state"][0], "code")
         for claims in ({"email": "owner@example.test", "email_verified": False},
-                       {"email_verified": True}, {"email": "owner@example.test", "email_verified": "true"}):
+                       {"email_verified": True}, {"email": "owner@example.test", "email_verified": "true"},
+                       {"email": "owner@example.test", "email_verified": True, "hd": "other.test"},
+                       {"email": "owner@example.test", "email_verified": True}):
             self.google.identity.return_value = {"sub": "synthetic-subject", **claims}
             params, proof = self.begin(provider, identity_scope="openid email")
             with self.assertRaises(SubjectMismatch):

@@ -257,6 +257,9 @@ class Integrations:
             if (not isinstance(email, str) or email.lower() != self.calendar_email
                     or identity.get("email_verified") is not True):
                 raise SubjectMismatch()
+            domain = self.calendar_email.rsplit("@", 1)[1]
+            if domain != "gmail.com" and identity.get("hd") != domain:
+                raise SubjectMismatch()
             subject = identity.get("sub")
         else:
             subject = await self.transport.subject(access)

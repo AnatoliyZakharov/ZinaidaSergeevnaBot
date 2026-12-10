@@ -308,6 +308,7 @@ OAuth callback. Приватный preview, Basic Auth и закрытая ре�
 В режиме ограниченной приёмки Calendar запрашивает `openid email` и
 `calendar.events.owned.readonly`. Перед Calendar API и сохранением привязки
 Google UserInfo должен вернуть согласованный email с `email_verified: true`.
+Для адреса вне Gmail требуется совпадение подтверждённого Workspace-домена `hd`.
 Последующая синхронизация перепроверяет email и ранее привязанный OIDC
 `sub`. При отсутствии настроенного адреса подключение выключено.
 Используйте отдельный ключ шифрования стенда. Передайте путь к этому файлу в `NEURODAY_CALENDAR_ENV_FILE`.

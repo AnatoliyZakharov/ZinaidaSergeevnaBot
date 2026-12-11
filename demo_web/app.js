@@ -395,6 +395,45 @@ const calendarDate = new Intl.DateTimeFormat("ru", { day: "numeric", month: "sho
 const calendarColumn = new Intl.DateTimeFormat("ru", { weekday: "short", day: "numeric" });
 const calendarHour = new Intl.DateTimeFormat("ru", { hour: "2-digit", minute: "2-digit" });
 
+function calendarMinute(timestamp) {
+  return Number(timestamp.slice(11, 13)) * 60 + Number(timestamp.slice(14, 16))
+    + (Number(timestamp.slice(17, 19)) || 0) / 60;
+}
+
+function calendarSegments(items, date) {
+  const segments = [];
+  for (const item of items) {
+    const startDate = item.starts_at.slice(0, 10);
+    const endDate = item.ends_at?.slice(0, 10) || startDate;
+    if (date < startDate || date > endDate) continue;
+    const start = date === startDate ? calendarMinute(item.starts_at) : 0;
+    let end = date < endDate ? 1440 : item.ends_at ? calendarMinute(item.ends_at) : start + 15;
+    if (date === startDate && end <= start && item.canonical_end && item.canonical_start) {
+      end = start + (Date.parse(item.canonical_end) - Date.parse(item.canonical_start)) / 60000;
+    }
+    end = Math.min(end, 1440);
+    if (end > start) segments.push({item, start, end});
+  }
+  return segments.sort((a, b) => a.start - b.start || b.end - a.end);
+}
+
+function layoutCalendarSegments(segments) {
+  let group = [];
+  let lanes = [];
+  for (const segment of segments) {
+    if (lanes.every(end => end <= segment.start)) {
+      for (const member of group) member.width = lanes.length;
+      group = [];
+      lanes = [];
+    }
+    const free = lanes.findIndex(end => end <= segment.start);
+    segment.lane = free < 0 ? lanes.length : free;
+    lanes[segment.lane] = segment.end;
+    group.push(segment);
+  }
+  for (const member of group) member.width = lanes.length;
+}
+
 function renderCalendar(items, birthdays = []) {
   const monday = new Date(calendarDay);
   monday.setHours(0, 0, 0, 0);
@@ -402,15 +441,7 @@ function renderCalendar(items, birthdays = []) {
   const grid = byId("calendar-grid");
   grid.replaceChildren();
   const day = new Date(monday);
-  const weekEnd = new Date(monday);
-  weekEnd.setDate(weekEnd.getDate() + 7);
-  const firstDay = calendarDateKey(monday);
-  const endDay = calendarDateKey(weekEnd);
-  const hourOf = item => Number(item.starts_at.slice(11, 13));
-  const visible = items.filter(item => {
-    const dayKey = item.starts_at.slice(0, 10);
-    return !item.all_day && visibleSpace(item) && dayKey >= firstDay && dayKey < endDay;
-  });
+  const visible = items.filter(item => !item.all_day && visibleSpace(item));
   const allDayMeetings = items.filter(item => item.all_day && visibleSpace(item));
   const dayDetails = Array.from({length: 7}, (_, index) => {
     const date = new Date(monday);
@@ -418,14 +449,17 @@ function renderCalendar(items, birthdays = []) {
     const dateKey = calendarDateKey(date);
     return {
       birthdays: byId("show-birthdays")?.checked ? birthdaysOn(birthdays, date) : [],
+      segments: calendarSegments(visible, dateKey),
       meetings: allDayMeetings.filter(item => item.canonical_start <= dateKey && dateKey < item.canonical_end),
     };
   });
   const showAllDay = dayDetails.some(({birthdays, meetings}) => birthdays.length || meetings.length);
   grid.classList.toggle("calendar-has-birthdays", showAllDay);
   const slotStart = showAllDay ? 3 : 2;
-  const firstHour = Math.min(8, ...visible.map(hourOf));
-  const lastHour = Math.max(18, ...visible.map(item => hourOf(item) + 1));
+  const segments = dayDetails.flatMap(details => details.segments);
+  const firstHour = Math.floor(segments.reduce((start, segment) => Math.min(start, segment.start), 8 * 60) / 60);
+  const lastHour = Math.ceil(segments.reduce((end, segment) => Math.max(end, segment.end), 18 * 60) / 60);
+  const span = (lastHour - firstHour) * 60;
   grid.style.setProperty("--calendar-slots", (lastHour - firstHour) * 4);
   const rail = document.createElement("section");
   rail.className = "calendar-hours";
@@ -474,23 +508,23 @@ function renderCalendar(items, birthdays = []) {
       }
       panel.append(strip);
     }
-    const slots = new Map();
-    const dateKey = calendarDateKey(dates);
-    for (const item of visible) {
-      if (item.starts_at.slice(0, 10) !== dateKey) continue;
-      const slot = (hourOf(item) - firstHour) * 4 + Math.floor(Number(item.starts_at.slice(14, 16)) / 15) + slotStart;
-      if (!slots.has(slot)) {
-        const group = document.createElement("div");
-        group.className = "calendar-slot";
-        group.style.gridRow = slot + " / span 4";
-        slots.set(slot, group);
-        panel.append(group);
-      }
+    const timeline = document.createElement("div");
+    timeline.className = "calendar-timeline";
+    timeline.style.gridRow = slotStart + " / -1";
+    const {segments} = dayDetails[column];
+    layoutCalendarSegments(segments);
+    for (const {item, start, end, lane, width} of segments) {
       const button = document.createElement("button");
       button.type = "button";
+      button.className = "calendar-event";
+      button.style.top = `${(start - firstHour * 60) / span * 100}%`;
+      button.style.height = `${(end - start) / span * 100}%`;
+      button.style.left = `${lane / width * 100}%`;
+      button.style.width = `${100 / width}%`;
       const time = document.createElement("time");
       time.dateTime = item.starts_at;
       time.textContent = meetingClock(item, calendarHour);
+      button.title = `${time.textContent} · ${item.title}`;
       const eventTitle = document.createElement("span");
       eventTitle.textContent = item.title;
       button.append(time, eventTitle);
@@ -498,8 +532,9 @@ function renderCalendar(items, birthdays = []) {
         if (typeof openMeeting === "function") openMeeting(item);
         else openEditor(item);
       });
-      slots.get(slot).append(button);
+      timeline.append(button);
     }
+    panel.append(timeline);
     grid.append(panel);
   }
   day.setDate(day.getDate() - 1);

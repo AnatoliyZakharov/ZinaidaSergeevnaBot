@@ -427,9 +427,15 @@ def check_google_calendar_projection(page, origin):
                "starts_at": "2026-12-08T00:00", "ends_at": "2026-12-10T00:00",
                "canonical_start": "2026-12-08", "canonical_end": "2026-12-10", "all_day": True,
                "join_url": "javascript:alert(1)"}
+    following = {**meeting, "id": "google-calendar:following", "title": "X" * 160,
+                 "starts_at": "2026-12-09T19:00", "ends_at": "2026-12-09T19:30",
+                 "canonical_start": "2026-12-09T15:00:00+00:00",
+                 "canonical_end": "2026-12-09T15:30:00+00:00"}
+    overlapping = {**following, "id": "google-calendar:overlap", "title": "Пересечение",
+                   "starts_at": "2026-12-09T19:07", "ends_at": "2026-12-09T19:22"}
     path = "**/api/workspace"
     page.route(path, lambda route: route.fulfill(json={**workspace, "calendarTimezone": "Europe/Saratov",
-                                                           "schedule": [all_day, meeting]}))
+                                                           "schedule": [all_day, meeting, following, overlapping]}))
     page.clock.set_fixed_time(datetime(2026, 12, 9, 12, tzinfo=timezone.utc))
     try:
         # Calendar wall time cannot be reparsed in the device timezone at a DST gap.
@@ -451,6 +457,15 @@ def check_google_calendar_projection(page, origin):
         page.locator("#calendar-today").click()
         calendar = page.locator("#calendar-grid")
         expect(calendar.get_by_role("button", name=all_day["title"], exact=True)).to_have_count(2)
+        cards = calendar.locator(".calendar-event")
+        expect(cards).to_have_count(3)
+        first, second, overlap = cards.evaluate_all(
+            "(nodes) => nodes.map(node => node.getBoundingClientRect().toJSON())")
+        assert abs(first["height"] - 48) < 1 and abs(second["height"] - 24) < 1
+        assert abs(first["y"] + first["height"] - second["y"]) < 1
+        assert abs(overlap["y"] - second["y"] - 7 / 60 * 48) < 1 and abs(overlap["height"] - 12) < 1
+        assert abs(second["width"] * 2 - first["width"]) < 1
+        assert abs(second["x"] + second["width"] - overlap["x"]) < 1
         calendar.get_by_role("button", name=re.compile(meeting["title"])).click()
         dialog = page.locator("#workflow-dialog")
         expect(dialog.get_by_text("Синтетический участник")).to_be_visible()

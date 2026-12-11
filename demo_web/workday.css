@@ -68,11 +68,16 @@
 #workflow-fields label:has(input[type="checkbox"]) { display: flex; align-items: center; flex-direction: row-reverse; justify-content: start; }
 #workflow-fields textarea { min-height: 4rem; padding: .55rem; font: inherit; border: 1px solid var(--line); border-radius: .4rem; resize: vertical; }
 .calendar-grid { grid-template-columns: 2.8rem repeat(7,minmax(0,1fr)); background: white; }
-.calendar-grid section { display: grid; grid-template-rows: 2.35rem repeat(var(--calendar-slots, 40), minmax(12px, auto)); min-width: 0; background: repeating-linear-gradient(to bottom, transparent 0 47px, #e6e9ef 47px 48px) 0 2.35rem / 100% auto no-repeat; }
+.calendar-grid section { display: grid; grid-template-rows: 2.35rem repeat(var(--calendar-slots, 40), 12px); min-width: 0; background: repeating-linear-gradient(to bottom, transparent 0 47px, #e6e9ef 47px 48px) 0 2.35rem / 100% auto no-repeat; }
 .calendar-grid section h2 { grid-row: 1; }
 .calendar-hours span { color: var(--muted); font-size: .72rem; text-align: center; }
-.calendar-slot { min-width: 0; z-index: 1; }
-.calendar-slot button { overflow: hidden; max-height: 100%; }
+.calendar-timeline { position: relative; min-width: 0; }
+.calendar-grid .calendar-event {
+  position: absolute; box-sizing: border-box; display: block; margin: 0;
+  padding: 0 .25rem; min-width: 0; overflow: hidden; line-height: 1.15;
+}
+.calendar-event :is(time, span) { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.calendar-event:focus-visible { z-index: 1; outline-offset: -2px; }
 
 .task-icon { display: inline-grid; place-items: center; padding: .25rem; }
 .workflow-table tr[data-editing] input:not([type="checkbox"]) { width: 100%; min-width: 6rem; }
@@ -100,7 +105,7 @@
 .production-day-label { display: block; font-size: .72rem; font-weight: 500; line-height: 1.15; overflow-wrap: anywhere; }
 .calendar-grid section {
   --calendar-header-height: 3.75rem;
-  grid-template-rows: var(--calendar-header-height) repeat(var(--calendar-slots, 40), minmax(12px, auto));
+  grid-template-rows: var(--calendar-header-height) repeat(var(--calendar-slots, 40), 12px);
   background-position: 0 var(--calendar-header-height);
 }
 .calendar-grid section h2 { padding-top: .4rem; }
@@ -186,7 +191,7 @@
 #day-birthday-list li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .4rem; }
 #day-birthday-list label { display: inline-flex; gap: .3rem; align-items: center; }
 .calendar-grid.calendar-has-birthdays section {
-  grid-template-rows: var(--calendar-header-height) 2.4rem repeat(var(--calendar-slots, 40), minmax(12px, auto));
+  grid-template-rows: var(--calendar-header-height) 2.4rem repeat(var(--calendar-slots, 40), 12px);
   background-position: 0 calc(var(--calendar-header-height) + 2.4rem);
 }
 .calendar-birthdays { grid-row: 2; overflow-y: auto; background: color-mix(in srgb, currentColor 8%, transparent); }

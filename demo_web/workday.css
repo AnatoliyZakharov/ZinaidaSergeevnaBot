@@ -75,6 +75,7 @@
 .calendar-grid .calendar-event {
   position: absolute; box-sizing: border-box; display: block; margin: 0;
   padding: 0 .25rem; min-width: 0; overflow: hidden; line-height: 1.15;
+  box-shadow: inset 0 0 0 1px #8da3bc;
 }
 .calendar-event :is(time, span) { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .calendar-event:focus-visible { z-index: 1; outline-offset: -2px; }

@@ -324,7 +324,7 @@ function editTaskRow(row, item, { protocol = false, titleOnly = false } = {}) {
   async function reviewConflict() {
     feedback.textContent = "Задача изменилась. Ваш черновик сохранён. Получаем актуальную версию…";
     try {
-      const result = await request("/api/workspace");
+      const result = await request("/api/workspace", {calendarView: "none"});
       const latest = result.tasks.find(task => task.id === item.id);
       if (!latest || verify && latest.status !== pendingStatus) {
         feedback.textContent = "Задача недоступна для этого действия. Черновик оставлен в строке.";

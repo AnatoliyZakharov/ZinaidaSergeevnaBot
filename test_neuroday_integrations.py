@@ -12,7 +12,7 @@ from cryptography.fernet import Fernet
 from aiohttp.test_utils import TestClient, TestServer
 
 from demo_core import Rejected, Workspace
-from neuroday_integrations import CALLBACK, CALLBACK_COOKIES, GOOGLE, GoogleTransport, Integrations, SubjectMismatch
+from neuroday_integrations import CALLBACK, CALLBACK_COOKIES, GOOGLE, GoogleTransport, Integrations, MissingRefreshToken, SubjectMismatch
 from staging.backup import copy_workspace
 from saas_demo import COOKIE, create_app
 
@@ -479,6 +479,21 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.integration.disconnect(1, provider)
         self.assertEqual(self.integration.calendar_items(1, "Europe/Saratov"), [])
         self.assertEqual(self.workspace.items(1, "schedule"), original_schedule)
+        params, proof = self.begin(provider, identity_scope="openid email")
+        original_exchange = self.google.exchange
+        async def without_refresh(fields):
+            response = await original_exchange(fields)
+            del response["refresh_token"]
+            return response
+        with patch.object(self.google, "exchange", without_refresh):
+            with self.assertRaises(MissingRefreshToken):
+                await self.integration.finish(proof, params["state"][0], "code")
+        self.assertEqual(self.integration.list(1)[0]["status"], "disconnected")
+        params, proof = self.begin(provider, identity_scope="openid email")
+        await self.integration.finish(proof, params["state"][0], "code")
+        await self.integration.sync_google_calendar(1, self.session)
+        self.assertEqual(len(self.integration.calendar_items(1, "Europe/Saratov")), 1)
+        self.integration.disconnect(1, provider)
         identity["email"] = "other@example.test"
         self.google.check_access = AsyncMock()
         params, proof = self.begin(provider, identity_scope="openid email")
@@ -494,7 +509,7 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
                 await self.integration.finish(proof, params["state"][0], "code")
         self.google.check_access.assert_not_awaited()
         self.assertEqual(self.integration.list(1)[0]["status"], "disconnected")
-        self.assertEqual(client.get.call_count, 1)
+        self.assertEqual(client.get.call_count, 2)
         with patch.dict(os.environ, {**env, "NEURODAY_GOOGLE_CALENDAR_EMAIL": ""}, clear=True):
             disabled = Integrations(self.workspace, ORIGIN, transport=self.google, calendar_only=True)
         self.assertEqual(disabled.list(1)[0]["status"], "not_configured")

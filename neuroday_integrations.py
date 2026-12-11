@@ -40,6 +40,11 @@ def google_scopes(provider):
     return {"openid", GOOGLE[provider][0]}
 
 
+class MissingRefreshToken(Rejected):
+    def __init__(self):
+        super().__init__(409, "Google не выдал разрешение на фоновое обновление календаря.")
+
+
 class SubjectMismatch(Rejected):
     def __init__(self):
         super().__init__(409, "Выберите Google-аккаунт, уже подключённый к этому пространству.")
@@ -111,6 +116,7 @@ class Integrations:
         self.calendar_read_enabled = bool(self.cipher and os.environ.get("NEURODAY_GOOGLE_CALENDAR_READ_APPROVED") == "1")
         self.calendar_client = calendar_client
         self.calendar_pending = set()
+        self.calendar_sync_errors = set()
         if self.calendar_read_enabled:
             neuroday_calendar_projection.prepare(workspace)
         with workspace.connect(write=True) as db:
@@ -167,6 +173,8 @@ class Integrations:
             if available:
                 status = "disconnected" if row is None else ("reauth_required" if row["retry"] or not row["verified"] else "connected")
             results.append({"id": provider, "status": status,
+                            "syncFailed": provider == "google-calendar" and status == "connected"
+                            and account in self.calendar_sync_errors,
                             "lastChecked": row["last_checked"] if available and row and row["verified"] else None,
                             "lastSync": row["last_sync"] if available and row and row["verified"] else None,
                             "syncEnabled": (provider == "google-tasks" and self.tasks_sync_enabled)
@@ -220,9 +228,11 @@ class Integrations:
                                        "code_verifier": self.decrypt(pending["verifier"])})
         if not self.grants_match(provider, payload.get("scope")):
             raise Rejected(403, "Разрешения Google не соответствуют этому подключению.")
-        refresh = self.token(payload, "refresh_token")
         access = self.token(payload, "access_token")
         subject = await self.verified_subject(access, provider)
+        if provider == "google-calendar" and not payload.get("refresh_token"):
+            raise MissingRefreshToken()
+        refresh = self.token(payload, "refresh_token")
         await self.transport.check_access(GOOGLE[provider][1], access)
         with self.workspace.connect(write=True) as db:
             current = db.execute("SELECT revision FROM web_google_connections WHERE account=? AND provider=?",
@@ -340,7 +350,7 @@ class Integrations:
             return row is not None
         return row["calendar_email"] is not None and self.decrypt(row["calendar_email"]) == self.calendar_email
 
-    def calendar_items(self, account, display_timezone):
+    def calendar_items(self, account, display_timezone, **view_options):
         if not self.calendar_read_enabled or not self.provider_available("google-calendar", account):
             return []
         row = self._active_calendar(account)
@@ -349,7 +359,7 @@ class Integrations:
         return neuroday_calendar_projection.items(self.workspace, account,
             subject=self.decrypt(row["subject"]), calendar_id="primary", display_timezone=display_timezone,
             include_received=True,
-            guard=lambda db: self._calendar_current(db, account, row["revision"], None))
+            guard=lambda db: self._calendar_current(db, account, row["revision"], None), **view_options)
 
     @staticmethod
     def _calendar_current(db, account, revision, session):
@@ -365,7 +375,14 @@ class Integrations:
             raise Rejected(409, "Календарь уже обновляется.")
         self.calendar_pending.add(account)
         try:
-            return await self._sync_google_calendar(account, session)
+            result = await self._sync_google_calendar(account, session)
+        except Rejected as error:
+            if error.status >= 500:
+                self.calendar_sync_errors.add(account)
+            raise
+        else:
+            self.calendar_sync_errors.discard(account)
+            return result
         finally:
             self.calendar_pending.discard(account)
 
@@ -496,6 +513,8 @@ class Integrations:
 
     def disconnect(self, account, provider):
         self.require_provider(provider, account)
+        if provider == "google-calendar":
+            self.calendar_sync_errors.discard(account)
         with self.workspace.connect(write=True) as db:
             if provider == "google-calendar" and self.calendar_read_enabled:
                 neuroday_calendar_projection.disconnect(db, self.workspace.actor(db, account)["space"])

@@ -5,7 +5,7 @@ Projected items are read-only and never enter the local schedule table.
 """
 import json
 from dataclasses import asdict, astuple
-from datetime import datetime
+from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from demo_core import Rejected
@@ -44,11 +44,13 @@ def disconnect(db, space):
         db.execute(f"DELETE FROM {checkpoint} WHERE space=?", (space,))
 
 
-def _events(db, space, include_received):
+def _events(db, space, include_received, *, where="1", params=(), order="provider_id"):
+    # SQL fragments are internal, with external values passed as parameters.
+    query = "WHERE space=? AND (" + where + ") ORDER BY " + order
+    arguments = (space, *params)
     if include_received:
         events = []
-        for row in db.execute("""SELECT payload FROM web_google_calendar_real_events
-            WHERE space=? ORDER BY provider_id""", (space,)):
+        for row in db.execute("SELECT payload FROM web_google_calendar_real_events " + query, arguments):
             fields = json.loads(row["payload"])
             details = fields.pop("details")
             if details is not None:
@@ -59,8 +61,7 @@ def _events(db, space, include_received):
     return tuple(Event(
         row["provider_id"], row["etag"], row["title"], row["starts_at"], row["ends_at"],
         bool(row["all_day"]), row["time_zone"], row["recurring_id"], row["original_start"],
-    ) for row in db.execute("""SELECT * FROM web_google_calendar_events
-        WHERE space=? ORDER BY provider_id""", (space,)))
+    ) for row in db.execute("SELECT * FROM web_google_calendar_events " + query, arguments))
 
 
 def _checkpoint_table(include_received):
@@ -116,9 +117,56 @@ def refresh(workspace, account, calendar, *, guard=None):
     return {"events": len(result.events)}
 
 
+def _window_events(db, space, include_received, view, week_start, now, zone):
+    if view is None:
+        return _events(db, space, include_received)
+    local_start = week_start if view == "week" else now.astimezone(zone).date()
+    local_end = local_start + timedelta(days=7 if view == "week" else 1)
+    utc_start = datetime.combine(local_start, time.min, zone).astimezone(timezone.utc)
+    utc_end = datetime.combine(local_end, time.min, zone).astimezone(timezone.utc)
+    # Event instants are normalized to UTC ISO elsewhere. Use date margins for
+    # a cheap superset in SQLite, then compare exact bounds in the chosen zone.
+    broad_start = (utc_start.date() - timedelta(days=1)).isoformat()
+    broad_end = (utc_end.date() + timedelta(days=1)).isoformat()
+    all_day, starts, ends = (("json_extract(payload,'$.all_day')",
+                              "json_extract(payload,'$.start')",
+                              "json_extract(payload,'$.end')") if include_received else
+                            ("all_day", "starts_at", "ends_at"))
+    candidates = _events(
+        db, space, include_received,
+        where=f"({all_day}=1 AND {starts}<? AND {ends}>?) OR ({all_day}=0 AND {starts}<? AND {ends}>?)",
+        params=(local_end.isoformat(), local_start.isoformat(), broad_end, broad_start),
+    )
+    selected = {
+        event.id: event for event in candidates
+        if event.all_day or (datetime.fromisoformat(event.start) < utc_end
+                             and datetime.fromisoformat(event.end) > utc_start)
+    }
+    if view == "day":
+        upcoming = _events(
+            db, space, include_received,
+            where=f"{all_day}=0 AND {starts}>=?",
+            params=(now.astimezone(timezone.utc).isoformat(),),
+            order=f"{starts}, provider_id LIMIT 1",
+        )
+        for event in upcoming:
+            selected[event.id] = event
+    return selected.values()
+
+
 def items(workspace, account, *, subject, calendar_id, display_timezone,
-          include_received=False, guard=None):
-    """Return display and canonical bounds for the caller's verified binding."""
+          include_received=False, guard=None, view=None, week_start=None, now=None):
+    """Return scoped events, optionally limited to a displayed day or week."""
+    if view not in (None, "none", "day", "week") or (
+        view == "week" and (type(week_start) is not date or not 1900 <= week_start.year <= 2200)
+    ):
+        raise Rejected(400, "Недопустимый диапазон календаря.")
+    if view == "none":
+        return []
+    if view == "day":
+        now = now if now is not None else datetime.now(timezone.utc)
+        if not isinstance(now, datetime) or now.utcoffset() is None:
+            raise ValueError("An aware datetime is required.")
     try:
         display_zone = ZoneInfo(display_timezone)
     except (TypeError, ValueError, ZoneInfoNotFoundError):
@@ -130,7 +178,8 @@ def items(workspace, account, *, subject, calendar_id, display_timezone,
             return []
         space = workspace.actor(db, account)["space"]
         current = _checkpoint(db, space, include_received)
-        events = _events(db, space, include_received) if current is not None and current["binding"] == binding else ()
+        events = (_window_events(db, space, include_received, view, week_start, now, display_zone)
+                  if current is not None and current["binding"] == binding else ())
 
     def display(value, all_day):
         if all_day:
@@ -147,7 +196,7 @@ def items(workspace, account, *, subject, calendar_id, display_timezone,
         "all_day": event.all_day,
         "time_zone": event.time_zone,
         "source": "Google Calendar",
-        "visibility": "personal",
+        "visibility": "work" if include_received else "personal",
         "read_only": True,
         **({
             "organizer": event.details.organizer,

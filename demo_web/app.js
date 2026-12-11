@@ -14,8 +14,10 @@ function showNotice(message, target = byId("notice")) {
   target.hidden = !message;
 }
 
-async function request(path, { method = "GET", data, csrf = false } = {}) {
+async function request(path, { method = "GET", data, csrf = false, calendarView, calendarWeek } = {}) {
   const headers = { Accept: "application/json" };
+  if (calendarView) headers["X-Neuroday-Calendar-View"] = calendarView;
+  if (calendarWeek) headers["X-Neuroday-Calendar-Week"] = calendarWeek;
   if (data !== undefined) headers["Content-Type"] = "application/json";
   if (csrf) headers["X-CSRF-Token"] = state.csrf;
   const response = await fetch(path, {
@@ -67,6 +69,7 @@ async function showSession(session) {
   byId("account").hidden = !session.linked;
   byId("account-name").textContent = session.linked ? session.name || "" : "";
   if (session.linked) {
+    restoreSpaceFilters();
     if (typeof loadWorkspacePreferences === "function") void loadWorkspacePreferences({ sync: true });
     if (typeof applyEntryProfile === "function" && applyEntryProfile(session)) return;
     if (returnedToIntegrations) {
@@ -75,6 +78,8 @@ async function showSession(session) {
       if (state.section === "integrations" && state.csrf === csrf) {
         if (googleResult === "failed") {
           showNotice("Ошибка подключения Google. Попробуйте ещё раз.");
+        } else if (googleResult === "missing_refresh") {
+          showNotice("Google не выдал доступ для фонового обновления календаря. Повторите подключение и подтвердите запрошенный доступ.");
         } else if (googleResult === "mismatch") {
           showNotice("Выберите тот же аккаунт Google для Calendar и Tasks. Чтобы сменить аккаунт, отключите оба сервиса.");
         }
@@ -85,6 +90,7 @@ async function showSession(session) {
   } else {
     state.loadVersion++;
     state.dayVersion++;
+    state.calendarSync = false;
     if (typeof clearWorkflow === "function") clearWorkflow();
     byId("integration-cards")?.replaceChildren();
     byId("day-events").replaceChildren();
@@ -209,8 +215,31 @@ function visibleSpace(item) {
   return byId("space-" + category)?.checked ?? true;
 }
 
-for (const id of ["space-work", "space-personal"]) {
-  byId(id)?.addEventListener("change", () => {
+const spaceFilterIds = ["space-work", "space-personal"];
+
+function restoreSpaceFilters() {
+  for (const id of spaceFilterIds) {
+    const filter = byId(id);
+    if (!filter) continue;
+    try {
+      const saved = localStorage.getItem("neuroday:show:" + id);
+      if (saved === "true" || saved === "false") filter.checked = saved === "true";
+    } catch {
+      // The filter remains usable if browser storage is disabled.
+    }
+  }
+}
+
+for (const id of spaceFilterIds) {
+  const filter = byId(id);
+  if (!filter) continue;
+  const key = "neuroday:show:" + id;
+  filter.addEventListener("change", () => {
+    try {
+      localStorage.setItem(key, String(filter.checked));
+    } catch {
+      // Keep the current selection even if it cannot be saved.
+    }
     if (state.section === "home") void loadDay();
     else void loadRows();
   });
@@ -319,10 +348,11 @@ async function loadDay() {
   const version = ++state.dayVersion;
   try {
     const [calendar, tasks, birthdays = []] = byId("workspace-portrait")
-      ? await request("/api/workspace").then(({ schedule, tasks, birthdays, calendarTimezone }) =>
-        [{ items: schedule.filter(visibleSpace), timezone: calendarTimezone }, { items: tasks.filter(visibleSpace) }, birthdays])
+      ? await request("/api/workspace", {calendarView: "day"}).then(({ schedule, tasks, birthdays, calendarTimezone, calendarSync }) =>
+        [{ items: schedule.filter(visibleSpace), timezone: calendarTimezone, sync: calendarSync }, { items: tasks.filter(visibleSpace) }, birthdays])
       : await Promise.all([request("/api/schedule"), request("/api/tasks")]);
     if (version !== state.dayVersion) return;
+    state.calendarSync = Boolean(calendar.sync);
     const instant = new Date();
     showTodayBirthdays(birthdays, instant);
     const zone = calendar.timezone;
@@ -344,7 +374,9 @@ async function loadDay() {
     const scheduledToday = byId("workspace-portrait")
       ? calendar.items.filter(item => item.all_day
         ? item.canonical_start <= localDate && localDate < item.canonical_end
-        : item.starts_at.slice(0, 10) === localDate)
+        : item.read_only && item.ends_at
+          ? item.starts_at < localDate + "T24:00" && item.ends_at > localDate + "T00:00"
+          : item.starts_at.slice(0, 10) === localDate)
       : calendar.items;
     const tableLayout = byId("day-events").tagName === "TBODY";
     const events = scheduledToday.map((item) => {
@@ -434,10 +466,15 @@ function layoutCalendarSegments(segments) {
   for (const member of group) member.width = lanes.length;
 }
 
-function renderCalendar(items, birthdays = []) {
+function calendarMonday() {
   const monday = new Date(calendarDay);
   monday.setHours(0, 0, 0, 0);
   monday.setDate(monday.getDate() - ((monday.getDay() + 6) % 7));
+  return monday;
+}
+
+function renderCalendar(items, birthdays = []) {
+  const monday = calendarMonday();
   const grid = byId("calendar-grid");
   grid.replaceChildren();
   const day = new Date(monday);
@@ -548,6 +585,14 @@ for (const [id, delta] of [["calendar-today", 0], ["calendar-prev", -7], ["calen
     else calendarDay = new Date();
     void loadRows();
   });
+}
+
+if (byId("calendar-grid")) {
+  setInterval(() => {
+    if (!state.csrf || !state.calendarSync || document.hidden || document.querySelector("dialog[open]")) return;
+    if (state.section === "home") void loadDay();
+    if (state.section === "schedule") void loadRows();
+  }, 60000);
 }
 
 function setSection(section) {
@@ -686,8 +731,15 @@ function renderIntegrationCard(service, connection, result) {
     const lastSync = connection?.lastSync && new Date(connection.lastSync);
     const message = lastSync && Number.isFinite(lastSync.getTime())
       ? `Последняя синхронизация: ${integrationDate.format(lastSync)}`
-      : connection?.syncEnabled ? "Синхронизация ещё не выполнялась." : "Синхронизация выключена.";
+      : id === "google-calendar" && status === "connected" && connection.syncEnabled
+        ? "Ожидается первая загрузка календаря."
+        : connection?.syncEnabled ? "Синхронизация ещё не выполнялась." : "Синхронизация выключена.";
     details.append(integrationElement("p", "integration-last-sync", message));
+    if (connection?.syncFailed) {
+      details.append(integrationElement("p", "integration-last-sync", lastSync
+        ? "Последнее обновление не удалось. Показаны сохранённые встречи."
+        : "Первая загрузка не удалась. Можно повторить обновление."));
+    }
   }
   const actions = integrationElement("div", "integration-actions", "");
   const feedback = integrationElement("p", "integration-card-feedback", result?.message || "");

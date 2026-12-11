@@ -1,8 +1,11 @@
 """SQLite Calendar projection regressions with synthetic Calendar pages."""
+import json
 import tempfile
 import unittest
 from unittest.mock import patch
+from datetime import date, datetime, timezone
 from pathlib import Path
+from unittest.mock import patch
 
 from demo_core import Rejected, Workspace
 from demo_workflows import prepare as prepare_workflows, snapshot
@@ -186,6 +189,7 @@ class ProjectionTest(unittest.TestCase):
         self.assertEqual(len(self.items()), 1)
         self.assertEqual(view(account=2), [])
         received = next(row for row in view() if row["organizer"])
+        self.assertEqual(received["visibility"], "work")
         self.assertEqual(received["attendees"], "Гость")
         self.assertEqual(received["join_url"], "https://telemost.yandex.ru/j/342")
         self.assertCountEqual([row["join_url"] for row in view()],
@@ -208,6 +212,41 @@ class ProjectionTest(unittest.TestCase):
         self.assertEqual(view(), [])
         self.assertEqual(self.items(), [])
         self.assertEqual(len(snapshot(self.workspace, 1)["schedule"]), 2)
+
+
+    def test_selective_views_include_exact_overlaps_and_decode_only_window_candidates(self):
+        def timed(key, start, end):
+            return event(key, summary=key, start={"dateTime": start}, end={"dateTime": end})
+
+        records = [
+            timed(f"history-{index}", "2024-01-01T10:00:00Z", "2024-01-01T11:00:00Z")
+            for index in range(5349)
+        ]
+        records += [
+            timed("ended", "2026-12-06T19:00:00Z", "2026-12-06T20:00:00Z"),
+            timed("overlap", "2026-12-06T19:55:00Z", "2026-12-06T20:05:00Z"),
+            timed("upcoming", "2026-12-10T12:00:00Z", "2026-12-10T13:00:00Z"),
+            timed("after-week", "2026-12-13T20:00:00Z", "2026-12-13T21:00:00Z"),
+            event("span", summary="span", start={"date": "2026-12-06"}, end={"date": "2026-12-08"}),
+            event("old-day", summary="old-day", start={"date": "2026-12-06"}, end={"date": "2026-12-07"}),
+        ]
+        self.transport.pages[(None, None)] = {"items": records, "nextSyncToken": "ready"}
+        adapter = OwnedCalendar(self.transport, subject=self.subject, calendar_id=self.calendar_id,
+                                include_received=True)
+        self.assertEqual(refresh(self.workspace, 1, adapter), {"events": len(records)})
+
+        with patch("neuroday_calendar_projection.json.loads", wraps=json.loads) as decode:
+            day = self.items(include_received=True, view="day",
+                             now=datetime(2026, 12, 7, 12, tzinfo=timezone.utc))
+            self.assertCountEqual([row["title"] for row in day], ["span", "overlap", "upcoming"])
+            self.assertLess(decode.call_count, 10)
+            decode.reset_mock()
+            week = self.items(include_received=True, view="week", week_start=date(2026, 12, 7))
+            self.assertCountEqual([row["title"] for row in week], ["span", "overlap", "upcoming"])
+            self.assertLess(decode.call_count, 10)
+            decode.reset_mock()
+            self.assertEqual(self.items(include_received=True, view="none"), [])
+            decode.assert_not_called()
 
 
 if __name__ == "__main__":

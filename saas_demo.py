@@ -3,6 +3,7 @@ import argparse
 import asyncio
 import hmac
 import json
+import logging
 import os
 import re
 import secrets
@@ -10,7 +11,7 @@ import tempfile
 import ssl
 import time
 from collections import defaultdict, deque
-from datetime import timedelta
+from datetime import date, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -30,7 +31,7 @@ import neuroday_preferences
 import neuroday_contacts
 import neuroday_google_tasks
 import neuroday_task_ingest
-from neuroday_integrations import CALLBACK, CALLBACK_COOKIES, STATE_TTL, Integrations, SubjectMismatch
+from neuroday_integrations import CALLBACK, CALLBACK_COOKIES, STATE_TTL, Integrations, MissingRefreshToken, SubjectMismatch
 import production_calendar
 from demo_core import Rejected, SESSION_SECONDS, Workspace, digest
 
@@ -517,20 +518,36 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
 
     async def workflow_snapshot(request):
         account, _, _ = authenticate(request)
+        view = request.headers.get("X-Neuroday-Calendar-View")
+        week = request.headers.get("X-Neuroday-Calendar-Week")
+        if view not in (None, "none", "day", "week") or (week is None) != (view != "week"):
+            raise Rejected(400, "Недопустимый диапазон календаря.")
+        week_start = None
+        if week is not None:
+            try:
+                week_start = date.fromisoformat(week)
+                if week_start.isoformat() != week or not 1900 <= week_start.year <= 2200:
+                    raise ValueError
+            except ValueError:
+                raise Rejected(400, "Недопустимая дата начала недели.") from None
+        options = {} if view is None else {"view": view, "week_start": week_start}
+
         result = demo_workflows.snapshot(workspace, account)
         result["birthdays"] = neuroday_contacts.birthdays(workspace, account)
         bound_calendar = calendar_fixture.get(account) if calendar_fixture is not None else None
-        if bound_calendar is not None:
+        if bound_calendar is not None and view != "none":
             prefs = neuroday_preferences.get(workspace, account)
             result["schedule"].extend(neuroday_calendar_projection.items(
                 workspace, account, subject=bound_calendar.subject, calendar_id=bound_calendar.calendar_id,
-                display_timezone=prefs["timezone"]))
+                display_timezone=prefs["timezone"], **options))
             result["schedule"].sort(key=lambda item: item["starts_at"])
         elif integrations.calendar_read_enabled and integrations.provider_available("google-calendar", account):
             prefs = neuroday_preferences.get(workspace, account)
             result["calendarTimezone"] = prefs["timezone"]
-            result["schedule"].extend(integrations.calendar_items(account, prefs["timezone"]))
-            result["schedule"].sort(key=lambda item: item["starts_at"])
+            result["calendarSync"] = integrations.calendar_binding_matches(integrations._active_calendar(account))
+            if result["calendarSync"] and view != "none":
+                result["schedule"].extend(integrations.calendar_items(account, prefs["timezone"], **options))
+                result["schedule"].sort(key=lambda item: item["starts_at"])
         return web.json_response(result)
 
     async def workflow_command(request):
@@ -581,10 +598,14 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
                                       current_session=request.cookies.get(COOKIE))
         except SubjectMismatch:
             result = "mismatch"
+        except MissingRefreshToken:
+            result = "missing_refresh"
         except Rejected:
             result = "failed"
         else:
             result = "connected"
+        if result != "connected":
+            logging.getLogger(__name__).warning("Google OAuth callback rejected (%s)", result)
         return web.Response(status=303, headers={"Location": "/?section=integrations&google=" + result})
 
     async def contact_collection(request):

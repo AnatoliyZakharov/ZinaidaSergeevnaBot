@@ -416,7 +416,7 @@ def check_large_day_on_mobile(page, origin):
 
 def check_google_calendar_projection(page, origin):
     workspace = page.request.get(origin + "/api/workspace").json()
-    native = {"source": "Google Calendar", "visibility": "personal", "read_only": True}
+    native = {"source": "Google Calendar", "visibility": "work", "read_only": True}
     meeting = {**native, "id": "google-calendar:meeting", "title": "Синтетическая встреча Google",
                "starts_at": "2026-12-09T18:00", "ends_at": "2026-12-09T19:00",
                "canonical_start": "2026-12-09T14:00:00+00:00",
@@ -477,6 +477,19 @@ def check_google_calendar_projection(page, origin):
         calendar.get_by_role("button", name=all_day["title"], exact=True).first.click()
         expect(dialog.get_by_role("link", name="Подключиться")).to_have_count(0)
         dialog.get_by_role("button", name="Закрыть").click()
+        work = page.locator("#space-work")
+        personal = page.locator("#space-personal")
+        for work_on, personal_on in ((True, True), (True, False), (False, True), (False, False)):
+            work.set_checked(work_on)
+            personal.set_checked(personal_on)
+            expect(calendar.get_by_role("button", name=re.compile(meeting["title"]))).to_have_count(int(work_on))
+            assert page.evaluate("""() => ['space-work', 'space-personal']
+                .map(id => localStorage.getItem('neuroday:show:' + id) === 'true')""") == [work_on, personal_on]
+        page.reload(wait_until="domcontentloaded")
+        expect(work).not_to_be_checked()
+        expect(personal).not_to_be_checked()
+        work.check()
+        personal.check()
     finally:
         page.unroute(path)
         page.clock.set_fixed_time(datetime.now(timezone.utc))

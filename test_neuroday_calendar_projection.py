@@ -189,6 +189,7 @@ class ProjectionTest(unittest.TestCase):
         self.assertEqual(len(self.items()), 1)
         self.assertEqual(view(account=2), [])
         received = next(row for row in view() if row["organizer"])
+        self.assertEqual(received["visibility"], "work")
         self.assertEqual(received["attendees"], "Гость")
         self.assertEqual(received["join_url"], "https://telemost.yandex.ru/j/342")
         self.assertCountEqual([row["join_url"] for row in view()],

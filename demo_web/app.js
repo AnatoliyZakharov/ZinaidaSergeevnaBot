@@ -214,8 +214,23 @@ function visibleSpace(item) {
   return byId("space-" + category)?.checked ?? true;
 }
 
-for (const id of ["space-work", "space-personal"]) {
-  byId(id)?.addEventListener("change", () => {
+const spaceFilterIds = ["space-work", "space-personal"];
+for (const id of spaceFilterIds) {
+  const filter = byId(id);
+  if (!filter) continue;
+  const key = "neuroday:show:" + id;
+  try {
+    const saved = localStorage.getItem(key);
+    if (saved === "true" || saved === "false") filter.checked = saved === "true";
+  } catch {
+    // The filter remains usable if browser storage is disabled.
+  }
+  filter.addEventListener("change", () => {
+    try {
+      localStorage.setItem(key, String(filter.checked));
+    } catch {
+      // Keep the current selection even if it cannot be saved.
+    }
     if (state.section === "home") void loadDay();
     else void loadRows();
   });

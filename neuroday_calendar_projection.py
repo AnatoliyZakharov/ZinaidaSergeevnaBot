@@ -196,7 +196,7 @@ def items(workspace, account, *, subject, calendar_id, display_timezone,
         "all_day": event.all_day,
         "time_zone": event.time_zone,
         "source": "Google Calendar",
-        "visibility": "personal",
+        "visibility": "work" if include_received else "personal",
         "read_only": True,
         **({
             "organizer": event.details.organizer,

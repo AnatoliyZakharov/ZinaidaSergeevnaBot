@@ -69,6 +69,7 @@ async function showSession(session) {
   byId("account").hidden = !session.linked;
   byId("account-name").textContent = session.linked ? session.name || "" : "";
   if (session.linked) {
+    restoreSpaceFilters();
     if (typeof loadWorkspacePreferences === "function") void loadWorkspacePreferences({ sync: true });
     if (typeof applyEntryProfile === "function" && applyEntryProfile(session)) return;
     if (returnedToIntegrations) {
@@ -215,16 +216,24 @@ function visibleSpace(item) {
 }
 
 const spaceFilterIds = ["space-work", "space-personal"];
+
+function restoreSpaceFilters() {
+  for (const id of spaceFilterIds) {
+    const filter = byId(id);
+    if (!filter) continue;
+    try {
+      const saved = localStorage.getItem("neuroday:show:" + id);
+      if (saved === "true" || saved === "false") filter.checked = saved === "true";
+    } catch {
+      // The filter remains usable if browser storage is disabled.
+    }
+  }
+}
+
 for (const id of spaceFilterIds) {
   const filter = byId(id);
   if (!filter) continue;
   const key = "neuroday:show:" + id;
-  try {
-    const saved = localStorage.getItem(key);
-    if (saved === "true" || saved === "false") filter.checked = saved === "true";
-  } catch {
-    // The filter remains usable if browser storage is disabled.
-  }
   filter.addEventListener("change", () => {
     try {
       localStorage.setItem(key, String(filter.checked));

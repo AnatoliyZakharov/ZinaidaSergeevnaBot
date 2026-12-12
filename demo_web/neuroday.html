@@ -129,6 +129,7 @@
           <button id="create-task" type="button" class="quiet workflow-create" hidden>+ Создать</button>
         </div>
         <p id="today-label" class="today-label"></p>
+        <p id="day-zone" class="schedule-zone"></p>
       </div>
       <div id="day-overview">
         <p id="production-today" hidden></p>
@@ -162,6 +163,7 @@
           <button type="button" class="quiet" id="calendar-prev" aria-label="Предыдущая неделя">‹</button>
           <button type="button" class="quiet" id="calendar-next" aria-label="Следующая неделя">›</button>
           <strong id="calendar-range" aria-live="polite"></strong>
+          <span id="calendar-zone" class="schedule-zone"></span>
           <button type="button" class="quiet workflow-create" id="create-meeting">+ Создать</button>
         </div>
         <p id="production-coverage" class="day-empty" hidden></p>
@@ -206,7 +208,7 @@
             <summary>Профиль и часовой пояс</summary>
             <label class="field">Имя пользователя<input name="name" maxlength="60" required></label>
             <label class="field">Часовой пояс<select name="timezoneMode"><option value="auto">Автоматически</option><option value="manual">Вручную</option></select></label>
-            <label class="field">Часовой пояс IANA<input name="timezone" placeholder="Europe/Moscow" required></label>
+            <label class="field">Город<select name="timezone" required></select></label>
           </details>
           <button class="quiet" type="submit">Сохранить</button>
           <p id="preferences-feedback" role="status" hidden></p>
@@ -248,8 +250,19 @@
           <button id="open-schedule" type="button">Открыть календарь</button>
         </section>
         <section class="regional-clocks" aria-label="Региональное время">
-          <h2>Время</h2>
+          <header class="regional-clock-header">
+            <h2>Время</h2>
+            <span id="regional-zone" class="schedule-zone"></span>
+            <details class="regional-clock-mode">
+              <summary id="regional-mode">Автоматически</summary>
+              <div>
+                <button type="button" data-clock-mode="auto">Автоматически</button>
+                <button type="button" data-clock-mode="manual">Вручную</button>
+              </div>
+            </details>
+          </header>
           <dl id="regional-clock-list"></dl>
+          <p id="regional-clock-status" role="status" hidden></p>
         </section>
         <section class="assistant-dialog" aria-label="Диалог с Зиночкой">
           <h2>Диалог</h2>

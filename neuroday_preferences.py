@@ -54,6 +54,17 @@ def timezone(value):
     return value
 
 
+def effective(value, browser_timezone=None):
+    """Resolve the current device in auto mode without changing the saved profile."""
+    if value["timezoneMode"] == "manual":
+        return {**value, "effectiveTimezone": value["timezone"], "timezoneFallback": False}
+    try:
+        zone = timezone(browser_timezone)
+    except Rejected:
+        return {**value, "effectiveTimezone": "UTC", "timezoneFallback": True}
+    return {**value, "effectiveTimezone": zone, "timezoneFallback": False}
+
+
 def business_hours(start, end):
     if any(not isinstance(value, str) or not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", value, re.ASCII)
            for value in (start, end)) or start >= end:
@@ -81,6 +92,14 @@ def save(workspace, account, payload, session, *, now=None):
                 raise Rejected(409, "Настройки изменились. Обновите их перед сохранением.")
             if fields == {"navCollapsed", "revision"} and type(payload["navCollapsed"]) is bool:
                 value["navCollapsed"] = payload["navCollapsed"]
+            elif fields == {"timezoneMode", "timezone", "revision"} and payload["timezoneMode"] == "manual":
+                value.update(timezoneMode="manual", timezone=timezone(payload["timezone"]))
+                holder, expires = None, 0
+            elif (fields in ({"timezoneMode", "revision"}, {"timezoneMode", "browserTimezone", "revision"})
+                  and payload["timezoneMode"] == "auto"):
+                browser = payload.get("browserTimezone")
+                value.update(timezoneMode="auto", timezone=timezone(browser) if browser is not None else "UTC")
+                holder, expires = None, 0
             elif fields == {"name", "workStart", "workEnd", "timezoneMode", "timezone", "revision"}:
                 name = payload["name"]
                 if not isinstance(name, str) or not 1 <= len(name.strip()) <= 60 or not name.isprintable():

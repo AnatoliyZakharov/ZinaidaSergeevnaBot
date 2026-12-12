@@ -5,7 +5,7 @@ import unittest
 
 import demo_workflows
 from demo_core import Rejected, Workspace
-from neuroday_preferences import DEVICE_LEASE, get, prepare, save
+from neuroday_preferences import DEVICE_LEASE, effective, get, prepare, save
 from neuroday_contacts import list_contacts
 from saas_demo import demo_telegram
 from staging.backup import copy_workspace
@@ -52,6 +52,76 @@ class PreferenceTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(Rejected) as stale:
             save(self.workspace, 1, {"navCollapsed": False, "revision": 0}, "device-2")
         self.assertEqual(stale.exception.status, 409)
+
+    def test_device_effective_zone_overrides_old_lease_but_not_manual(self):
+        save(self.workspace, 1, {"browserTimezone": "Asia/Anadyr"}, "old-device", now=100)
+        saved = get(self.workspace, 1)
+        self.assertEqual(effective(saved, "Europe/Paris")["effectiveTimezone"], "Europe/Paris")
+        self.assertEqual(effective(saved, "Etc/UTC")["effectiveTimezone"], "Etc/UTC")
+        self.assertEqual(effective(saved, "../nowhere")["effectiveTimezone"], "UTC")
+        self.assertTrue(effective(saved)["timezoneFallback"])
+        self.assertEqual(get(self.workspace, 1), saved)
+        manual = save(self.workspace, 1, {"timezoneMode": "manual", "timezone": "Europe/Saratov",
+                                          "revision": saved["revision"]}, "new-device")
+        self.assertEqual(effective(manual, "Europe/Paris")["effectiveTimezone"], "Europe/Saratov")
+        self.assertEqual(get(Workspace(self.workspace.path), 1), manual)
+        self.assertEqual(get(self.workspace, 2)["timezone"], "Europe/Moscow")
+        with self.assertRaises(Rejected) as stale:
+            save(self.workspace, 1, {"timezoneMode": "auto", "revision": saved["revision"]}, "old-device")
+        self.assertEqual(stale.exception.status, 409)
+        automatic = save(self.workspace, 1, {"timezoneMode": "auto", "browserTimezone": "Europe/Paris",
+                                             "revision": manual["revision"]}, "new-device")
+        self.assertEqual(effective(automatic, "Asia/Anadyr")["effectiveTimezone"], "Asia/Anadyr")
+        self.assertEqual(automatic["name"], saved["name"])
+        self.assertEqual(automatic["workEnd"], saved["workEnd"])
+
+    def test_canonical_web_meeting_changes_display_but_keeps_legacy_wall_time(self):
+        demo_workflows.prepare(self.workspace)
+        with self.workspace.connect() as db:
+            legacy = db.execute("SELECT id,starts_at FROM schedule WHERE space=1 ORDER BY id LIMIT 1").fetchone()
+        created = demo_workflows.meeting(
+            self.workspace, 1, {"title": "Будущая встреча", "starts_at": "2090-05-04T00:15",
+                                "ends_at": "2090-05-04T01:15"}, display_timezone="Europe/Saratov")
+
+        def events(zone):
+            return {row["id"]: row for row in demo_workflows.snapshot(
+                self.workspace, 1, display_timezone=zone)["schedule"]}
+
+        paris = events("Europe/Paris")
+        moscow = events("Europe/Moscow")
+        self.assertEqual(paris[created]["starts_at"], "2090-05-03T22:15")
+        self.assertEqual(moscow[created]["starts_at"], "2090-05-03T23:15")
+        self.assertEqual(paris[created]["canonical_start"], "2090-05-03T20:15:00+00:00")
+        self.assertEqual(paris[legacy["id"]]["starts_at"], legacy["starts_at"])
+        self.assertEqual(moscow[legacy["id"]]["starts_at"], legacy["starts_at"])
+        demo_workflows.meeting(self.workspace, 1,
+            {"id": created, "version": 1, "title": "Название обновилось", "starts_at": paris[created]["starts_at"],
+             "ends_at": paris[created]["ends_at"]}, display_timezone="Europe/Paris")
+        self.assertEqual(events("Europe/Saratov")[created]["canonical_start"], paris[created]["canonical_start"])
+        self.assertFalse(any(row["id"] == created for row in demo_workflows.snapshot(
+            self.workspace, 2, display_timezone="Europe/Paris")["schedule"]))
+
+    def test_legacy_title_only_edit_leaves_wall_time_unconverted(self):
+        demo_workflows.prepare(self.workspace)
+        fields = {"title": "Старая встреча", "starts_at": "2090-05-04T10:00", "ends_at": "2090-05-04T11:00"}
+        existing = demo_workflows.meeting(self.workspace, 1, fields)
+        demo_workflows.meeting(self.workspace, 1, {**fields, "id": existing,
+            "version": 1, "title": "Уточнённая встреча"}, display_timezone="Europe/Saratov")
+        for zone in ("Europe/Saratov", "Europe/Paris"):
+            row = next(item for item in demo_workflows.snapshot(self.workspace, 1, display_timezone=zone)["schedule"]
+                       if item["id"] == existing)
+            self.assertEqual(row["starts_at"], fields["starts_at"])
+            self.assertNotIn("canonical_start", row)
+
+    def test_nonexistent_and_ambiguous_wall_times_are_not_written(self):
+        demo_workflows.prepare(self.workspace)
+        before = demo_workflows.snapshot(self.workspace, 1)
+        for day in ("2027-03-28", "2027-10-31"):
+            with self.assertRaisesRegex(Rejected, "однозначное местное время"):
+                demo_workflows.meeting(self.workspace, 1,
+                    {"title": "Переход DST", "starts_at": day + "T02:30", "ends_at": day + "T03:30"},
+                    display_timezone="Europe/Paris")
+        self.assertEqual(demo_workflows.snapshot(self.workspace, 1), before)
 
     async def test_offline_telegram_and_web_service_share_contacts(self):
         await demo_telegram(self.workspace, 1, "/add_contact Анна Тестовая anna@example.test")

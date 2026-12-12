@@ -1,4 +1,5 @@
 """Browser regression for the isolated Neuroday row editor. No external calls."""
+import os
 import re
 import socket
 import ssl
@@ -12,6 +13,62 @@ import urllib.request
 from pathlib import Path
 
 from playwright.sync_api import expect, sync_playwright
+
+
+def capture_timezone(page, name, selector=None):
+    output = os.environ.get("NEURODAY_TIMEZONE_SCREENSHOTS")
+    if not output:
+        return
+    path = Path(output)
+    path.mkdir(parents=True, exist_ok=True)
+    if selector:
+        page.locator(selector).scroll_into_view_if_needed()
+    page.screenshot(path=path / (name + ".png"), animations="disabled")
+
+
+def check_regional_timezone(page):
+    protocol = page.context.new_cdp_session(page)
+    mode = page.locator("#regional-mode")
+    status = page.locator("#regional-clock-status")
+    zone = page.locator("#regional-zone")
+    clocks = page.locator("#regional-clock-list")
+    def device(name):
+        protocol.send("Emulation.setTimezoneOverride", {"timezoneId": name})
+        page.evaluate("window.dispatchEvent(new Event('focus'))")
+    try:
+        device("Europe/Moscow")
+        expect(mode).to_have_text("Автоматически")
+        expect(zone).to_have_text("Расписание: UTC+3")
+        expect(clocks.locator('button[aria-pressed="true"]')).to_have_count(2)
+        capture_timezone(page, "01-auto-moscow-murmansk")
+        for city, offset in (("Саратов", "UTC+4"), ("Норильск", "UTC+7"),
+                             ("Чукотка", "UTC+12"), ("Березники", "UTC+5"),
+                             ("Москва", "UTC+3"), ("Мурманск", "UTC+3")):
+            clocks.get_by_role("button", name="Выбрать часовой пояс: " + city).click()
+            expect(mode).to_have_text("Вручную")
+            expect(zone).to_have_text("Расписание: " + offset)
+            if city == "Норильск":
+                capture_timezone(page, "02-manual-norilsk", ".regional-clocks")
+        device("Europe/Paris")
+        expect(zone).to_have_text("Расписание: UTC+3")
+        mode.click()
+        capture_timezone(page, "03-mode-menu", ".regional-clocks")
+        page.get_by_role("button", name="Автоматически", exact=True).click()
+        expect(mode).to_have_text("Автоматически")
+        expect(status).to_contain_text("по настройкам устройства")
+        expect(clocks.locator('button[aria-pressed="true"]')).to_have_count(0)
+        capture_timezone(page, "04-outside-list-paris", ".regional-clocks")
+        device("Europe/Saratov")
+        expect(zone).to_have_text("Расписание: UTC+4")
+        expect(status).to_contain_text("Пояс устройства изменился")
+        capture_timezone(page, "05-device-changed", ".regional-clocks")
+        if os.environ.get("NEURODAY_TIMEZONE_SCREENSHOTS"):
+            page.set_viewport_size({"width": 390, "height": 844})
+            capture_timezone(page, "06-mobile", ".regional-clocks")
+            page.set_viewport_size({"width": 1648, "height": 928})
+    finally:
+        device("")
+        protocol.detach()
 
 
 def check_space_filters(page, origin):
@@ -180,7 +237,7 @@ def check_production_calendar(page, origin):
     expect(holiday.get_by_text("Радоница")).to_be_visible()
     holiday_column = holiday.locator("..")
     expect(holiday_column).to_have_css("background-color", "rgb(251, 238, 240)")
-    assert holiday_column.evaluate("(node) => getComputedStyle(node).backgroundImage.includes('gradient')")
+    expect(holiday_column).to_have_css("background-image", re.compile("gradient"))
     work_column = page.locator('[data-production-date="2026-04-22"]').locator("..")
     expect(work_column).to_have_css("background-color", "rgba(0, 0, 0, 0)")
     page.locator("#space-work").uncheck()
@@ -189,7 +246,7 @@ def check_production_calendar(page, origin):
 
     with page.expect_response(lambda response: response.url.endswith("/api/logout")) as logout:
         page.locator("#logout").click()
-    assert logout.value.status == 200
+    assert logout.value.status == 200, logout.value.text()
     assert page.request.get(query).status == 401
 
     page.goto(origin + "/?section=integrations&google=failed")
@@ -333,16 +390,20 @@ def check_workspace_tools(page, origin):
     expect(help_link).to_be_focused()
     form.get_by_text("Профиль и часовой пояс", exact=True).click()
     form.locator('[name="timezoneMode"]').select_option("manual")
-    form.locator('[name="timezone"]').fill("Asia/Anadyr")
+    form.locator('[name="timezone"]').select_option("Asia/Anadyr")
+    expect(form.locator("#profile-timezone")).to_contain_text("Asia/Anadyr")
     form.locator('[name="workStart"]').fill("08:30")
     form.get_by_role("button", name="Сохранить").click()
-    expect(form.locator("#profile-timezone")).to_have_text("Часовой пояс: Asia/Anadyr")
+    expect(form.locator("#profile-timezone")).to_contain_text("Часовой пояс: Asia/Anadyr")
+    capture_timezone(page, "07-settings")
     expect(form.locator("#preferences-feedback")).to_have_text("Настройки сохранены.")
     csrf = page.request.get(origin + "/api/session").json()["csrf"]
     headers = {"Origin": origin, "X-CSRF-Token": csrf}
     value = page.request.post(origin + "/api/preferences", headers=headers,
                               data={"browserTimezone": "Europe/Moscow"}).json()
     assert value["timezone"] == "Asia/Anadyr"
+    form.locator('[name="timezoneMode"]').select_option("auto")
+    expect(page.locator("#regional-mode")).to_have_text("Автоматически")
 
     page.locator("#contacts-tab").click()
     contacts = page.locator("#contacts-view")
@@ -453,6 +514,9 @@ def check_google_calendar_projection(page, origin):
         expect(day.get_by_role("row").filter(has_text=all_day["title"])).to_contain_text("Весь день")
         expect(page.locator("#next-meeting").get_by_role("link", name="Подключиться")).to_have_attribute(
             "href", meeting["join_url"])
+        capture_timezone(page, "08-my-day")
+        capture_timezone(page, "09-next-meeting", ".assistant-next")
+
         page.locator("#schedule-tab").click()
         page.locator("#calendar-today").click()
         calendar = page.locator("#calendar-grid")
@@ -466,6 +530,7 @@ def check_google_calendar_projection(page, origin):
         assert abs(overlap["y"] - second["y"] - 7 / 60 * 48) < 1 and abs(overlap["height"] - 12) < 1
         assert abs(second["width"] * 2 - first["width"]) < 1
         assert abs(second["x"] + second["width"] - overlap["x"]) < 1
+        capture_timezone(page, "10-calendar")
         calendar.get_by_role("button", name=re.compile(meeting["title"])).click()
         dialog = page.locator("#workflow-dialog")
         expect(dialog.get_by_text("Синтетический участник")).to_be_visible()
@@ -484,7 +549,7 @@ def check_google_calendar_projection(page, origin):
             personal.set_checked(personal_on)
             expect(calendar.get_by_role("button", name=re.compile(meeting["title"]))).to_have_count(int(work_on))
             assert page.evaluate("""() => ['space-work', 'space-personal']
-                .map(id => localStorage.getItem('neuroday:show:' + id) === 'true')""") == [work_on, personal_on]
+                .map(id => localStorage.getItem('neuroday:show:' + id) !== 'false')""") == [work_on, personal_on]
         page.reload(wait_until="domcontentloaded")
         expect(work).not_to_be_checked()
         expect(personal).not_to_be_checked()
@@ -495,7 +560,7 @@ def check_google_calendar_projection(page, origin):
         page.clock.set_fixed_time(datetime.now(timezone.utc))
 
 
-def check(browser, origin, mailbox):
+def sign_in(browser, origin, mailbox):
     page = browser.new_page(ignore_https_errors=True, viewport={"width": 1648, "height": 928})
     page.goto(origin)
     landing_help = page.locator("#landing").get_by_role("link", name="Что умеет Зиночка")
@@ -512,7 +577,29 @@ def check(browser, origin, mailbox):
     page.get_by_role("button", name="Готово").click()
     expect(page.locator("#workspace-heading")).to_have_text("Мой день")
     expect(page.locator(".workspace-main").get_by_role("link", name="Что умеет Зиночка")).to_have_count(0)
-    check_integrations(page, origin)
+    return page
+
+
+def check_timezone_only(browser, origin, mailbox):
+    page = sign_in(browser, origin, mailbox)
+    check_regional_timezone(page)
+    csrf = page.request.get(origin + "/api/session").json()["csrf"]
+    headers = {"Origin": origin, "X-CSRF-Token": csrf, "X-Neuroday-Timezone": "Europe/Moscow"}
+    before = page.request.get(origin + "/api/workspace", headers=headers).json()["schedule"]
+    rejected = page.request.post(origin + "/api/workspace/meeting", headers=headers, data={
+        "title": "Устаревший редактор", "starts_at": "2090-05-04T10:00", "ends_at": "2090-05-04T11:00",
+        "displayTimezone": "Asia/Anadyr",
+    })
+    assert rejected.status == 409
+    assert page.request.get(origin + "/api/workspace", headers=headers).json()["schedule"] == before
+
+
+def check_integration_regressions(browser, origin, mailbox):
+    check_integrations(sign_in(browser, origin, mailbox), origin)
+
+
+def check(browser, origin, mailbox):
+    page = sign_in(browser, origin, mailbox)
     check_workspace_tools(page, origin)
     check_assistant_dialog(page, origin)
     check_fixture_interfaces(page, origin)
@@ -602,12 +689,16 @@ def check(browser, origin, mailbox):
         checkbox.uncheck()
     assert reopened.value.status == 200
     expect(checkbox).not_to_be_checked()
+
+
+def check_calendar_regressions(browser, origin, mailbox):
+    page = sign_in(browser, origin, mailbox)
     check_large_day_on_mobile(page, origin)
     check_google_calendar_projection(page, origin)
     check_production_calendar(page, origin)
 
 
-def main():
+def run_synthetic(check_scenario):
     repo = Path(__file__).resolve().parent.parent
     with tempfile.TemporaryDirectory() as directory, socket.socket() as listener:
         root = Path(directory)
@@ -640,10 +731,17 @@ def main():
                     raise RuntimeError("Synthetic server did not start")
                 with sync_playwright() as playwright:
                     browser = playwright.chromium.launch(headless=True)
-                    check(browser, origin, mailbox)
+                    check_scenario(browser, origin, mailbox)
             finally:
                 server.terminate()
-    print("PASS integration statuses, OAuth feedback, space filters, inline editor and production calendar")
+
+
+def main():
+    run_synthetic(check_timezone_only)
+    run_synthetic(check_integration_regressions)
+    run_synthetic(check)
+    run_synthetic(check_calendar_regressions)
+    print("PASS time zones, integration statuses, OAuth feedback, filters, editor and production calendar")
 
 
 if __name__ == "__main__":

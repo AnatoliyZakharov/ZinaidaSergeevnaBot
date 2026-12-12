@@ -16,6 +16,8 @@ function showNotice(message, target = byId("notice")) {
 
 async function request(path, { method = "GET", data, csrf = false, calendarView, calendarWeek } = {}) {
   const headers = { Accept: "application/json" };
+  const zone = typeof browserTimezone === "function" ? browserTimezone() : "";
+  if (zone) headers["X-Neuroday-Timezone"] = zone;
   if (calendarView) headers["X-Neuroday-Calendar-View"] = calendarView;
   if (calendarWeek) headers["X-Neuroday-Calendar-Week"] = calendarWeek;
   if (data !== undefined) headers["Content-Type"] = "application/json";
@@ -91,11 +93,13 @@ async function showSession(session) {
     state.loadVersion++;
     state.dayVersion++;
     state.calendarSync = false;
+    state.calendarTimezone = undefined;
+    calendarDay = null;
     if (typeof clearWorkflow === "function") clearWorkflow();
     byId("integration-cards")?.replaceChildren();
     byId("day-events").replaceChildren();
     byId("day-tasks").replaceChildren();
-    showTodayBirthdays([], new Date());
+    showTodayBirthdays([], calendarDateKey(new Date()));
     if (byId("day-summary")) byId("day-summary").textContent = "";
     byId("next-meeting").textContent = "";
     state.editing = null;
@@ -250,16 +254,14 @@ function birthdayName(item) {
 }
 
 function birthdaysOn(items, date) {
-  return items.filter(item => visibleSpace(item) &&
-    item.birth_day === date.getDate() && item.birth_month === date.getMonth() + 1);
+  const [, month, day] = date.split("-").map(Number);
+  return items.filter(item => visibleSpace(item) && item.birth_day === day && item.birth_month === month);
 }
 
-function showTodayBirthdays(items, date) {
+function showTodayBirthdays(items, day) {
   const panel = byId("day-birthdays");
   if (!panel) return;
-  const day = [date.getFullYear(), date.getMonth() + 1, date.getDate()]
-    .map((part, index) => String(part).padStart(index ? 2 : 4, "0")).join("-");
-  const rows = birthdaysOn(items, date).map(item => {
+  const rows = birthdaysOn(items, day).map(item => {
     const row = document.createElement("li");
     const name = document.createElement("span");
     name.textContent = birthdayName(item) + (item.visibility === "work" ? " · Рабочее" : " · Личное");
@@ -313,11 +315,46 @@ function meetingDuration(item) {
 
 
 function meetingClock(item, formatter) {
-  return item.read_only ? item.starts_at.slice(11, 16) : formatter.format(new Date(item.starts_at));
+  return byId("workspace-portrait") ? item.starts_at.slice(11, 16) : formatter.format(new Date(item.starts_at));
 }
 
-function calendarDateKey(date) {
-  return localTimestamp(date).slice(0, 10);
+function calendarDateKey(instant, zone) {
+  const parts = new Intl.DateTimeFormat("en", {timeZone: zone, year: "numeric",
+    month: "2-digit", day: "2-digit"}).formatToParts(instant);
+  const fields = Object.fromEntries(parts.map(({type, value}) => [type, value]));
+  return `${fields.year}-${fields.month}-${fields.day}`;
+}
+
+function calendarClock(instant, zone) {
+  return new Intl.DateTimeFormat("en-GB", {timeZone: zone, hour: "2-digit",
+    minute: "2-digit", second: "2-digit", hourCycle: "h23"}).format(instant);
+}
+
+function calendarActiveZone() {
+  return typeof scheduleZone === "function" ? scheduleZone() || undefined : state.calendarTimezone;
+}
+
+function calendarCivilDate(date) {
+  // A UTC Date is used only for calendar arithmetic, never as the event instant.
+  return new Date(date + "T00:00:00Z");
+}
+
+function calendarShiftDate(date, days) {
+  const value = calendarCivilDate(date);
+  value.setUTCDate(value.getUTCDate() + days);
+  return value.toISOString().slice(0, 10);
+}
+
+function setScheduleZoneLabel(id, zone, now) {
+  const target = byId(id);
+  if (!target) return;
+  target.textContent = "Расписание: " + timezoneOffset(zone, now);
+}
+
+function refreshScheduleTimezone() {
+  if (!state.csrf) return;
+  if (state.section === "home") void loadDay();
+  if (state.section === "schedule" || state.section === "tasks") void loadRows();
 }
 
 function conferenceLink(value) {
@@ -353,18 +390,26 @@ async function loadDay() {
       : await Promise.all([request("/api/schedule"), request("/api/tasks")]);
     if (version !== state.dayVersion) return;
     state.calendarSync = Boolean(calendar.sync);
+    state.calendarTimezone = calendar.timezone;
     const instant = new Date();
-    showTodayBirthdays(birthdays, instant);
     const zone = calendar.timezone;
-    const localDate = new Intl.DateTimeFormat("sv-SE", { timeZone: zone, year: "numeric",
-      month: "2-digit", day: "2-digit" }).format(instant);
+    const localDate = calendarDateKey(instant, zone);
+    state.scheduleDate = localDate;
+    showTodayBirthdays(birthdays, localDate);
     const day = zone ? new Intl.DateTimeFormat("ru", { timeZone: zone, weekday: "long",
       day: "numeric", month: "long" }).format(instant) : fullDay.format(instant);
     byId("today-label").textContent = day.charAt(0).toUpperCase() + day.slice(1);
-    if (typeof addProductionToday === "function") void addProductionToday(instant);
-    const starts = item => new Date(item.canonical_start || item.starts_at);
+    setScheduleZoneLabel("day-zone", zone, instant);
+    if (typeof addProductionToday === "function") void addProductionToday(localDate);
+    const nowWall = localDate + "T" + calendarClock(instant, zone);
+    const afterNow = item => item.canonical_start
+      ? Date.parse(item.canonical_start) >= instant.getTime()
+      : item.starts_at >= nowWall;
+    const before = (item, other) => item.canonical_start && other.canonical_start
+      ? Date.parse(item.canonical_start) < Date.parse(other.canonical_start)
+      : item.starts_at < other.starts_at;
     const upcoming = calendar.items.reduce((nearest, item) =>
-      !item.all_day && starts(item) >= instant && (!nearest || starts(item) < starts(nearest)) ? item : nearest, null);
+      !item.all_day && afterNow(item) && (!nearest || before(item, nearest)) ? item : nearest, null);
     const nextMeeting = byId("next-meeting");
     nextMeeting.textContent = upcoming
       ? meetingClock(upcoming, eventTime) + " · " + upcoming.title
@@ -374,7 +419,7 @@ async function loadDay() {
     const scheduledToday = byId("workspace-portrait")
       ? calendar.items.filter(item => item.all_day
         ? item.canonical_start <= localDate && localDate < item.canonical_end
-        : item.read_only && item.ends_at
+        : item.ends_at
           ? item.starts_at < localDate + "T24:00" && item.ends_at > localDate + "T00:00"
           : item.starts_at.slice(0, 10) === localDate)
       : calendar.items;
@@ -422,9 +467,9 @@ async function loadDay() {
   }
 }
 
-let calendarDay = new Date();
-const calendarDate = new Intl.DateTimeFormat("ru", { day: "numeric", month: "short" });
-const calendarColumn = new Intl.DateTimeFormat("ru", { weekday: "short", day: "numeric" });
+let calendarDay = null;
+const calendarDate = new Intl.DateTimeFormat("ru", { timeZone: "UTC", day: "numeric", month: "short" });
+const calendarColumn = new Intl.DateTimeFormat("ru", { timeZone: "UTC", weekday: "short", day: "numeric" });
 const calendarHour = new Intl.DateTimeFormat("ru", { hour: "2-digit", minute: "2-digit" });
 
 function calendarMinute(timestamp) {
@@ -466,26 +511,43 @@ function layoutCalendarSegments(segments) {
   for (const member of group) member.width = lanes.length;
 }
 
-function calendarMonday() {
-  const monday = new Date(calendarDay);
-  monday.setHours(0, 0, 0, 0);
-  monday.setDate(monday.getDate() - ((monday.getDay() + 6) % 7));
-  return monday;
+function calendarMonday(zone = calendarActiveZone()) {
+  const day = calendarDay || calendarDateKey(new Date(), zone);
+  return calendarShiftDate(day, -((calendarCivilDate(day).getUTCDay() + 6) % 7));
 }
 
-function renderCalendar(items, birthdays = []) {
-  const monday = calendarMonday();
+function updateCalendarTimeLine(grid, instant = new Date()) {
+  const zone = state.calendarTimezone;
+  const date = calendarDateKey(instant, zone);
+  state.scheduleDate = date;
+  const [hour, mins] = calendarClock(instant, zone).split(":").map(Number);
+  const minute = hour * 60 + mins;
+  for (const timeline of grid.querySelectorAll(".calendar-timeline")) {
+    const isToday = timeline.dataset.date === date;
+    timeline.parentElement.classList.toggle("calendar-today", isToday);
+    const heading = timeline.parentElement.querySelector("h2");
+    if (isToday) heading.setAttribute("aria-current", "date");
+    else heading.removeAttribute("aria-current");
+    const start = Number(timeline.dataset.start);
+    const span = Number(timeline.dataset.span);
+    const line = timeline.querySelector(".calendar-current-time");
+    line.hidden = !isToday || minute < start || minute >= start + span;
+    if (!line.hidden) line.style.top = `${(minute - start) / span * 100}%`;
+  }
+}
+
+function renderCalendar(items, birthdays = [], zone) {
+  state.calendarTimezone = zone;
+  const monday = calendarMonday(zone);
   const grid = byId("calendar-grid");
   grid.replaceChildren();
-  const day = new Date(monday);
   const visible = items.filter(item => !item.all_day && visibleSpace(item));
   const allDayMeetings = items.filter(item => item.all_day && visibleSpace(item));
   const dayDetails = Array.from({length: 7}, (_, index) => {
-    const date = new Date(monday);
-    date.setDate(date.getDate() + index);
-    const dateKey = calendarDateKey(date);
+    const dateKey = calendarShiftDate(monday, index);
     return {
-      birthdays: byId("show-birthdays")?.checked ? birthdaysOn(birthdays, date) : [],
+      dateKey,
+      birthdays: byId("show-birthdays")?.checked ? birthdaysOn(birthdays, dateKey) : [],
       segments: calendarSegments(visible, dateKey),
       meetings: allDayMeetings.filter(item => item.canonical_start <= dateKey && dateKey < item.canonical_end),
     };
@@ -514,17 +576,17 @@ function renderCalendar(items, birthdays = []) {
     rail.append(allDay);
   }
   grid.append(rail);
-  for (let column = 0; column < 7; column++, day.setDate(day.getDate() + 1)) {
-    const dates = new Date(day);
+  for (const {dateKey, birthdays: dailyBirthdays, meetings, segments} of dayDetails) {
+    const dates = calendarCivilDate(dateKey);
     const panel = document.createElement("section");
     const title = document.createElement("h2");
     title.textContent = calendarColumn.format(dates);
-    if (typeof productionDate === "function") title.dataset.productionDate = productionDate(dates);
+    title.dataset.productionDate = dateKey;
     panel.append(title);
     if (showAllDay) {
       const strip = document.createElement("div");
       strip.className = "calendar-birthdays";
-      for (const birthday of dayDetails[column].birthdays) {
+      for (const birthday of dailyBirthdays) {
         const detail = document.createElement("button");
         detail.type = "button";
         detail.textContent = birthdayName(birthday);
@@ -536,7 +598,7 @@ function renderCalendar(items, birthdays = []) {
         });
         strip.append(detail);
       }
-      for (const meeting of dayDetails[column].meetings) {
+      for (const meeting of meetings) {
         const detail = document.createElement("button");
         detail.type = "button";
         detail.textContent = meeting.title;
@@ -548,7 +610,28 @@ function renderCalendar(items, birthdays = []) {
     const timeline = document.createElement("div");
     timeline.className = "calendar-timeline";
     timeline.style.gridRow = slotStart + " / -1";
-    const {segments} = dayDetails[column];
+    timeline.dataset.date = dateKey;
+    timeline.dataset.start = firstHour * 60;
+    timeline.dataset.span = span;
+    const prefs = typeof workspacePreferences !== "undefined" && workspacePreferences;
+    if (prefs?.workStart && prefs.workEnd) {
+      const [fromHour, fromMinute] = prefs.workStart.split(":").map(Number);
+      const [toHour, toMinute] = prefs.workEnd.split(":").map(Number);
+      const workStart = Math.max(firstHour * 60, fromHour * 60 + fromMinute);
+      const workEnd = Math.min(lastHour * 60, toHour * 60 + toMinute);
+      if (workStart < workEnd) {
+        const workingTime = document.createElement("span");
+        workingTime.className = "calendar-working-time";
+        workingTime.style.top = `${(workStart - firstHour * 60) / span * 100}%`;
+        workingTime.style.height = `${(workEnd - workStart) / span * 100}%`;
+        workingTime.setAttribute("aria-hidden", "true");
+        timeline.append(workingTime);
+      }
+    }
+    const currentTime = document.createElement("span");
+    currentTime.className = "calendar-current-time";
+    currentTime.setAttribute("aria-hidden", "true");
+    timeline.append(currentTime);
     layoutCalendarSegments(segments);
     for (const {item, start, end, lane, width} of segments) {
       const button = document.createElement("button");
@@ -574,24 +657,28 @@ function renderCalendar(items, birthdays = []) {
     panel.append(timeline);
     grid.append(panel);
   }
-  day.setDate(day.getDate() - 1);
-  byId("calendar-range").textContent = `${calendarDate.format(monday)} — ${calendarDate.format(day)} ${day.getFullYear()}`;
+  const lastDay = calendarCivilDate(calendarShiftDate(monday, 6));
+  byId("calendar-range").textContent = `${calendarDate.format(calendarCivilDate(monday))} — ${calendarDate.format(lastDay)} ${lastDay.getUTCFullYear()}`;
+  updateCalendarTimeLine(grid);
+  setScheduleZoneLabel("calendar-zone", zone, new Date());
   if (typeof addProductionWeek === "function") void addProductionWeek(monday, grid);
 }
 
 for (const [id, delta] of [["calendar-today", 0], ["calendar-prev", -7], ["calendar-next", 7]]) {
   byId(id)?.addEventListener("click", () => {
-    if (delta) calendarDay.setDate(calendarDay.getDate() + delta);
-    else calendarDay = new Date();
+    calendarDay = delta ? calendarShiftDate(calendarDay || calendarDateKey(new Date(), calendarActiveZone()), delta) : null;
     void loadRows();
   });
 }
 
 if (byId("calendar-grid")) {
   setInterval(() => {
-    if (!state.csrf || !state.calendarSync || document.hidden || document.querySelector("dialog[open]")) return;
-    if (state.section === "home") void loadDay();
-    if (state.section === "schedule") void loadRows();
+    if (!state.csrf || document.hidden || document.querySelector("dialog[open]")) return;
+    if (state.section !== "home" && state.section !== "schedule") return;
+    const today = calendarDateKey(new Date(), state.calendarTimezone);
+    const changedDay = today !== state.scheduleDate;
+    if (state.calendarSync || changedDay) refreshScheduleTimezone();
+    else if (state.section === "schedule") updateCalendarTimeLine(byId("calendar-grid"));
   }, 60000);
 }
 

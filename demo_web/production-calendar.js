@@ -1,11 +1,7 @@
 "use strict";
 
-function productionDate(value) {
-  return localTimestamp(value).slice(0, 10);
-}
-
 function productionRange(start, days) {
-  const params = new URLSearchParams({ start: productionDate(start), days });
+  const params = new URLSearchParams({ start, days });
   return request("/api/production-calendar?" + params);
 }
 

@@ -382,7 +382,9 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
     async def assistant_command(request):
         account, _, _ = authenticate(request, mutation=True)
         data = await body(request)
-        result = neuroday_commands.execute(workspace, account, data.get("command"), data.get("requestId"))
+        zone = effective_preferences(request, account)["effectiveTimezone"]
+        result = neuroday_commands.execute(workspace, account, data.get("command"), data.get("requestId"),
+                                           display_timezone=zone)
         if admin_fixture_accounts and (result.get("created") or result.get("meeting")):
             feature = "tasks_used" if result.get("created") else "calendar_used"
             neuroday_analytics.record_value(workspace, account, feature)
@@ -516,6 +518,10 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
             raise Rejected(status, "Не удалось подтвердить событие в тестовом календаре.") from None
         return web.json_response(result)
 
+    def effective_preferences(request, account):
+        return neuroday_preferences.effective(neuroday_preferences.get(workspace, account),
+                                              request.headers.get("X-Neuroday-Timezone"))
+
     async def workflow_snapshot(request):
         account, _, _ = authenticate(request)
         view = request.headers.get("X-Neuroday-Calendar-View")
@@ -532,21 +538,22 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
                 raise Rejected(400, "Недопустимая дата начала недели.") from None
         options = {} if view is None else {"view": view, "week_start": week_start}
 
-        result = demo_workflows.snapshot(workspace, account)
+        prefs = effective_preferences(request, account)
+        zone = prefs["effectiveTimezone"]
+        result = demo_workflows.snapshot(workspace, account, display_timezone=zone)
+        result["calendarTimezone"] = zone
+        result["timezoneFallback"] = prefs["timezoneFallback"]
         result["birthdays"] = neuroday_contacts.birthdays(workspace, account)
         bound_calendar = calendar_fixture.get(account) if calendar_fixture is not None else None
         if bound_calendar is not None and view != "none":
-            prefs = neuroday_preferences.get(workspace, account)
             result["schedule"].extend(neuroday_calendar_projection.items(
                 workspace, account, subject=bound_calendar.subject, calendar_id=bound_calendar.calendar_id,
-                display_timezone=prefs["timezone"], **options))
+                display_timezone=zone, **options))
             result["schedule"].sort(key=lambda item: item["starts_at"])
         elif integrations.calendar_read_enabled and integrations.provider_available("google-calendar", account):
-            prefs = neuroday_preferences.get(workspace, account)
-            result["calendarTimezone"] = prefs["timezone"]
             result["calendarSync"] = integrations.calendar_binding_matches(integrations._active_calendar(account))
             if result["calendarSync"] and view != "none":
-                result["schedule"].extend(integrations.calendar_items(account, prefs["timezone"], **options))
+                result["schedule"].extend(integrations.calendar_items(account, zone, **options))
                 result["schedule"].sort(key=lambda item: item["starts_at"])
         return web.json_response(result)
 
@@ -555,7 +562,8 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
         account, _, _ = authenticate(request, mutation=True)
         action = request.match_info["action"]
         if action == "meeting":
-            item_id = demo_workflows.meeting(workspace, account, data)
+            zone = effective_preferences(request, account)["effectiveTimezone"]
+            item_id = demo_workflows.meeting(workspace, account, data, display_timezone=zone)
         else:
             item_id = demo_workflows.task(workspace, account, action, data)
         if admin_fixture_accounts and action in {"meeting", "create"}:
@@ -640,10 +648,13 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
     async def workspace_preferences(request):
         account, _, _ = authenticate(request, mutation=True)
         if request.method == "POST":
-            result = neuroday_preferences.save(workspace, account, await body(request), request.cookies[COOKIE])
+            data = await body(request)
+            saved = neuroday_preferences.save(workspace, account, data, request.cookies[COOKIE])
+            prefs = neuroday_preferences.effective(saved, request.headers.get("X-Neuroday-Timezone",
+                                                                               data.get("browserTimezone")))
         else:
-            result = neuroday_preferences.get(workspace, account)
-        return web.json_response(result)
+            prefs = effective_preferences(request, account)
+        return web.json_response(prefs)
 
     async def calendar_settings(request):
         account, _, _ = authenticate(request, mutation=request.method == "POST")

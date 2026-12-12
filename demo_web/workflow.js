@@ -74,11 +74,6 @@ function sendWorkflow(action, data) {
   return request("/api/workspace/" + action, { method: "POST", data, csrf: true });
 }
 
-function localTimestamp(date) {
-  const adjusted = new Date(date.getTime() - date.getTimezoneOffset() * 60000);
-  return adjusted.toISOString().slice(0, 16);
-}
-
 function meetingAttendees(initial = "") {
   const workspaceSession = state.csrf;
   const box = element("fieldset");
@@ -200,27 +195,40 @@ function meetingAttendees(initial = "") {
 }
 
 function showMeetingEditor(item = null) {
-  const start = item ? new Date(item.starts_at) : new Date(calendarDay);
-  if (!item) start.setHours(10, 0, 0, 0);
-  const end = item?.ends_at ? new Date(item.ends_at) : new Date(start.getTime() + 3600000);
+  const zone = state.calendarTimezone || calendarActiveZone();
+  const day = calendarDay || calendarDateKey(new Date(), zone);
+  const start = item ? item.starts_at.slice(0, 16) : day + "T10:00";
+  const elapsedHour = new Date(Date.parse(start + "Z") + 3600000).toISOString().slice(0, 16);
+  const end = item?.ends_at ? item.ends_at.slice(0, 16) : elapsedHour;
   dialog(item ? "Редактирование встречи" : "Создание встречи", [
     field("Название встречи", "title", item?.title, "text", true),
-    field("Начало", "starts_at", localTimestamp(start), "datetime-local", true),
-    field("Окончание", "ends_at", localTimestamp(end), "datetime-local", true),
+    field("Начало", "starts_at", start, "datetime-local", true),
+    field("Окончание", "ends_at", end, "datetime-local", true),
     meetingAttendees(item?.attendees),
     field("Место / сервис", "venue", item?.venue),
     field("Описание", "description", item?.description, "textarea"),
   ], [control("Сохранить", null, { submit: true })],
-  (values) => sendWorkflow("meeting", { ...values, id: item?.id, version: item?.version,
-    visibility: !item && byId("space-work").checked && !byId("space-personal").checked ? "work" : undefined }));
+  (values) => {
+    if (zone !== (calendarActiveZone() || state.calendarTimezone)) {
+      throw new Error("Часовой пояс изменился. Откройте редактор снова перед сохранением встречи.");
+    }
+    return sendWorkflow("meeting", { ...values, id: item?.id, version: item?.version,
+      visibility: !item && byId("space-work").checked && !byId("space-personal").checked ? "work" : undefined });
+  });
 }
 
 function openMeeting(item) {
-  const ended = new Date(!item.all_day && item.canonical_end || item.ends_at || item.starts_at) <= new Date();
-  const content = [
-    element("h3", item.title),
-    element("p", [item.starts_at, item.ends_at].filter(Boolean).map(x => x.replace("T", " ")).join(" — ")),
-  ];
+  const now = new Date();
+  const zone = state.calendarTimezone;
+  const today = calendarDateKey(now, zone);
+  const ended = item.all_day
+    ? item.canonical_end <= today
+    : item.canonical_end ? Date.parse(item.canonical_end) <= now.getTime()
+      : (item.ends_at || item.starts_at) <= today + "T" + calendarClock(now, zone);
+  const dates = item.all_day
+    ? [...new Set([item.canonical_start, calendarShiftDate(item.canonical_end, -1)])].join(" — ")
+    : [item.starts_at, item.ends_at].filter(Boolean).map(value => value.replace("T", " ")).join(" — ");
+  const content = [element("h3", item.title), element("p", dates)];
   if (item.read_only) content.push(element("p", meetingDuration(item)));
   if (item.organizer) content.push(element("p", "Организатор: " + item.organizer));
   const join = conferenceLink(item.join_url);
@@ -518,10 +526,8 @@ function renderTasks() {
   const source = byId("task-source").value;
   const groups = new Map();
   const bySource = byId("task-grouping").value === "source";
-  const date = new Date();
-  const today = localTimestamp(date).slice(0, 10);
-  date.setDate(date.getDate() + 1);
-  const tomorrow = localTimestamp(date).slice(0, 10);
+  const today = calendarDateKey(new Date(), calendarActiveZone());
+  const tomorrow = calendarShiftDate(today, 1);
   const sourceOrder = ["Google Tasks", "Telegram", "MYmeet", "Neuroday"];
   for (const item of workflow.data.tasks) {
     if (!visibleSpace(item) || source && item.source !== source || !item.title.toLowerCase().includes(search)) continue;
@@ -595,15 +601,20 @@ function renderProtocols() {
 
 async function loadWorkflowSection(section, version) {
   try {
-    const view = section === "schedule"
-      ? {calendarView: "week", calendarWeek: calendarDateKey(calendarMonday())}
-      : {calendarView: "none"};
-    const data = await request("/api/workspace", view);
-    if (version !== state.loadVersion || section !== state.section) return;
+    const current = () => version === state.loadVersion && section === state.section;
+    const week = section === "schedule" ? calendarMonday() : null;
+    const view = week ? {calendarView: "week", calendarWeek: week} : {calendarView: "none"};
+    let data = await request("/api/workspace", view);
+    if (!current()) return;
+    if (week && data.calendarTimezone) {
+      const actualWeek = calendarMonday(data.calendarTimezone);
+      if (week !== actualWeek) data = await request("/api/workspace", {...view, calendarWeek: actualWeek});
+    }
+    if (!current()) return;
     workflow.data = data;
     if (section === "schedule") {
       state.calendarSync = Boolean(data.calendarSync);
-      renderCalendar(data.schedule, data.birthdays);
+      renderCalendar(data.schedule, data.birthdays, data.calendarTimezone);
     }
     else if (section === "tasks") renderTasks();
     else renderProtocols();

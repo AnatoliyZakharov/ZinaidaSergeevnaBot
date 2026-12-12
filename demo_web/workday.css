@@ -264,3 +264,35 @@
   .workflow-table td:last-child { white-space: normal; }
   .workflow-table .row-actions { flex-wrap: wrap; }
 }
+
+.regional-clock-header { display: flex; flex-wrap: wrap; align-items: baseline; gap: .35rem .65rem; }
+.regional-clock-header h2 { margin: 0; }
+.schedule-zone, #regional-clock-status { color: var(--muted); font-size: .75rem; }
+#regional-clock-status { margin: .55rem 0 0; }
+.regional-clock-mode { position: relative; margin-inline-start: auto; font-size: .8rem; }
+.regional-clock-mode summary { cursor: pointer; }
+.regional-clock-mode > div {
+  position: absolute; inset-inline-end: 0; top: 100%; z-index: 3;
+  min-width: 10rem; padding: .25rem; background: white; border: 1px solid var(--line); border-radius: .4rem;
+}
+.regional-clock-mode button { display: block; width: 100%; text-align: start; border: 0; background: transparent; padding: .35rem; }
+.regional-clock-mode button[aria-pressed="true"] { font-weight: 650; }
+#regional-clock-list { gap: .25rem .55rem; }
+#regional-clock-list > div { position: relative; min-width: 0; padding: .12rem .35rem; border: 1px solid transparent; border-radius: .35rem; }
+#regional-clock-list > div:has(button[aria-pressed="true"]) { border-color: var(--muted); }
+#regional-clock-list > div:hover { background: color-mix(in srgb, currentColor 5%, transparent); }
+#regional-clock-list button { position: absolute; inset: 0; width: 100%; border: 0; border-radius: inherit; background: transparent; }
+#regional-clock-list button[aria-pressed="true"]::after {
+  content: "✓"; position: absolute; inset-inline-end: .3rem; top: .1rem; color: var(--muted);
+}
+
+.calendar-timeline .calendar-current-time {
+  position: absolute; inset-inline: 0; height: 1px; background: var(--muted);
+  z-index: 1; pointer-events: none;
+}
+.calendar-timeline .calendar-working-time {
+  position: absolute; inset-inline: 0; background: color-mix(in srgb, currentColor 4%, transparent);
+  pointer-events: none;
+}
+.calendar-grid .calendar-today h2 { font-weight: 750; }
+.regional-clocks time { font-size: 1.55rem; line-height: 1; }

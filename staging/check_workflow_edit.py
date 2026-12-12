@@ -246,7 +246,7 @@ def check_production_calendar(page, origin):
 
     with page.expect_response(lambda response: response.url.endswith("/api/logout")) as logout:
         page.locator("#logout").click()
-    assert logout.value.status == 200
+    assert logout.value.status == 200, logout.value.text()
     assert page.request.get(query).status == 401
 
     page.goto(origin + "/?section=integrations&google=failed")
@@ -686,6 +686,10 @@ def check(browser, origin, mailbox):
         checkbox.uncheck()
     assert reopened.value.status == 200
     expect(checkbox).not_to_be_checked()
+
+
+def check_calendar_regressions(browser, origin, mailbox):
+    page = sign_in(browser, origin, mailbox)
     check_large_day_on_mobile(page, origin)
     check_google_calendar_projection(page, origin)
     check_production_calendar(page, origin)
@@ -732,6 +736,7 @@ def run_synthetic(check_scenario):
 def main():
     run_synthetic(check_timezone_only)
     run_synthetic(check)
+    run_synthetic(check_calendar_regressions)
     print("PASS time zones, integration statuses, OAuth feedback, filters, editor and production calendar")
 
 

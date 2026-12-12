@@ -702,6 +702,7 @@ function setSection(section) {
     byId("workspace-filters").hidden = settings || integrations || contacts || analytics || section === "protocols";
     byId("create-task").hidden = !tasks;
     byId("today-label").hidden = !home;
+    if (byId("day-zone")) byId("day-zone").hidden = !home;
   }
   const calendar = byId("calendar-view");
   if (calendar) calendar.hidden = section !== "schedule";

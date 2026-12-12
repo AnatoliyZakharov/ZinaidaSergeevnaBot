@@ -594,9 +594,12 @@ def check_timezone_only(browser, origin, mailbox):
     assert page.request.get(origin + "/api/workspace", headers=headers).json()["schedule"] == before
 
 
+def check_integration_regressions(browser, origin, mailbox):
+    check_integrations(sign_in(browser, origin, mailbox), origin)
+
+
 def check(browser, origin, mailbox):
     page = sign_in(browser, origin, mailbox)
-    check_integrations(page, origin)
     check_workspace_tools(page, origin)
     check_assistant_dialog(page, origin)
     check_fixture_interfaces(page, origin)
@@ -735,6 +738,7 @@ def run_synthetic(check_scenario):
 
 def main():
     run_synthetic(check_timezone_only)
+    run_synthetic(check_integration_regressions)
     run_synthetic(check)
     run_synthetic(check_calendar_regressions)
     print("PASS time zones, integration statuses, OAuth feedback, filters, editor and production calendar")

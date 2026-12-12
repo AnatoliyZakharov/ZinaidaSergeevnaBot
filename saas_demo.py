@@ -562,8 +562,17 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
         account, _, _ = authenticate(request, mutation=True)
         action = request.match_info["action"]
         if action == "meeting":
+            browser_zone = request.headers.get("X-Neuroday-Timezone")
             zone = effective_preferences(request, account)["effectiveTimezone"]
-            item_id = demo_workflows.meeting(workspace, account, data, display_timezone=zone)
+            expected = data.get("displayTimezone", zone)
+
+            def confirm_timezone(db):
+                current, _ = neuroday_preferences.snapshot(db, account)
+                actual = neuroday_preferences.effective(current, browser_zone)["effectiveTimezone"]
+                if expected != actual or zone != actual:
+                    raise Rejected(409, "Часовой пояс изменился. Откройте редактор встречи заново.")
+
+            item_id = demo_workflows.meeting(workspace, account, data, display_timezone=zone, guard=confirm_timezone)
         else:
             item_id = demo_workflows.task(workspace, account, action, data)
         if admin_fixture_accounts and action in {"meeting", "create"}:

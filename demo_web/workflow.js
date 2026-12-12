@@ -212,7 +212,7 @@ function showMeetingEditor(item = null) {
     if (zone !== (calendarActiveZone() || state.calendarTimezone)) {
       throw new Error("Часовой пояс изменился. Откройте редактор снова перед сохранением встречи.");
     }
-    return sendWorkflow("meeting", { ...values, id: item?.id, version: item?.version,
+    return sendWorkflow("meeting", { ...values, id: item?.id, version: item?.version, displayTimezone: zone,
       visibility: !item && byId("space-work").checked && !byId("space-personal").checked ? "work" : undefined });
   });
 }

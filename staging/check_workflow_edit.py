@@ -581,7 +581,17 @@ def sign_in(browser, origin, mailbox):
 
 
 def check_timezone_only(browser, origin, mailbox):
-    check_regional_timezone(sign_in(browser, origin, mailbox))
+    page = sign_in(browser, origin, mailbox)
+    check_regional_timezone(page)
+    csrf = page.request.get(origin + "/api/session").json()["csrf"]
+    headers = {"Origin": origin, "X-CSRF-Token": csrf, "X-Neuroday-Timezone": "Europe/Moscow"}
+    before = page.request.get(origin + "/api/workspace", headers=headers).json()["schedule"]
+    rejected = page.request.post(origin + "/api/workspace/meeting", headers=headers, data={
+        "title": "Устаревший редактор", "starts_at": "2090-05-04T10:00", "ends_at": "2090-05-04T11:00",
+        "displayTimezone": "Asia/Anadyr",
+    })
+    assert rejected.status == 409
+    assert page.request.get(origin + "/api/workspace", headers=headers).json()["schedule"] == before
 
 
 def check(browser, origin, mailbox):

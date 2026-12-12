@@ -549,7 +549,7 @@ def check_google_calendar_projection(page, origin):
             personal.set_checked(personal_on)
             expect(calendar.get_by_role("button", name=re.compile(meeting["title"]))).to_have_count(int(work_on))
             assert page.evaluate("""() => ['space-work', 'space-personal']
-                .map(id => localStorage.getItem('neuroday:show:' + id) === 'true')""") == [work_on, personal_on]
+                .map(id => localStorage.getItem('neuroday:show:' + id) !== 'false')""") == [work_on, personal_on]
         page.reload(wait_until="domcontentloaded")
         expect(work).not_to_be_checked()
         expect(personal).not_to_be_checked()

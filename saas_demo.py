@@ -651,7 +651,8 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
 
     async def google_task_command(request):
         account, _, _ = authenticate(request, mutation=True)
-        operation = await body(request)
+        # The provider accepts 8192 characters of notes, including multibyte text.
+        operation = await body(request.clone(client_max_size=65536))
         return web.json_response(await integrations.write_google_task(account, request.cookies[COOKIE], operation))
 
     async def integration_callback(request):

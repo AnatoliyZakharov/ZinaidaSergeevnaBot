@@ -305,10 +305,15 @@ function sendGoogleTask(operation) {
 
 function editGoogleTask(item) {
   const requestId = crypto.randomUUID();
-  dialog("Редактирование задачи Google Tasks", [field("Название", "title", item.title, "text", true),
-    field("Описание", "notes", item.googleTask.notes, "textarea"),
-    field("Срок исполнения", "due", item.due, "date")], [control("Сохранить", null, {submit: true})],
-    data => sendGoogleTask({...data, action: "patch", requestId, id: item.id, version: item.version}));
+  const original = {title: item.title, notes: item.googleTask.notes || "", due: item.due || ""};
+  dialog("Редактирование задачи Google Tasks", [field("Название", "title", original.title, "text", true),
+    field("Описание", "notes", original.notes, "textarea"),
+    field("Срок исполнения", "due", original.due, "date")], [control("Сохранить", null, {submit: true})],
+    data => {
+      const changes = Object.entries(data).filter(([name, value]) => value !== original[name]);
+      if (changes.length) return sendGoogleTask({...Object.fromEntries(changes),
+        action: "patch", requestId, id: item.id, version: item.version});
+    });
 }
 
 function taskIcon(action, label, callback) {

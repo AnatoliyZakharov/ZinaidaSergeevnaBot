@@ -14,6 +14,7 @@ from collections import defaultdict, deque
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 from aiohttp import web
 from telegram.ext import CommandHandler
@@ -27,13 +28,15 @@ import neuroday_calendar_projection
 import neuroday_mymeet_projection
 import neuroday_mymeet_read
 from neuroday_imports import _external_key
-from neuroday_google_calendar import ProviderError
+from neuroday_google_calendar import OwnedCalendar, ProviderError, SyntheticCalendarTransport
 import neuroday_preferences
 import neuroday_contacts
 import neuroday_daily_jobs
 import neuroday_daily_runner
+import neuroday_daily_notifications
 import neuroday_google_tasks
 import neuroday_task_ingest
+import neuroday_tasks_sync
 import neuroday_telemost
 from neuroday_speechkit import PCM_LIMIT, SpeechKit
 from neuroday_integrations import CALLBACK, CALLBACK_COOKIES, STATE_TTL, Integrations, MissingRefreshToken, SubjectMismatch
@@ -168,12 +171,12 @@ async def demo_telegram(workspace, actor, text):
     return replies[0]
 
 
-def create_app(workspace, origin, *, deliver_code=None, private_preview=False, integration_transport=None, calendar_fixture=None, voice_fixture=None, admin_fixture_accounts=(), mymeet_fixture=None, telemost_fixture=None):
+def create_app(workspace, origin, *, deliver_code=None, private_preview=False, integration_transport=None, calendar_fixture=None, voice_fixture=None, admin_fixture_accounts=(), mymeet_fixture=None, telemost_fixture=None, reminder_fixture_accounts=(), tasks_fixture=None):
     if private_preview:
         workspace.require_private_preview()
     neuroday = private_preview or deliver_code is not None
     fixture_channels = neuroday and workspace.fixture_writes_enabled()
-    if (calendar_fixture is not None or voice_fixture is not None or admin_fixture_accounts or mymeet_fixture is not None or telemost_fixture is not None) and not fixture_channels:
+    if (calendar_fixture is not None or voice_fixture is not None or admin_fixture_accounts or mymeet_fixture is not None or telemost_fixture is not None or reminder_fixture_accounts or tasks_fixture is not None) and not fixture_channels:
         raise Rejected(403, "Имитатор интеграций требует отдельную SQLite для фикстур.")
     workspace.prepare_email_auth()
     if neuroday:
@@ -185,6 +188,31 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
         neuroday_task_ingest.prepare(workspace)
     if fixture_channels:
         neuroday_telegram_link.prepare(workspace)
+    if tasks_fixture is not None:
+        tasks_fixture = dict(tasks_fixture)
+        if any(not isinstance(value, tuple) or len(value) != 2 or not isinstance(value[0], str)
+               or not value[0].startswith("synthetic-")
+               or getattr(value[1], "fixture_operations", False) is not True
+               or isinstance(value[1], neuroday_tasks_sync.TasksMutationTransport)
+               for value in tasks_fixture.values()):
+            raise ValueError("Synthetic Tasks requires a fixture transport and subject")
+        neuroday_google_tasks.prepare(workspace)
+    fixture_tasks_pending = set()
+    reminder_fixture_accounts = frozenset(reminder_fixture_accounts)
+    if reminder_fixture_accounts:
+        neuroday_daily_notifications.prepare_inbox(workspace)
+
+    async def run_reminder_fixture():
+        while True:
+            now = datetime.now(timezone.utc)
+            for account in reminder_fixture_accounts:
+                for job in neuroday_daily_notifications.NOTIFICATIONS:
+                    try:
+                        neuroday_daily_notifications.deliver_inbox(workspace, account, job, now=now)
+                    except Rejected:
+                        continue
+            await asyncio.sleep(60)
+
     voice_accounts = frozenset()
     speechkit = None
     if private_preview and os.environ.get("NEURODAY_SPEECHKIT_APPROVED") == "1":
@@ -227,6 +255,7 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
     calendar = production_calendar.Calendar(Path(workspace.path).parent) if neuroday else None
     integrations = Integrations(
         workspace, origin, transport=integration_transport, tasks_preview=private_preview,
+        oauth_allowed=not fixture_channels or integration_transport is not None,
         calendar_only=private_preview and os.environ.get("NEURODAY_GOOGLE_CALENDAR_READ_APPROVED") == "1",
     ) if neuroday else None
     mymeet_client = None
@@ -297,13 +326,15 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
 
     app = web.Application(middlewares=[boundary], client_max_size=8192)
 
-    if private_preview and integrations is not None:
+    if (private_preview and integrations is not None) or reminder_fixture_accounts:
         async def integration_sync_lifecycle(_app):
             workers = []
-            if integrations.tasks_sync_enabled:
+            if private_preview and integrations.tasks_sync_enabled:
                 workers.append(asyncio.create_task(integrations.run_google_tasks_sync()))
-            if integrations.calendar_read_enabled:
+            if private_preview and integrations.calendar_read_enabled:
                 workers.append(asyncio.create_task(integrations.run_google_calendar_sync()))
+            if reminder_fixture_accounts:
+                workers.append(asyncio.create_task(run_reminder_fixture()))
             if mymeet_background:
                 workers.append(asyncio.create_task(run_mymeet_background()))
             try:
@@ -356,6 +387,12 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
                 result["adminFixture"] = True
             if account in analytics_accounts:
                 result["adminAnalytics"] = True
+            if account in reminder_fixture_accounts:
+                result["reminderFixture"] = True
+            if calendar_fixture is not None and account in calendar_fixture:
+                result["calendarFixture"] = True
+            if tasks_fixture is not None and account in tasks_fixture:
+                result["tasksFixture"] = True
         return web.json_response(result)
 
     async def start(request):
@@ -386,17 +423,24 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
                             httponly=True, samesite="Strict", path="/")
         return response
 
+    def google_task_view(account):
+        if tasks_fixture is not None and account in tasks_fixture:
+            subject, _ = tasks_fixture[account]
+            return {**neuroday_google_tasks.view(workspace, account, verified_subject=subject),
+                    "connected": True, "writable": True, "fixture": True}
+        return integrations.google_task_view(account)
+
     def visible_tasks(account, tasks):
         if not neuroday:
             return tasks
-        metadata = integrations.google_task_view(account)
+        metadata = google_task_view(account)
         projected_ids = set(metadata["projected_ids"])
         return [task for task in tasks if task["id"] not in projected_ids
                 or task["id"] in metadata["tasks"]]
 
     def require_local_task(account, item_id):
         if neuroday and type(item_id) is int:
-            if item_id in integrations.google_task_view(account)["projected_ids"]:
+            if item_id in google_task_view(account)["projected_ids"]:
                 raise Rejected(409, "Изменяйте эту задачу через Google Tasks.")
 
     async def items(request):
@@ -514,6 +558,54 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
         subjects = None if request.path.startswith("/api/fixture/") else analytics_subjects
         return web.json_response(neuroday_analytics.report(workspace, int(values[0]), accounts=subjects))
 
+    async def fixture_tasks_action(request):
+        account, _, _ = authenticate(request, mutation=True)
+        binding = tasks_fixture.get(account)
+        if binding is None:
+            raise Rejected(403, "Тестовый Google Tasks не привязан.")
+        data = await body(request)
+        session = request.cookies[COOKIE]
+        subject, transport = binding
+
+        def guard(db):
+            active = db.execute("SELECT 1 FROM sessions WHERE token=? AND account=? AND expires>?",
+                                (digest(session), account, int(time.time()))).fetchone()
+            if active is None or tasks_fixture.get(account) is not binding:
+                raise Rejected(409, "Сессия или привязка тестовых задач изменилась.")
+
+        if account in fixture_tasks_pending:
+            raise Rejected(409, "Данные задач уже меняются.")
+        fixture_tasks_pending.add(account)
+        try:
+            if data == {"action": "refresh"}:
+                with workspace.connect() as db:
+                    guard(db)
+                items, lists = await neuroday_tasks_sync.complete_snapshot(transport, None, with_lists=True)
+                result = neuroday_google_tasks.project(workspace, account, subject, items, lists=lists,
+                                                        complete=True, guard=guard)
+            elif data.get("action") in ("create", "patch"):
+                result = await neuroday_tasks_sync.mutate(workspace, account, subject, data, transport=transport,
+                                                          token=None, allowed=True, guard=guard,
+                                                          conditional_supported=True)
+            else:
+                result = await neuroday_tasks_sync.mutate_fixture(workspace, account, subject, data,
+                                                                  transport=transport, guard=guard)
+            return web.json_response(result)
+        finally:
+            fixture_tasks_pending.discard(account)
+
+    async def fixture_reminders(request):
+        account, _, _ = authenticate(request, mutation=request.method == "POST")
+        if account not in reminder_fixture_accounts:
+            raise Rejected(403, "Тестовые напоминания недоступны.")
+        if request.method == "POST":
+            data = await body(request)
+            receipt = data.get("receipt")
+            if set(data) != {"receipt"} or not isinstance(receipt, str) or not 1 <= len(receipt) <= 128:
+                raise Rejected(400, "Недопустимое напоминание.")
+            neuroday_daily_notifications.acknowledge_inbox(workspace, account, receipt)
+        return web.json_response({"items": neuroday_daily_notifications.pending_inbox(workspace, account)})
+
     async def fixture_voice(request):
         account, _, _ = authenticate(request, mutation=True)
         if request.content_type not in {"audio/ogg", "audio/webm", "audio/mp4"}:
@@ -573,6 +665,8 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
             if active is None or calendar_fixture.get(account) is not adapter:
                 raise Rejected(409, "Сессия или привязка тестового календаря изменилась.")
 
+        with workspace.connect() as db:
+            guard(db)
         try:
             if action == "refresh":
                 return web.json_response(neuroday_calendar_projection.refresh(workspace, account, adapter, guard=guard))
@@ -584,12 +678,26 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
                     workspace, account, adapter, create_conference=create, guard=guard))
             event_id = payload.get("eventId")
             revision = payload.get("revision")
-            if action == "create":
-                event = adapter.create(payload.get("operationId"), title=payload.get("title"),
-                                       start=payload.get("start"), end=payload.get("end"), confirmed=True)
-            elif action == "update":
-                event = adapter.update(event_id, revision, title=payload.get("title"),
-                                       start=payload.get("start"), end=payload.get("end"), confirmed=True)
+            if action in {"create", "update"}:
+                start, end = payload.get("start"), payload.get("end")
+                if "localStart" in payload or "localEnd" in payload:
+                    zone = effective_preferences(request, account)["effectiveTimezone"]
+                    if payload.get("displayTimezone") != zone:
+                        raise Rejected(409, "Часовой пояс изменился. Откройте редактор снова.")
+                    previous = adapter.owned_event(event_id) if action == "update" else {}
+                    display_zone = ZoneInfo(zone)
+                    def bound(field, previous_field):
+                        value = demo_workflows.parsed_date(payload.get(field), timestamp=True)
+                        prior = previous.get(previous_field, {}).get("dateTime")
+                        instant = demo_workflows._utc_for_meeting(value, display_zone, prior)
+                        return {"dateTime": instant.isoformat(), "timeZone": zone}
+                    start, end = bound("localStart", "start"), bound("localEnd", "end")
+                if action == "create":
+                    event = adapter.create(payload.get("operationId"), title=payload.get("title"),
+                                           start=start, end=end, confirmed=True)
+                else:
+                    event = adapter.update(event_id, revision, title=payload.get("title"),
+                                           start=start, end=end, confirmed=True)
             elif action == "invite":
                 claim = None
 
@@ -677,20 +785,24 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
         result["calendarTimezone"] = zone
         result["timezoneFallback"] = prefs["timezoneFallback"]
         result["birthdays"] = neuroday_contacts.birthdays(workspace, account)
-        metadata = integrations.google_task_view(account)
+        metadata = google_task_view(account)
         visible = metadata["tasks"]
+        fixture = metadata.get("fixture", False)
         result["googleTasksSync"] = metadata["connected"]
+        if fixture:
+            result["googleTasksFixture"] = True
+            result["googleTaskLists"] = metadata["lists"]
         projected_ids = set(metadata["projected_ids"])
         if projected_ids or metadata["lists"]:
             result["googleTaskLists"] = metadata["lists"]
             result["googleTaskCreateLists"] = [item for item in metadata["lists"]
-                                               if item["id"] in integrations.tasks_write_lists]
+                                               if fixture or item["id"] in integrations.tasks_write_lists]
             result["googleTasksCreate"] = bool(result["googleTaskCreateLists"] and metadata["writable"]
-                                               and integrations.tasks_write_enabled)
+                                               and (fixture or integrations.tasks_write_enabled))
             result["tasks"] = [
                 {**task, "googleTask": {**visible[task["id"]], "editable": metadata["writable"]
-                                       and integrations.tasks_update_enabled
-                                       and visible[task["id"]]["list_id"] in integrations.tasks_write_lists
+                                       and (fixture or integrations.tasks_update_enabled
+                                            and visible[task["id"]]["list_id"] in integrations.tasks_write_lists)
                                        and not visible[task["id"]]["assigned"]}}
                 if task["id"] in visible else task
                 for task in result["tasks"]
@@ -704,7 +816,8 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
         if bound_calendar is not None and view != "none":
             result["schedule"].extend(neuroday_calendar_projection.items(
                 workspace, account, subject=bound_calendar.subject, calendar_id=bound_calendar.calendar_id,
-                display_timezone=zone, **options))
+                display_timezone=zone, fixture_refs=True, include_received=bound_calendar.include_received,
+                **options))
             result["schedule"].sort(key=lambda item: item["starts_at"])
         elif integrations.calendar_read_enabled and integrations.provider_available("google-calendar", account):
             result["calendarSync"] = integrations.calendar_binding_matches(integrations._active_calendar(account))
@@ -932,6 +1045,11 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
             app.router.add_get("/api/admin/analytics", analytics_report)
         if admin_fixture_accounts:
             app.router.add_get("/api/fixture/admin/analytics", analytics_report)
+        if tasks_fixture is not None:
+            app.router.add_post("/api/fixture/google-tasks", fixture_tasks_action)
+        if reminder_fixture_accounts:
+            app.router.add_get("/api/fixture/reminders", fixture_reminders)
+            app.router.add_post("/api/fixture/reminders", fixture_reminders)
         if speechkit is not None:
             app.router.add_post("/api/assistant/voice", speechkit_voice)
         if voice_fixture is not None:
@@ -995,6 +1113,7 @@ def main():
             entry = command.add_mutually_exclusive_group()
             entry.add_argument("--test-mailbox", type=Path)
             entry.add_argument("--preview-origin")
+            command.add_argument("--synthetic-workflows", action="store_true")
         if name == "preview-account":
             command.add_argument("--email", required=True)
         if name == "google-tasks-fixture":
@@ -1069,8 +1188,23 @@ def main():
         origin = args.preview_origin or f"https://127.0.0.1:{args.port}"
         if args.preview_origin and not re.fullmatch(r"https://[a-z0-9-]+(?:\.[a-z0-9-]+)+", origin, re.ASCII):
             parser.error("--preview-origin requires a lowercase HTTPS hostname.")
+        fixtures = {}
+        if args.synthetic_workflows:
+            if not args.test_mailbox or not workspace.fixture_writes_enabled():
+                parser.error("--synthetic-workflows requires a marked SQLite and --test-mailbox")
+            calendar = SyntheticCalendarTransport(subject="synthetic-calendar-owner", calendar_id="synthetic-primary")
+            tasks = neuroday_tasks_sync.SyntheticTasksTransport(lists=[
+                {"id": "synthetic-inbox", "title": "Входящие задачи"},
+                {"id": "synthetic-work", "title": "Рабочий список"},
+            ])
+            fixtures = {
+                "calendar_fixture": {1: OwnedCalendar(calendar, subject="synthetic-calendar-owner",
+                                                       calendar_id="synthetic-primary", include_received=True)},
+                "tasks_fixture": {1: ("synthetic-tasks-owner", tasks)},
+                "reminder_fixture_accounts": (1,),
+            }
         web.run_app(create_app(workspace, origin, deliver_code=deliver,
-                               private_preview=bool(args.preview_origin)),
+                               private_preview=bool(args.preview_origin), **fixtures),
                     host="127.0.0.1", port=args.port, ssl_context=context, access_log=None)
 
 

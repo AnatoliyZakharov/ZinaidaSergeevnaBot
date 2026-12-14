@@ -237,3 +237,217 @@ class GoogleTasksMutationTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(Rejected, "revoked"):
             await self.action(request, guard=revoked)
         self.assertEqual(self.writer.writes, [])
+
+
+class FixtureOrganizationTransport:
+    fixture_operations = True
+
+    def __init__(self):
+        self.items = {}
+        self.writes = []
+        self.failure = None
+
+    async def request(self, endpoint, *, token):
+        if endpoint not in self.items:
+            raise Rejected(404, "fixture missing")
+        return self.items[endpoint].copy()
+
+    async def mutate(self, method, endpoint, *, token, data, etag, params):
+        self.writes.append((method, endpoint, data, etag, params))
+        if self.failure:
+            raise self.failure
+        if endpoint.endswith("/move"):
+            old = endpoint.removesuffix("/move")
+            task = self.items[old]
+            if task["etag"] != etag:
+                raise Rejected(412, "fixture conflict")
+            target = old
+            if params.get("destinationTasklist"):
+                target = BASE + "/lists/" + params["destinationTasklist"] + "/tasks/" + task["id"]
+            self.items.pop(old)
+            task = {**task, "etag": '"moved"', "updated": "2026-12-12T10:00:00Z"}
+            if "parent" in params:
+                task["parent"] = params["parent"]
+            else:
+                task.pop("parent", None)
+            self.items[target] = task
+            return task.copy()
+        if method == "PATCH":
+            item = self.items[endpoint]
+            if item["etag"] != etag:
+                raise Rejected(412, "fixture conflict")
+            item = self.items[endpoint] = {**item, **data, "etag": '"renamed"'}
+            return item.copy()
+        item = {"id": "new-list", "etag": '"new-list-version"', **data}
+        self.items[endpoint + "/new-list"] = item
+        return item.copy()
+
+
+class GoogleTasksFixtureOrganizationTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.workspace = Workspace(Path(directory.name) / "fixture.sqlite")
+        self.workspace.initialize(allow_fixtures=True)
+        demo_workflows.prepare(self.workspace)
+        neuroday_google_tasks.prepare(self.workspace)
+        self.transport = FixtureOrganizationTransport()
+        initial_lists = [{"id": "one", "title": "Первый", "etag": '"list-one"'},
+                         {"id": "two", "title": "Второй", "etag": '"list-two"'}]
+        self.task = {"_listId": "one", "id": "moving", "etag": '"old-task"', "title": "Задача",
+                     "updated": "2026-12-12T08:00:00Z", "status": "needsAction"}
+        self.parent = {**self.task, "_listId": "two", "id": "parent", "title": "Родитель"}
+        self.transport.items = {
+            BASE + "/users/@me/lists/" + row["id"]: row
+            for row in initial_lists
+        }
+        self.transport.items[BASE + "/lists/one/tasks/moving"] = self.task
+        self.transport.items[BASE + "/lists/two/tasks/parent"] = self.parent
+        neuroday_google_tasks.project(self.workspace, 1, "verified", [self.task, self.parent],
+                                      complete=True, lists=initial_lists)
+        data = self.view()
+        self.task_id, self.parent_id = (
+            next(local for local, value in data["tasks"].items() if value["list_id"] == lid)
+            for lid in ("one", "two")
+        )
+
+    def view(self):
+        return neuroday_google_tasks.view(self.workspace, 1, verified_subject="verified")
+
+    async def action(self, action, **bits):
+        from neuroday_tasks_sync import mutate_fixture
+        return await mutate_fixture(
+            self.workspace, 1, "verified",
+            {"action": action, "requestId": str(uuid4()), **bits},
+            transport=self.transport, guard=lambda db: None,
+        )
+
+    async def test_list_create_and_rename_keep_version_and_replay(self):
+        created = await self.action("create_list", title="Тестовый список")
+        self.assertEqual(created, {"id": "new-list", "replay": False})
+        old = next(row for row in self.view()["lists"] if row["id"] == "new-list")
+        request_id = str(uuid4())
+        renamed = await self.action("rename_list", requestId=request_id, listId="new-list",
+                                    revision=old["revision"], title="Уточнённый список")
+        self.assertEqual(renamed, {"id": "new-list", "replay": False})
+        self.assertEqual(await self.action("rename_list", requestId=request_id, listId="new-list",
+                                           revision=old["revision"], title="Уточнённый список"),
+                         {"id": "new-list", "replay": True})
+        self.assertEqual(self.transport.writes[-1][3], '"new-list-version"')
+        with self.assertRaises(Rejected):
+            await self.action("rename_list", listId="new-list", revision=old["revision"], title="Устарело")
+        self.assertEqual(len(self.transport.writes), 2)
+        self.assertIn({"id": "new-list", "title": "Уточнённый список", "revision": '"renamed"'},
+                      self.view()["lists"])
+
+    async def test_cross_list_move_uses_one_post_keeps_local_id_and_supports_replay(self):
+        request_id = str(uuid4())
+        controls = {"requestId": request_id, "id": self.task_id, "version": 1,
+                    "listId": "two", "parentId": self.parent_id}
+        self.assertEqual(await self.action("move", **controls), {"id": self.task_id, "replay": False})
+        self.assertEqual(await self.action("move", **controls), {"id": self.task_id, "replay": True})
+        row = self.view()["tasks"][self.task_id]
+        self.assertEqual((row["list_id"], row["parent_id"]), ("two", self.parent_id))
+        self.assertEqual(len(self.view()["tasks"]), 2)
+        self.assertEqual(self.transport.writes, [
+            ("POST", BASE + "/lists/one/tasks/moving/move", None, '"old-task"',
+             {"destinationTasklist": "two", "parent": "parent"}),
+        ])
+
+    async def test_ambiguous_move_and_list_create_lock_survive_restart(self):
+        self.transport.failure = Rejected(503, "fixture uncertainty")
+        controls = {"id": self.task_id, "version": 1, "listId": "two", "parentId": None}
+        with self.assertRaises(Rejected):
+            await self.action("move", **controls)
+        with self.assertRaises(Rejected):
+            await self.action("create_list", title="Телеметрия")
+        self.assertEqual(len(self.transport.writes), 2)
+        self.workspace = Workspace(self.workspace.path)
+        self.transport.failure = None
+        with self.assertRaisesRegex(Rejected, "Повторная отправка заблокирована"):
+            await self.action("move", **{**controls, "parentId": self.parent_id})
+        with self.assertRaisesRegex(Rejected, "Повторная отправка заблокирована"):
+            await self.action("create_list", title="Другое название")
+        self.assertEqual(len(self.transport.writes), 2)
+        self.assertEqual(self.view()["tasks"][self.task_id]["list_id"], "one")
+
+    async def test_unscoped_list_stale_and_cycle_fail_before_dispatch(self):
+        without_fixtures = Workspace(self.workspace.path.with_name("private.sqlite"))
+        without_fixtures.initialize()
+        from neuroday_tasks_sync import mutate_fixture
+        with self.assertRaises(Rejected):
+            await mutate_fixture(without_fixtures, 1, "verified",
+                                 {"action": "create_list", "requestId": str(uuid4()), "title": "Чужой"},
+                                 transport=self.transport, guard=lambda db: None)
+        with self.assertRaises(Rejected):
+            await self.action("move", id=self.task_id, version=1, listId="foreign", parentId=None)
+        with self.assertRaises(Rejected):
+            await self.action("move", id=self.task_id, version=2, listId="two", parentId=None)
+        with self.assertRaises(Rejected):
+            await self.action("move", id=self.task_id, version=1, listId="one", parentId=self.task_id)
+        child = {**self.task, "id": "child", "parent": "moving", "title": "Подзадача"}
+        neuroday_google_tasks.project(self.workspace, 1, "verified", [child])
+        nested = next(key for key, row in self.view()["tasks"].items() if row["parent_id"] == self.task_id)
+        with self.assertRaisesRegex(Rejected, "внутри перемещаемой ветки"):
+            await self.action("move", id=self.task_id, version=1, listId="one", parentId=nested)
+        with self.assertRaisesRegex(Rejected, "с подзадачами между списками"):
+            await self.action("move", id=self.task_id, version=1, listId="two", parentId=None)
+        self.assertEqual(self.transport.writes, [])
+
+    async def test_confirmed_fixture_delete_projects_tombstone_and_never_resends(self):
+        from neuroday_tasks_sync import SyntheticTasksTransport
+
+        class Recorder(SyntheticTasksTransport):
+            def __init__(self, **seed):
+                super().__init__(**seed)
+                self.methods = []
+
+            async def mutate(self, method, endpoint, **options):
+                self.methods.append((method, options.get("etag")))
+                return await super().mutate(method, endpoint, **options)
+
+        self.transport = Recorder(lists=[{"id": "one", "title": "Первый", "etag": '"list-one"'}],
+                                   tasks=[self.task])
+        with self.assertRaises(Rejected):
+            await self.action("delete", id=self.task_id, version=1, confirmed=False)
+        request_id = str(uuid4())
+        params = {"requestId": request_id, "id": self.task_id, "version": 1, "confirmed": True}
+        result = await self.action("delete", **params)
+        self.assertEqual(result, {"id": self.task_id, "replay": False})
+        self.assertEqual(await self.action("delete", **params), {"id": self.task_id, "replay": True})
+        row = next(item for item in demo_workflows.snapshot(self.workspace, 1)["tasks"]
+                   if item["id"] == self.task_id)
+        self.assertEqual((row["status"], row["title"]), ("Отменено", "Задача"))
+        self.assertEqual(self.transport.methods, [("DELETE", '"old-task"')])
+
+    async def test_uncertain_delete_cannot_be_followed_by_move_or_second_delete(self):
+        from neuroday_tasks_sync import SyntheticTasksTransport
+
+        class LostResponse(SyntheticTasksTransport):
+            async def mutate(self, method, endpoint, **options):
+                await super().mutate(method, endpoint, **options)
+                raise Rejected(503, "fixture response lost")
+
+        self.transport = LostResponse(lists=[{"id": "one", "title": "Первый", "etag": '"list-one"'}],
+                                      tasks=[self.task])
+        params = {"id": self.task_id, "version": 1, "confirmed": True}
+        with self.assertRaises(Rejected):
+            await self.action("delete", **params)
+        self.workspace = Workspace(self.workspace.path)
+        with self.assertRaisesRegex(Rejected, "Повторная отправка заблокирована"):
+            await self.action("delete", **params)
+        with self.assertRaisesRegex(Rejected, "Повторная отправка заблокирована"):
+            await self.action("move", id=self.task_id, version=1, listId="two", parentId=None)
+        remote = await self.transport.request(BASE + "/lists/one/tasks/moving")
+        self.assertTrue(remote["deleted"])
+        local = next(item for item in demo_workflows.snapshot(self.workspace, 1)["tasks"]
+                     if item["id"] == self.task_id)
+        self.assertEqual(local["status"], "В работе")
+
+    async def test_reusable_fixture_transport_feeds_snapshot_pageless(self):
+        from neuroday_tasks_sync import SyntheticTasksTransport
+
+        transport = SyntheticTasksTransport(lists=[{"id": "one", "title": "Первый"}], tasks=[self.task])
+        tasks, lists = await complete_snapshot(transport, None, with_lists=True)
+        self.assertEqual([(row["_listId"], row["id"]) for row in tasks], [("one", "moving")])
+        self.assertEqual([row["id"] for row in lists], ["one"])

@@ -165,6 +165,7 @@
           <strong id="calendar-range" aria-live="polite"></strong>
           <span id="calendar-zone" class="schedule-zone"></span>
           <button type="button" class="quiet workflow-create" id="create-meeting">+ Создать</button>
+          <button type="button" class="quiet" id="fixture-calendar-create" hidden>Создать в тестовом календаре</button>
         </div>
         <p id="production-coverage" class="day-empty" hidden></p>
         <div class="calendar-scroll"><div class="calendar-grid" id="calendar-grid"></div></div>
@@ -273,6 +274,7 @@
         </section>
         <section class="assistant-dialog" aria-label="Диалог с Зиночкой">
           <h2>Диалог</h2>
+          <section id="reminder-inbox" aria-label="Напоминания" hidden></section>
           <div id="assistant-dialog-log" role="log" aria-live="polite">
             <p id="assistant-dialog-empty">Здесь появятся ваши команды и ответы Зиночки.</p>
           </div>

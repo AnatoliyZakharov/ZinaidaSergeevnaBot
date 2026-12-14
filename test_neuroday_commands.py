@@ -268,6 +268,38 @@ class SharedCommandTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(metrics["firstValue"], 2)
 
 
+    async def test_fixture_reminders_require_account_csrf_and_marked_workspace(self):
+        from aiohttp.test_utils import TestClient, TestServer
+        from neuroday_daily_notifications import deliver_inbox
+        from saas_demo import COOKIE, create_app
+
+        origin = "https://preview.example.test"
+        with self.assertRaises(Rejected):
+            create_app(self.workspace, origin, deliver_code=lambda email, code: None, reminder_fixture_accounts=(1,))
+        fixture = Workspace(self.workspace.path.with_name("reminders.sqlite"))
+        fixture.initialize(allow_fixtures=True)
+        app = create_app(fixture, origin, deliver_code=lambda email, code: None, reminder_fixture_accounts=(1,))
+        deliver_inbox(fixture, 1, "morning", now=datetime(2026, 12, 7, 9, tzinfo=timezone.utc))
+        with fixture.connect(write=True) as db:
+            tokens = [fixture.issue_session(db, account) for account in (1, 2)]
+        headers = [{"Host": "preview.example.test", "Origin": origin, "Cookie": f"{COOKIE}={token}"}
+                   for token in tokens]
+        endpoint = "/api/fixture/reminders"
+        async with TestClient(TestServer(app)) as client:
+            response = await client.get(endpoint, headers=headers[0])
+            self.assertEqual(response.status, 200)
+            notice = next(item for item in (await response.json())["items"] if item["day"] == "2026-12-07")
+            denied = await client.get(endpoint, headers=headers[1])
+            self.assertEqual(denied.status, 403)
+            payload = {"receipt": notice["receipt"]}
+            denied = await client.post(endpoint, headers=headers[0], json=payload)
+            self.assertEqual(denied.status, 403)
+            accepted = await client.post(endpoint, headers={
+                **headers[0], "X-CSRF-Token": fixture.session(tokens[0])[1]
+            }, json=payload)
+            self.assertEqual(accepted.status, 200)
+            self.assertNotIn(notice, (await accepted.json())["items"])
+
     async def test_fixture_calendar_commands_require_confirmation_and_account_binding(self):
         from aiohttp.test_utils import TestClient, TestServer
         from neuroday_google_calendar import OwnedCalendar

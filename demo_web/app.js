@@ -64,6 +64,15 @@ async function showSession(session) {
     byId("integration-cards")?.replaceChildren();
   }
   state.csrf = nextCsrf;
+  state.reminderFixture = Boolean(session.reminderFixture);
+  state.calendarFixture = Boolean(session.calendarFixture);
+  state.tasksFixture = Boolean(session.tasksFixture);
+  if (byId("fixture-calendar-create")) byId("fixture-calendar-create").hidden = !state.calendarFixture;
+  if (state.reminderFixture) void loadReminderInbox();
+  else if (byId("reminder-inbox")) {
+    byId("reminder-inbox").replaceChildren();
+    byId("reminder-inbox").hidden = true;
+  }
   if (typeof configureVoice === "function") configureVoice(session);
   state.adminAnalytics = Boolean(session.adminAnalytics);
   if (byId("analytics-tab")) byId("analytics-tab").hidden = !(session.adminFixture || state.adminAnalytics);
@@ -680,6 +689,7 @@ for (const [id, delta] of [["calendar-today", 0], ["calendar-prev", -7], ["calen
 if (byId("calendar-grid")) {
   setInterval(() => {
     if (!state.csrf || document.hidden || document.querySelector("dialog[open]")) return;
+    if (state.reminderFixture) void loadReminderInbox();
     if (state.section === "tasks") {
       if (workflow.data?.googleTasksSync && !byId("task-groups").querySelector("[data-editing]")) void loadRows();
       return;
@@ -1001,6 +1011,50 @@ request("/api/session").then(showSession).catch(() => {
 });
 
 byId("contacts-tab")?.addEventListener("click", () => void setSection("contacts"));
+
+let reminderVersion = 0;
+
+async function loadReminderInbox(receipt) {
+  const version = ++reminderVersion;
+  const panel = byId("reminder-inbox");
+  const session = state.csrf;
+  try {
+    const {items} = await request("/api/fixture/reminders", receipt
+      ? {method: "POST", data: {receipt}, csrf: true} : undefined);
+    if (session !== state.csrf || !state.reminderFixture || version !== reminderVersion) return;
+    if (!items.length) {
+      panel.replaceChildren();
+      panel.hidden = true;
+      return;
+    }
+    const summary = document.createElement("details");
+    const title = document.createElement("summary");
+    title.textContent = "Напоминания (" + items.length + ")";
+    summary.append(title);
+    summary.open = panel.querySelector("details")?.open ?? false;
+    for (const reminder of items) {
+      const row = document.createElement("article");
+      const text = document.createElement("pre");
+      text.className = "reminder-text";
+      text.textContent = reminder.text;
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "quiet";
+      button.textContent = "Прочитано";
+      button.addEventListener("click", async () => {
+        button.disabled = true;
+        await loadReminderInbox(reminder.receipt);
+        button.disabled = false;
+      });
+      row.append(text, button);
+      summary.append(row);
+    }
+    panel.replaceChildren(summary);
+    panel.hidden = false;
+  } catch (error) {
+    if (receipt && session === state.csrf) showNotice(error.message, byId("assistant-command-status"));
+  }
+}
 
 let pendingAssistantCommand;
 

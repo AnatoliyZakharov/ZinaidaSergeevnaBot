@@ -3,7 +3,7 @@ import copy
 import unittest
 
 from demo_core import Rejected
-from neuroday_google_calendar import OwnedCalendar, ProviderError
+from neuroday_google_calendar import OwnedCalendar, ProviderError, SyntheticCalendarTransport
 
 
 def event(event_id, **changes):
@@ -260,6 +260,66 @@ class OwnedCalendarTest(unittest.TestCase):
         with self.assertRaises(Rejected):
             self.calendar.invite_fixture(target, '"v2"', ["another@example.test"], confirmed=True)
         self.assertEqual(len(self.transport.writes), 1)
+
+
+class SyntheticCalendarTransportTest(unittest.TestCase):
+    def setUp(self):
+        self.transport, self.calendar = self.calendar_for("fixture-user")
+        self.dates = {"start": {"dateTime": "2026-12-05T11:00:00+03:00"},
+                      "end": {"dateTime": "2026-12-05T12:00:00+03:00"}}
+
+    @staticmethod
+    def calendar_for(subject):
+        binding = {"subject": subject, "calendar_id": "fixture-primary"}
+        transport = SyntheticCalendarTransport(**binding)
+        return transport, OwnedCalendar(transport, **binding)
+
+    def test_create_update_invite_and_cancel_project_through_cursor(self):
+        empty = self.calendar.sync()
+        create = {"operation_id": "synthetic_create_001", "title": "Событие", **self.dates, "confirmed": True}
+        event = self.calendar.create(**create)
+        self.assertEqual(self.calendar.create(**create), event)
+        current = self.calendar.sync(empty)
+        self.assertEqual(current.events, (event,))
+        edited = self.calendar.update(event.id, event.version, title="Правка", confirmed=True, **self.dates)
+        with self.assertRaises(Rejected):
+            self.calendar.cancel(event.id, event.version, confirmed=True)
+        self.assertEqual(self.calendar.sync(current).events, (edited,))
+        args = (event.id, edited.version, ["guest@example.test"])
+        invited = self.calendar.invite_fixture(*args, confirmed=True)
+        self.assertEqual(self.calendar.invite_fixture(*args, confirmed=True), invited)
+        self.assertEqual(self.transport.notification_count, 1)
+        with self.assertRaises(Rejected):
+            self.calendar.invite_fixture(event.id, invited.version, ["guest@example.com"], confirmed=True)
+        self.assertEqual(self.transport.notification_count, 1)
+
+        other = self.calendar.create(**{**create, "operation_id": "synthetic_create_002"})
+        before_cancel = self.calendar.sync(current)
+        self.calendar.cancel(other.id, other.version, confirmed=True)
+        self.assertEqual(self.calendar.sync(before_cancel).events, (invited,))
+        with self.assertRaises(Rejected):
+            self.calendar.create(**{**create, "operation_id": "synthetic_create_002"})
+
+    def test_cursor_survives_retry_and_cannot_reuse_old_epoch(self):
+        create = {"operation_id": "synthetic_create_001", "title": "Событие", **self.dates, "confirmed": True}
+        committed = self.transport.insert_event
+
+        def lose_response(*args, **kwargs):
+            committed(*args, **kwargs)
+            raise ProviderError(502)
+
+        self.transport.insert_event = lose_response
+        with self.assertRaises(ProviderError):
+            self.calendar.create(**create)
+        original = self.calendar.create(**create)
+        before_restart = self.calendar.sync()
+        _, restarted = self.calendar_for("fixture-user")
+        replacement = restarted.create(**{**create, "operation_id": "synthetic_create_002"})
+        self.assertEqual(restarted.sync(before_restart).events, (replacement,))
+        _, other = self.calendar_for("other-fixture-user")
+        with self.assertRaises(ProviderError):
+            other.owned_event(original.id)
+        self.assertNotEqual(other.create(**create).id, original.id)
 
 
 if __name__ == "__main__":

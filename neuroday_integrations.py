@@ -95,13 +95,13 @@ class GoogleTransport:
 
 
 class Integrations:
-    def __init__(self, workspace, origin, *, transport=None, calendar_client=None, calendar_only=False, tasks_preview=True):
+    def __init__(self, workspace, origin, *, transport=None, calendar_client=None, calendar_only=False, tasks_preview=True, oauth_allowed=True):
         self.workspace = workspace
         self.callback = origin + CALLBACK
         self.client_id = os.environ.get("NEURODAY_GOOGLE_CLIENT_ID")
         self.client_secret = os.environ.get("NEURODAY_GOOGLE_CLIENT_SECRET")
         key = os.environ.get("NEURODAY_INTEGRATIONS_KEY")
-        approved = os.environ.get("NEURODAY_GOOGLE_OIDC_APPROVED") == "1"
+        approved = oauth_allowed and os.environ.get("NEURODAY_GOOGLE_OIDC_APPROVED") == "1"
         self.cipher = Fernet(key.encode()) if approved and self.client_id and self.client_secret and key else None
         self.transport = transport or GoogleTransport()
         self.tasks_requested = tasks_preview and os.environ.get("NEURODAY_GOOGLE_TASKS_SYNC_APPROVED") == "1"

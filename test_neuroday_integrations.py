@@ -332,6 +332,19 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(error.exception.status, 409)
             self.assertNotIn(marker, str(error.exception))
 
+    def test_tasks_preview_does_not_expose_calendar_connect(self):
+        env = {**self.env, "NEURODAY_GOOGLE_TASKS_SYNC_APPROVED": "1",
+               "NEURODAY_GOOGLE_TASKS_ACCOUNTS": "1", "NEURODAY_GOOGLE_TASKS_EMAIL": "tasks@example.test"}
+        with patch.dict(os.environ, env, clear=True):
+            integrations = Integrations(self.workspace, ORIGIN, transport=self.google)
+        self.assertTrue(integrations.provider_available("google-tasks", 1))
+        self.assertFalse(integrations.provider_available("google-tasks", 2))
+        self.assertFalse(integrations.provider_available("google-calendar", 1))
+        with self.assertRaises(Rejected):
+            integrations.start(1, "google-calendar", self.session)
+        self.assertEqual(integrations.scope_request("google-tasks"),
+                         "openid email https://www.googleapis.com/auth/tasks.readonly")
+
     async def test_complete_tasks_import_is_gated_and_disconnect_blocks_commit(self):
         import demo_workflows
         import neuroday_google_tasks

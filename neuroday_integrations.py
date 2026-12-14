@@ -158,6 +158,8 @@ class Integrations:
                 db.execute("ALTER TABLE web_google_connections ADD COLUMN tasks_email BLOB")
 
     def provider_available(self, provider, account):
+        if provider == "google-calendar" and self.tasks_requested and not self.calendar_read_enabled:
+            return False
         if provider == "google-tasks" and self.tasks_requested:
             return self.tasks_sync_enabled and account in self.tasks_accounts
         return bool(self.cipher and provider in self.providers and (

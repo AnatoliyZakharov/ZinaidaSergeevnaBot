@@ -88,7 +88,7 @@ class DemoTests(unittest.IsolatedAsyncioTestCase):
                 report = await client.get("/api/admin/analytics?days=7", headers=headers)
                 self.assertEqual(report.status, 200 if account == 2 else 403)
                 if account == 2:
-                    self.assertEqual((await report.json())["activeAccounts"], 2)
+                    self.assertEqual((await report.json())["activeAccounts"], 1)
                 pcm = b"\x00" * 16000
                 denied = await client.post("/api/assistant/voice", headers={
                     key: value for key, value in headers.items() if key != "X-CSRF-Token"

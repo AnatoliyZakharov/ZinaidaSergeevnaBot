@@ -38,21 +38,25 @@ def record_value(workspace, account, feature, *, now=None):
         _record(db, account, "first_value", now=now)
 
 
-def report(workspace, days, *, now=None):
+def report(workspace, days, *, now=None, accounts=None):
     if type(days) is not int or days not in (1, 7, 30):
         raise Rejected(400, "Выберите период: 1, 7 или 30 дней.")
     today = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).date()
     since = (today - timedelta(days=days - 1)).isoformat()
+    filters = tuple(sorted(accounts)) if accounts is not None else ()
+    if accounts is not None and not filters:
+        raise Rejected(403, "Не настроена область отчёта.")
+    clause = " AND account IN (" + ",".join("?" for _ in filters) + ")" if filters else ""
     with workspace.connect() as db:
         db.execute("BEGIN")
         total = db.execute("""SELECT COUNT(*) FROM (
             SELECT account FROM demo_email_credentials UNION SELECT account FROM demo_otp_accounts
-        )""").fetchone()[0]
+        ) WHERE 1=1""" + clause, filters).fetchone()[0]
         counts = dict(db.execute("""SELECT event,COUNT(DISTINCT account) FROM web_fixture_activity
-            WHERE day BETWEEN ? AND ? GROUP BY event""", (since, today.isoformat())))
+            WHERE day BETWEEN ? AND ?""" + clause + " GROUP BY event", (since, today.isoformat(), *filters)))
         activity = [dict(row) for row in db.execute("""SELECT day,COUNT(*) AS accounts
-            FROM web_fixture_activity WHERE event='user_active' AND day BETWEEN ? AND ?
-            GROUP BY day ORDER BY day""", (since, today.isoformat()))]
+            FROM web_fixture_activity WHERE event='user_active' AND day BETWEEN ? AND ?""" + clause +
+            " GROUP BY day ORDER BY day", (since, today.isoformat(), *filters))]
     return {"days": days, "registeredAccounts": total, "activity": activity,
             "activeAccounts": counts.get("user_active", 0), "firstValue": counts.get("first_value", 0),
             "features": {key: counts.get(key, 0) for key in ("tasks_used", "calendar_used")}}

@@ -424,7 +424,7 @@ class Integrations:
         finally:
             self.calendar_pending.discard(account)
 
-    async def _sync_google_calendar(self, account, session):
+    async def verified_primary_calendar(self, account, session):
         if not self.calendar_read_enabled:
             raise Rejected(503, "Чтение Google Calendar выключено.")
         self.require_provider("google-calendar", account)
@@ -451,6 +451,11 @@ class Integrations:
             lambda: VerifiedPrimary(subject, "primary", access, owns_primary=True),
             subject=subject, calendar_id="primary", enabled=True, client=self.calendar_client,
         ), subject=subject, calendar_id="primary", include_received=True)
+
+        return row, payload, adapter
+
+    async def _sync_google_calendar(self, account, session):
+        row, payload, adapter = await self.verified_primary_calendar(account, session)
 
         def guard(db):
             if not self._calendar_current(db, account, row["revision"], session):

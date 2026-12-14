@@ -789,7 +789,7 @@ async function changeIntegration(id, action, feedback) {
       return;
     }
     const message = {check: "Доступ подтверждён.",
-      sync: id === "google-tasks" ? "Задачи обновлены." : "Календарь обновлён.",
+      sync: id === "mymeet" ? "Протоколы обновлены." : id === "google-tasks" ? "Задачи обновлены." : "Календарь обновлён.",
       disconnect: "Подключение в Neuroday отключено."}[action];
     await loadIntegrations({ id, action, message }, result);
   } catch (error) {
@@ -798,7 +798,7 @@ async function changeIntegration(id, action, feedback) {
       await integrationSessionExpired();
     } else if (action === "check" || action === "sync") {
       const message = action === "sync"
-        ? (id === "google-tasks" ? error.message : "Не удалось обновить календарь.")
+        ? (id === "google-calendar" ? "Не удалось обновить календарь." : error.message)
         : "Ошибка проверки доступа. Попробуйте ещё раз.";
       await loadIntegrations({ id, action, message });
     } else {
@@ -860,7 +860,10 @@ function renderIntegrationCard(service, connection, result) {
     button.addEventListener("click", () => void changeIntegration(id, action, feedback));
     actions.append(button);
   };
-  if (status === "connected") {
+  if (connection?.mymeetRead) {
+    if (connection.syncEnabled) addAction("sync", "Обновить протоколы");
+    else details.append(integrationElement("p", "integration-last-sync", "Подключите Google Calendar организатора."));
+  } else if (status === "connected") {
     addAction("check", "Проверить доступ");
     if (connection.syncEnabled && id === "google-calendar") addAction("sync", "Обновить календарь");
     if (connection.syncEnabled && id === "google-tasks") addAction("sync", "Обновить задачи");
@@ -868,7 +871,7 @@ function renderIntegrationCard(service, connection, result) {
     addAction("connect", status === "reauth_required" ? "Подключить заново" : "Подключить",
       status !== "disconnected" && status !== "reauth_required");
   }
-  if (status === "connected" || status === "reauth_required") addAction("disconnect", "Отключить");
+  if (!connection?.mymeetRead && (status === "connected" || status === "reauth_required")) addAction("disconnect", "Отключить");
   footer.append(details, actions);
   card.append(heading, integrationElement("p", "integration-description", description), footer, feedback);
   return card;

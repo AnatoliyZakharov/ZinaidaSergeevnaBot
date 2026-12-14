@@ -25,6 +25,7 @@ import neuroday_analytics
 import neuroday_telegram_link
 import neuroday_calendar_projection
 import neuroday_mymeet_projection
+import neuroday_mymeet_read
 from neuroday_imports import _external_key
 from neuroday_google_calendar import ProviderError
 import neuroday_preferences
@@ -196,8 +197,17 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
     if (private_preview and os.environ.get("NEURODAY_ANALYTICS_APPROVED") == "1"
             and re.fullmatch(ID_RE + "(?:," + ID_RE + ")*", analytics_allowed)):
         analytics_accounts = frozenset(map(int, analytics_allowed.split(",")))
-    collect_analytics = bool(admin_fixture_accounts or analytics_accounts)
-    if collect_analytics:
+    analytics_subjects = frozenset()
+    subjects = os.environ.get("NEURODAY_ANALYTICS_SUBJECTS", analytics_allowed)
+    if analytics_accounts and re.fullmatch(ID_RE + "(?:," + ID_RE + ")*", subjects):
+        analytics_subjects = frozenset(map(int, subjects.split(",")))
+    if not analytics_subjects:
+        analytics_accounts = frozenset()
+
+    def collect_analytics(account):
+        return bool(admin_fixture_accounts or account in analytics_subjects)
+
+    if admin_fixture_accounts or analytics_accounts:
         neuroday_analytics.prepare(workspace)
     if calendar_fixture is not None:
         neuroday_calendar_projection.prepare(workspace)
@@ -212,6 +222,17 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
         workspace, origin, transport=integration_transport, tasks_preview=private_preview,
         calendar_only=private_preview and os.environ.get("NEURODAY_GOOGLE_CALENDAR_READ_APPROVED") == "1",
     ) if neuroday else None
+    mymeet_client = None
+    mymeet_account = None
+    if private_preview and integrations.calendar_read_enabled and os.environ.get("NEURODAY_MYMEET_READ_APPROVED") == "1":
+        account_value = os.environ.get("NEURODAY_MYMEET_ACCOUNT", "")
+        credential = os.environ.get("NEURODAY_MYMEET_API_KEY", "")
+        if re.fullmatch(ID_RE, account_value) and credential and integrations.provider_available("google-calendar", int(account_value)):
+            mymeet_account = int(account_value)
+            mymeet_client = neuroday_mymeet_read.MymeetRead(credential)
+            neuroday_mymeet_projection.prepare(workspace)
+    mymeet_pending = False
+
     otp_key = secrets.token_bytes(32)
     host = origin.removeprefix("https://")
     windows = defaultdict(deque)
@@ -304,7 +325,7 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
                 result["voiceFixture"] = True
             elif account in voice_accounts:
                 result["voicePcm"] = True
-            if collect_analytics:
+            if collect_analytics(account):
                 neuroday_analytics.record(workspace, account, "user_active")
             if account in admin_fixture_accounts:
                 result["adminFixture"] = True
@@ -439,7 +460,7 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
                                            display_timezone=zone, workspace_reader=read_workspace,
                                            slot_reader=lambda day: read_schedule("week", week_start=day),
                                            business_hours=(prefs["workStart"], prefs["workEnd"]))
-        if collect_analytics and (result.get("created") or result.get("meeting")):
+        if collect_analytics(account) and (result.get("created") or result.get("meeting")):
             feature = "tasks_used" if result.get("created") else "calendar_used"
             neuroday_analytics.record_value(workspace, account, feature)
         return web.json_response(result)
@@ -465,7 +486,8 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
         values = request.query.getall("days", [])
         if len(values) != 1 or values[0] not in {"1", "7", "30"}:
             raise Rejected(400, "Выберите период: 1, 7 или 30 дней.")
-        return web.json_response(neuroday_analytics.report(workspace, int(values[0])))
+        subjects = None if request.path.startswith("/api/fixture/") else analytics_subjects
+        return web.json_response(neuroday_analytics.report(workspace, int(values[0]), accounts=subjects))
 
     async def fixture_voice(request):
         account, _, _ = authenticate(request, mutation=True)
@@ -679,14 +701,48 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
             if action != "create":
                 require_local_task(account, data.get("id"))
             item_id = demo_workflows.task(workspace, account, action, data)
-        if collect_analytics and action in {"meeting", "create"}:
+        if collect_analytics(account) and action in {"meeting", "create"}:
             feature = "calendar_used" if action == "meeting" else "tasks_used"
             neuroday_analytics.record_value(workspace, account, feature)
         return web.json_response({"id": item_id})
 
+    def integration_statuses(account):
+        statuses = integrations.list(account)
+        if mymeet_client is not None and account == mymeet_account:
+            for status in statuses:
+                if status["id"] == "mymeet":
+                    ready = integrations.calendar_binding_matches(integrations._active_calendar(account))
+                    status.update(status="connected" if ready else "reauth_required", mymeetRead=True,
+                                  syncEnabled=ready)
+        return statuses
+
     async def integration_list(request):
         account, _, _ = authenticate(request, mutation=True)
-        return web.json_response({"integrations": integrations.list(account)})
+        return web.json_response({"integrations": integration_statuses(account)})
+
+    async def sync_mymeet(account, session):
+        nonlocal mymeet_pending
+        if mymeet_client is None or account != mymeet_account:
+            raise Rejected(403, "Обновление MYmeet недоступно.")
+        if mymeet_pending or account in integrations.calendar_pending:
+            raise Rejected(409, "Данные встреч уже обновляются.")
+        mymeet_pending = True
+        integrations.calendar_pending.add(account)
+        try:
+            row, payload, adapter = await integrations.verified_primary_calendar(account, session)
+            def guard(db):
+                if not integrations._calendar_current(db, account, row["revision"], session):
+                    raise Rejected(409, "Сессия или подключение Google Calendar изменились.")
+
+            if "refresh_token" in payload:
+                with workspace.connect(write=True) as db:
+                    guard(db)
+                    db.execute("UPDATE web_google_connections SET refresh=? WHERE account=? AND provider='google-calendar'",
+                               (integrations.cipher.encrypt(integrations.token(payload, "refresh_token").encode()), account))
+            await asyncio.to_thread(neuroday_mymeet_read.sync, workspace, account, adapter, mymeet_client, guard=guard)
+        finally:
+            integrations.calendar_pending.discard(account)
+            mymeet_pending = False
 
     async def integration_action(request):
         account, _, _ = authenticate(request, mutation=True)
@@ -705,11 +761,13 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
                 await integrations.sync_google_calendar(account, request.cookies[COOKIE])
             elif provider == "google-tasks":
                 await integrations.sync_google_tasks(account, request.cookies[COOKIE])
+            elif provider == "mymeet":
+                await sync_mymeet(account, request.cookies[COOKIE])
             else:
                 raise Rejected(404, "Операция недоступна.")
         else:
             integrations.disconnect(account, provider)
-        return web.json_response({"integrations": integrations.list(account)})
+        return web.json_response({"integrations": integration_statuses(account)})
 
     async def google_task_command(request):
         account, _, _ = authenticate(request, mutation=True)

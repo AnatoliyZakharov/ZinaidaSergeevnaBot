@@ -6,7 +6,7 @@ integration credentials, or network transport.
 """
 from dataclasses import dataclass
 
-from neuroday_daily_jobs import SCHEDULES, claim, finish
+from neuroday_daily_jobs import SCHEDULES, assert_current, claim, finish
 from neuroday_imports import _external_key
 
 
@@ -36,8 +36,11 @@ async def sync_due(workspace, account, job, timezone_name, *, transport, clock):
     ticket = claim(workspace, account, job, clock(), timezone_name)
     if ticket is None:
         return "not_due"
+    def guard(db):
+        assert_current(db, ticket, clock())
+
     try:
-        confirmed = await transport(_dispatch(ticket, timezone_name)) is True
+        confirmed = await transport(_dispatch(ticket, timezone_name), guard) is True
     except Exception:
         confirmed = False
     if not finish(workspace, ticket, clock(), success=confirmed):

@@ -244,8 +244,8 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
         neuroday_daily_jobs.prepare(workspace)
 
     async def run_mymeet_background():
-        async def import_due(_dispatch):
-            await sync_mymeet(mymeet_account, None)
+        async def import_due(_dispatch, guard):
+            await sync_mymeet(mymeet_account, None, job_guard=guard)
             return True
 
         while True:
@@ -751,7 +751,7 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
         account, _, _ = authenticate(request, mutation=True)
         return web.json_response({"integrations": integration_statuses(account)})
 
-    async def sync_mymeet(account, session):
+    async def sync_mymeet(account, session, *, job_guard=None):
         nonlocal mymeet_pending
         if mymeet_client is None or account != mymeet_account:
             raise Rejected(403, "Обновление MYmeet недоступно.")
@@ -762,6 +762,8 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
         try:
             row, payload, adapter = await integrations.verified_primary_calendar(account, session)
             def guard(db):
+                if job_guard is not None:
+                    job_guard(db)
                 if not integrations._calendar_current(db, account, row["revision"], session):
                     raise Rejected(409, "Сессия или подключение Google Calendar изменились.")
 

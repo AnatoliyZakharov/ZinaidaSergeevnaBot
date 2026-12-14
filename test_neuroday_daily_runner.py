@@ -114,5 +114,32 @@ class BackgroundSyncTest(unittest.IsolatedAsyncioTestCase):
             transport.assert_awaited_once()
 
 
+    async def test_old_lease_cannot_pass_import_guard_after_restart(self):
+        from neuroday_daily_runner import sync_due
+
+        with TemporaryDirectory() as directory:
+            workspace = Workspace(Path(directory) / "workspace.sqlite")
+            workspace.initialize()
+            prepare(workspace)
+            current = utc(7, 17)
+            clock = lambda: current
+            replacement = AsyncMock(return_value=True)
+
+            async def stale(_dispatch, guard):
+                nonlocal current
+                with workspace.connect() as db:
+                    guard(db)
+                current += timedelta(seconds=LEASE_SECONDS)
+                await sync_due(Workspace(workspace.path), 1, "mymeet", "Europe/Moscow",
+                               transport=replacement, clock=clock)
+                with workspace.connect() as db, self.assertRaises(Rejected):
+                    guard(db)
+                return True
+
+            self.assertEqual(await sync_due(workspace, 1, "mymeet", "Europe/Moscow",
+                                            transport=stale, clock=clock), "stale")
+            replacement.assert_awaited_once()
+
+
 if __name__ == "__main__":
     unittest.main()

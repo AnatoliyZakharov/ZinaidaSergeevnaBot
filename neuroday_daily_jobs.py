@@ -116,6 +116,15 @@ def claim(workspace, account, job, now, timezone_name):
         return Claim(account, job, key, token, attempt)
 
 
+def assert_current(db, ticket, now):
+    row = db.execute("""SELECT 1 FROM web_daily_jobs
+        WHERE account=? AND job=? AND day=? AND token=? AND attempt=?
+        AND status='running' AND next_at>?""",
+        (ticket.account, ticket.job, ticket.day, ticket.token, ticket.attempt, _instant(now))).fetchone()
+    if row is None:
+        raise Rejected(409, "Срок обработки фонового запуска истёк.")
+
+
 def finish(workspace, ticket, now, *, success):
     """Apply a result only to the current claim. False means it is stale."""
     dt = _instant(now)

@@ -794,8 +794,11 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
             result["googleTaskLists"] = metadata["lists"]
         projected_ids = set(metadata["projected_ids"])
         if projected_ids or metadata["lists"]:
-            result["googleTaskLists"] = metadata["lists"]
-            result["googleTaskCreateLists"] = [item for item in metadata["lists"]
+            listed = metadata["lists"] if fixture else [
+                {key: item[key] for key in ("id", "title")} for item in metadata["lists"]
+            ]
+            result["googleTaskLists"] = listed
+            result["googleTaskCreateLists"] = [item for item in listed
                                                if fixture or item["id"] in integrations.tasks_write_lists]
             result["googleTasksCreate"] = bool(result["googleTaskCreateLists"] and metadata["writable"]
                                                and (fixture or integrations.tasks_write_enabled))

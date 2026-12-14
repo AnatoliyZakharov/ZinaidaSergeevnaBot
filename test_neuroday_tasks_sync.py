@@ -420,7 +420,7 @@ class GoogleTasksFixtureOrganizationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((row["status"], row["title"]), ("Отменено", "Задача"))
         self.assertEqual(self.transport.methods, [("DELETE", '"old-task"')])
 
-    async def test_uncertain_delete_cannot_be_followed_by_move_or_second_delete(self):
+    async def test_uncertain_delete_blocks_move_patch_and_second_delete(self):
         from neuroday_tasks_sync import SyntheticTasksTransport
 
         class LostResponse(SyntheticTasksTransport):
@@ -438,6 +438,11 @@ class GoogleTasksFixtureOrganizationTests(unittest.IsolatedAsyncioTestCase):
             await self.action("delete", **params)
         with self.assertRaisesRegex(Rejected, "Повторная отправка заблокирована"):
             await self.action("move", id=self.task_id, version=1, listId="two", parentId=None)
+        with self.assertRaisesRegex(Rejected, "Повторная отправка заблокирована"):
+            await mutate(self.workspace, 1, "verified", {
+                "action": "patch", "requestId": str(uuid4()), "id": self.task_id, "version": 1, "title": "Изменение",
+            }, transport=self.transport, token=None, allowed=True, guard=lambda db: None,
+                conditional_supported=True)
         remote = await self.transport.request(BASE + "/lists/one/tasks/moving")
         self.assertTrue(remote["deleted"])
         local = next(item for item in demo_workflows.snapshot(self.workspace, 1)["tasks"]

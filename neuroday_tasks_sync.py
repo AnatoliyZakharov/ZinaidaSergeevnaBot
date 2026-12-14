@@ -236,6 +236,9 @@ async def mutate(workspace, account, verified_subject, operation, *, transport, 
     if patch and conditional_supported is not True:
         raise Rejected(409, "Условная запись Google Tasks ещё не подтверждена.")
     transport = transport if transport is not None else TasksMutationTransport()
+    if getattr(transport, "fixture_operations", False) is True:
+        workspace.require_fixture_writes()
+        operation["fixture_target"] = True
     target = claim_mutation(workspace, account, verified_subject, operation, guard=guard, allowed_lists=allowed_lists)
     if target.get("replay"):
         return target

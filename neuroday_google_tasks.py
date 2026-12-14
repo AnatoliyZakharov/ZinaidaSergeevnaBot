@@ -292,6 +292,8 @@ def claim_mutation(workspace, account, subject, operation, *, guard, allowed_lis
                 else:
                     _check_fixture_task_delete(db, space, target)
                 send_key = _external_key("fixture-google-task-target", target["provider_id"])
+            elif operation.get("fixture_target"):
+                send_key = _external_key("fixture-google-task-target", target["provider_id"])
             else:
                 send_key = _external_key("google-task-target", target["list_id"], target["provider_id"])
         inserted = db.execute("""INSERT INTO web_google_task_receipts(space,request_id,intent,binding,target)

@@ -43,8 +43,8 @@ class DemoTests(unittest.IsolatedAsyncioTestCase):
             yield value
 
         client = MagicMock()
-        response = client.post.return_value.__aenter__.return_value
-        response.status = 200
+        response = MagicMock(status=200)
+        client.post.return_value.__aenter__.return_value = response
         response.content.iter_chunked.return_value = chunks(b'{"result":"hello"}')
         transcribe = SpeechKit("synthetic-only-credential")
         with patch("neuroday_speechkit.ClientSession") as factory:

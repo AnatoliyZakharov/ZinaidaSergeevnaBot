@@ -4,6 +4,7 @@ from datetime import timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import AsyncMock
 
 from demo_core import Rejected, Workspace
 from neuroday_daily_jobs import LEASE_SECONDS, prepare
@@ -92,6 +93,25 @@ class DailyRunnerTest(unittest.TestCase):
         self.assertEqual([x.attempt for x in self.calls], [1, 2])
         self.assertEqual(self.calls[0].idempotency_key, self.calls[1].idempotency_key)
         self.assertEqual(self.run_job("tasks"), "not_due")
+
+
+class BackgroundSyncTest(unittest.IsolatedAsyncioTestCase):
+    async def test_only_retry_safe_jobs_and_no_duplicate_dispatch_after_restart(self):
+        from neuroday_daily_runner import sync_due
+
+        with TemporaryDirectory() as directory:
+            workspace = Workspace(Path(directory) / "workspace.sqlite")
+            workspace.initialize()
+            prepare(workspace)
+            clock = lambda: utc(7, 17)
+            transport = AsyncMock(return_value=True)
+            with self.assertRaises(ValueError):
+                await sync_due(workspace, 1, "morning", "Europe/Moscow", transport=transport, clock=clock)
+            self.assertEqual(await sync_due(workspace, 1, "mymeet", "Europe/Moscow",
+                                             transport=transport, clock=clock), "done")
+            self.assertEqual(await sync_due(Workspace(workspace.path), 1, "mymeet", "Europe/Moscow",
+                                             transport=transport, clock=clock), "not_due")
+            transport.assert_awaited_once()
 
 
 if __name__ == "__main__":

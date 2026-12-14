@@ -11,7 +11,7 @@ import tempfile
 import ssl
 import time
 from collections import defaultdict, deque
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -30,6 +30,8 @@ from neuroday_imports import _external_key
 from neuroday_google_calendar import ProviderError
 import neuroday_preferences
 import neuroday_contacts
+import neuroday_daily_jobs
+import neuroday_daily_runner
 import neuroday_google_tasks
 import neuroday_task_ingest
 import neuroday_telemost
@@ -237,6 +239,22 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
             mymeet_client = neuroday_mymeet_read.MymeetRead(credential)
             neuroday_mymeet_projection.prepare(workspace)
     mymeet_pending = False
+    mymeet_background = mymeet_client is not None and os.environ.get("NEURODAY_MYMEET_BACKGROUND_APPROVED") == "1"
+    if mymeet_background:
+        neuroday_daily_jobs.prepare(workspace)
+
+    async def run_mymeet_background():
+        async def import_due(_dispatch):
+            await sync_mymeet(mymeet_account, None)
+            return True
+
+        while True:
+            if integrations.calendar_binding_matches(integrations._active_calendar(mymeet_account)):
+                prefs = neuroday_preferences.get(workspace, mymeet_account)
+                await neuroday_daily_runner.sync_due(
+                    workspace, mymeet_account, "mymeet", prefs["timezone"], transport=import_due,
+                    clock=lambda: datetime.now(timezone.utc))
+            await asyncio.sleep(60)
 
     otp_key = secrets.token_bytes(32)
     host = origin.removeprefix("https://")
@@ -286,6 +304,8 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
                 workers.append(asyncio.create_task(integrations.run_google_tasks_sync()))
             if integrations.calendar_read_enabled:
                 workers.append(asyncio.create_task(integrations.run_google_calendar_sync()))
+            if mymeet_background:
+                workers.append(asyncio.create_task(run_mymeet_background()))
             try:
                 yield
             finally:

@@ -422,16 +422,23 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
     async def assistant_command(request):
         account, _, _ = authenticate(request, mutation=True)
         data = await body(request)
-        zone = effective_preferences(request, account)["effectiveTimezone"]
-        def read_workspace(kind):
+        prefs = effective_preferences(request, account)
+        zone = prefs["effectiveTimezone"]
+
+        def read_schedule(view, **options):
             rows = demo_workflows.snapshot(workspace, account, display_timezone=zone)
+            add_calendar_projection(rows, account, zone, view, {"view": view, **options})
+            return rows["schedule"]
+
+        def read_workspace(kind):
             if kind == "schedule":
-                add_calendar_projection(rows, account, zone, "day", {"view": "day"})
-                return rows["schedule"]
-            return visible_tasks(account, rows["tasks"])
+                return read_schedule("day")
+            return visible_tasks(account, demo_workflows.snapshot(workspace, account)["tasks"])
 
         result = neuroday_commands.execute(workspace, account, data.get("command"), data.get("requestId"),
-                                           display_timezone=zone, workspace_reader=read_workspace)
+                                           display_timezone=zone, workspace_reader=read_workspace,
+                                           slot_reader=lambda day: read_schedule("week", week_start=day),
+                                           business_hours=(prefs["workStart"], prefs["workEnd"]))
         if collect_analytics and (result.get("created") or result.get("meeting")):
             feature = "tasks_used" if result.get("created") else "calendar_used"
             neuroday_analytics.record_value(workspace, account, feature)

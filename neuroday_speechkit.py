@@ -1,5 +1,4 @@
 """Opt-in short SpeechKit transcription for the isolated Web preview."""
-import asyncio
 import json
 import re
 
@@ -36,6 +35,6 @@ class SpeechKit:
                         result = json.loads(content)
                         if isinstance(result, dict) and isinstance(result.get("result"), str):
                             return result["result"]
-        except (ClientError, TimeoutError, ValueError, RecursionError, asyncio.IncompleteReadError):
+        except (ClientError, TimeoutError, ValueError, RecursionError):
             pass
         raise Rejected(502, "Не удалось распознать запись.")

@@ -20,6 +20,28 @@ class SharedCommandTests(unittest.IsolatedAsyncioTestCase):
         demo_workflows.prepare(self.workspace)
         neuroday_preferences.prepare(self.workspace)
 
+    def test_find_slots_uses_display_zone_and_merges_busy_intervals(self):
+        rows = [
+            {"canonical_start": "2026-12-15T06:00:00Z", "canonical_end": "2026-12-15T07:00:00Z"},
+            {"starts_at": "2026-12-15T10:30", "ends_at": "2026-12-15T11:00"},
+            {"all_day": True, "canonical_start": "2026-12-14", "canonical_end": "2026-12-15"},
+        ]
+        observed = []
+
+        def slots_reader(day):
+            observed.append(day.isoformat())
+            return rows
+
+        kwargs = {"now": datetime(2026, 12, 14, 18, tzinfo=timezone.utc),
+                  "display_timezone": "Europe/Saratov", "slot_reader": slots_reader,
+                  "business_hours": ("09:00", "12:00")}
+        message = execute(self.workspace, 1, "Свободные слоты на завтра", **kwargs)["message"]
+        self.assertEqual(observed, ["2026-12-15"])
+        self.assertIn("09:00–10:00", message)
+        self.assertIn("11:00–12:00", message)
+        rows.append({"starts_at": "2026-12-15T08:30"})
+        self.assertIn("без окончания", execute(self.workspace, 1, "Свободные слоты на завтра", **kwargs)["message"])
+
     async def test_meeting_replay_is_shared_between_telegram_and_web(self):
         request_id = "00000000-0000-4000-8000-000000000001"
         command = "Добавь встречу: Встреча нейросекретаря; 2027-01-05 10:00; 10:30"

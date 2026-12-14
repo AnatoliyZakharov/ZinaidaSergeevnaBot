@@ -86,6 +86,8 @@ def sync(workspace, account, calendar, client, *, guard, now=None):
     if not callable(guard):
         raise TypeError("An account and session guard is required")
     total = {"protocols": 0, "tasks": 0}
+    with workspace.connect() as db:
+        guard(db)
     candidates = client.candidates(now or datetime.now(timezone.utc))
     if len(candidates) > MAX_IMPORTS:
         raise Rejected(409, "Слишком много протоколов для одной сверки.")

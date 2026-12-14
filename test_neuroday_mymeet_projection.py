@@ -52,6 +52,17 @@ class MymeetProjectionTests(unittest.TestCase):
         self.assertEqual(flow.snapshot(self.workspace, 2)["protocols"], [])
         self.assertEqual(len(flow.snapshot(self.workspace, 1)["protocols"]), 1)
 
+    def test_read_bridge_checks_binding_before_any_provider_read(self):
+        from neuroday_mymeet_read import sync
+
+        client = Mock()
+        calendar = Mock()
+        guard = Mock(side_effect=Rejected(409, "Сессия истекла."))
+        with self.assertRaises(Rejected):
+            sync(self.workspace, 1, calendar, client, guard=guard)
+        self.assertEqual(client.mock_calls, [])
+        self.assertEqual(calendar.mock_calls, [])
+
     def test_exact_ownership_required_before_fetch_and_no_foreign_mode(self):
         for event in ({"id": "other", "organizer": {"self": True}},
                       {"id": "test-event", "organizer": {"self": False}},

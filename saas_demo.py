@@ -32,6 +32,7 @@ import neuroday_preferences
 import neuroday_contacts
 import neuroday_google_tasks
 import neuroday_task_ingest
+import neuroday_telemost
 from neuroday_speechkit import PCM_LIMIT, SpeechKit
 from neuroday_integrations import CALLBACK, CALLBACK_COOKIES, STATE_TTL, Integrations, MissingRefreshToken, SubjectMismatch
 import production_calendar
@@ -165,12 +166,12 @@ async def demo_telegram(workspace, actor, text):
     return replies[0]
 
 
-def create_app(workspace, origin, *, deliver_code=None, private_preview=False, integration_transport=None, calendar_fixture=None, voice_fixture=None, admin_fixture_accounts=(), mymeet_fixture=None):
+def create_app(workspace, origin, *, deliver_code=None, private_preview=False, integration_transport=None, calendar_fixture=None, voice_fixture=None, admin_fixture_accounts=(), mymeet_fixture=None, telemost_fixture=None):
     if private_preview:
         workspace.require_private_preview()
     neuroday = private_preview or deliver_code is not None
     fixture_channels = neuroday and workspace.fixture_writes_enabled()
-    if (calendar_fixture is not None or voice_fixture is not None or admin_fixture_accounts or mymeet_fixture is not None) and not fixture_channels:
+    if (calendar_fixture is not None or voice_fixture is not None or admin_fixture_accounts or mymeet_fixture is not None or telemost_fixture is not None) and not fixture_channels:
         raise Rejected(403, "Имитатор интеграций требует отдельную SQLite для фикстур.")
     workspace.prepare_email_auth()
     if neuroday:
@@ -209,6 +210,10 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
 
     if admin_fixture_accounts or analytics_accounts:
         neuroday_analytics.prepare(workspace)
+    if telemost_fixture is not None:
+        if calendar_fixture is None:
+            raise ValueError("A fixture Calendar is required for Telemost")
+        neuroday_telemost.prepare(workspace)
     if calendar_fixture is not None:
         neuroday_calendar_projection.prepare(workspace)
         with workspace.connect(write=True) as db:
@@ -551,6 +556,12 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
         try:
             if action == "refresh":
                 return web.json_response(neuroday_calendar_projection.refresh(workspace, account, adapter, guard=guard))
+            if action == "telemost":
+                create = telemost_fixture.get(account) if telemost_fixture is not None else None
+                if create is None:
+                    raise Rejected(403, "Тестовый Телемост не привязан.")
+                return web.json_response(neuroday_telemost.process_upcoming(
+                    workspace, account, adapter, create_conference=create, guard=guard))
             event_id = payload.get("eventId")
             revision = payload.get("revision")
             if action == "create":
@@ -909,6 +920,8 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
         if calendar_fixture is not None:
             app.router.add_post("/api/fixture/calendar/{action:refresh|create|update|invite|cancel}",
                                 fixture_calendar_command)
+        if telemost_fixture is not None:
+            app.router.add_post("/api/fixture/calendar/{action:telemost}", fixture_calendar_command)
         if mymeet_fixture is not None:
             app.router.add_post("/api/fixture/mymeet/import", fixture_mymeet_import)
         app.router.add_get("/api/workspace", workflow_snapshot)

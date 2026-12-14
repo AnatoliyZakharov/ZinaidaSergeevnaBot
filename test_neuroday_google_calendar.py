@@ -174,6 +174,71 @@ class OwnedCalendarTest(unittest.TestCase):
         self.assertEqual(self.transport.events["two"]["description"], "Ручная правка")
         self.assertEqual(len(self.transport.writes), 2)
 
+    def test_telemost_receipt_blocks_uncertain_creation_and_reuses_confirmed_link(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import Mock
+        from demo_core import Workspace
+        from neuroday_telemost import prepare, reconcile
+
+        with TemporaryDirectory() as directory:
+            workspace = Workspace(Path(directory) / "fixture.sqlite")
+            workspace.initialize(allow_fixtures=True)
+            prepare(workspace)
+            self.transport.events["meeting"] = event("meeting")
+            callback = Mock(side_effect=TimeoutError)
+            def run():
+                return reconcile(workspace, 1, self.calendar, "meeting",
+                                 create_conference=callback, guard=lambda db: None)
+            with self.assertRaises(TimeoutError):
+                run()
+            workspace = Workspace(workspace.path)
+            self.assertEqual(run(), "uncertain_create")
+            callback.assert_called_once()
+
+            self.transport.events["other"] = event("other", description="Описание")
+            create = Mock(return_value="https://telemost.yandex.ru/j/1234")
+            def attach():
+                return reconcile(workspace, 1, self.calendar, "other",
+                                 create_conference=create, guard=lambda db: None)
+            self.transport.patch_race = True
+            with self.assertRaises(ProviderError):
+                attach()
+            self.transport.patch_race = False
+            self.assertEqual(attach(), "attached")
+            self.assertEqual(attach(), "already_has_link")
+            create.assert_called_once()
+            self.assertTrue(self.transport.events["other"]["description"].startswith("Описание"))
+
+    def test_automatic_telemost_pass_checks_owned_window_and_existing_links(self):
+        from datetime import datetime
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import Mock
+        from demo_core import Workspace
+        from neuroday_telemost import prepare, process_upcoming
+
+        with TemporaryDirectory() as directory:
+            workspace = Workspace(Path(directory) / "fixture.sqlite")
+            workspace.initialize(allow_fixtures=True)
+            prepare(workspace)
+            meetings = {
+                "free": event("free"),
+                "manual": event("manual", location="https://meet.google.com/abc-defg-hij"),
+                "foreign": event("foreign", organizer={"self": False}),
+                "old": event("old", start={"dateTime": "2026-12-01T10:00:00Z"},
+                             end={"dateTime": "2026-12-01T11:00:00Z"}),
+            }
+            self.transport.events.update(meetings)
+            self.transport.pages[(None, None)] = {"items": list(meetings.values()), "nextSyncToken": "first"}
+            create = Mock(return_value="https://telemost.yandex.ru/j/1234")
+            result = process_upcoming(workspace, 1, self.calendar, create_conference=create,
+                                      guard=lambda db: None, now=datetime.fromisoformat("2026-12-05T00:00:00Z"))
+            self.assertEqual(result, {"attached": 1, "already_has_link": 1})
+            create.assert_called_once()
+            self.assertEqual(len(self.transport.writes), 1)
+            self.assertEqual(self.transport.writes[0][-1]["send_updates"], "none")
+
     def test_synthetic_invitations_require_confirmation_and_do_not_repeat(self):
         target = "fixture-event"
         self.transport.events[target] = event(target)

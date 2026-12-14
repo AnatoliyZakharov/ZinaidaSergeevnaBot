@@ -72,7 +72,8 @@ async function loadAdminAnalytics() {
     view.setAttribute("aria-busy", "true");
     showNotice("Загружаем данные…", notice);
     try {
-      const report = await request(`/api/fixture/admin/analytics?days=${days}`, { csrf: true });
+      const path = state.adminAnalytics ? "/api/admin/analytics" : "/api/fixture/admin/analytics";
+      const report = await request(`${path}?days=${days}`, { csrf: true });
       if (!current() || version !== requestVersion) return;
       if (report.days !== days) throw new Error("Период отчёта изменился.");
       for (const [key, node] of Object.entries(counts)) node.textContent = count(report[key]);

@@ -34,6 +34,74 @@ class DemoTests(unittest.IsolatedAsyncioTestCase):
             headers["X-CSRF-Token"] = csrf
         return await self.client.request(method, path, json=data, headers=headers)
 
+    async def test_speechkit_uses_fixed_endpoint_and_bounds_response(self):
+        from unittest.mock import MagicMock, patch
+        from demo_core import Rejected
+        from neuroday_speechkit import ENDPOINT, SpeechKit
+
+        async def chunks(value):
+            yield value
+
+        client = MagicMock()
+        response = client.post.return_value.__aenter__.return_value
+        response.status = 200
+        response.content.iter_chunked.return_value = chunks(b'{"result":"hello"}')
+        transcribe = SpeechKit("synthetic-only-credential")
+        with patch("neuroday_speechkit.ClientSession") as factory:
+            factory.return_value.__aenter__.return_value = client
+            self.assertEqual(await transcribe(b"\x00\x00"), "hello")
+            args, kwargs = client.post.call_args
+            self.assertEqual(args, (ENDPOINT,))
+            self.assertFalse(kwargs["allow_redirects"])
+            self.assertFalse(factory.call_args.kwargs["trust_env"])
+            self.assertEqual(kwargs["params"]["sampleRateHertz"], "16000")
+            response.content.iter_chunked.return_value = chunks(b"a" * 8193)
+            with self.assertRaises(Rejected) as error:
+                await transcribe(b"\x00\x00")
+            self.assertEqual(error.exception.status, 502)
+
+    async def test_preview_voice_and_analytics_require_independent_account_dopusk(self):
+        import os
+        from unittest.mock import AsyncMock, patch
+
+        domain = "preview.example.test"
+        origin = "https://" + domain
+        voice = AsyncMock(return_value="Покажи задачи")
+        env = {
+            "NEURODAY_SPEECHKIT_APPROVED": "1",
+            "NEURODAY_SPEECHKIT_ACCOUNTS": "1",
+            "NEURODAY_SPEECHKIT_API_KEY": "synthetic-only-credential",
+            "NEURODAY_ANALYTICS_APPROVED": "1",
+            "NEURODAY_ANALYTICS_ACCOUNTS": "2",
+        }
+        with patch.dict(os.environ, env, clear=True), patch("saas_demo.SpeechKit", return_value=voice):
+            app = create_app(self.workspace, origin, private_preview=True)
+        async with TestClient(TestServer(app)) as client:
+            for account in (1, 2):
+                with self.workspace.connect(write=True) as db:
+                    token = self.workspace.issue_session(db, account)
+                headers = {"Host": domain, "Origin": origin, "Cookie": f"{COOKIE}={token}"}
+                session = await (await client.get("/api/session", headers=headers)).json()
+                self.assertEqual(bool(session.get("voicePcm")), account == 1)
+                self.assertEqual(bool(session.get("adminAnalytics")), account == 2)
+                headers["X-CSRF-Token"] = session["csrf"]
+                report = await client.get("/api/admin/analytics?days=7", headers=headers)
+                self.assertEqual(report.status, 200 if account == 2 else 403)
+                if account == 2:
+                    self.assertEqual((await report.json())["activeAccounts"], 2)
+                pcm = b"\x00" * 16000
+                denied = await client.post("/api/assistant/voice", headers={
+                    key: value for key, value in headers.items() if key != "X-CSRF-Token"
+                }, data=pcm)
+                self.assertEqual(denied.status, 403)
+                result = await client.post("/api/assistant/voice", headers=headers, data=pcm)
+                self.assertEqual(result.status, 200 if account == 1 else 403)
+                if account == 1:
+                    self.assertEqual((await result.json())["transcript"], "Покажи задачи")
+                    again = await client.post("/api/assistant/voice", headers=headers, data=pcm)
+                    self.assertEqual(again.status, 429)
+        voice.assert_awaited_once()
+
     async def test_domain_preview_provisioned_login_and_closed_entry_points(self):
         domain = "preview.example.test"
         origin = "https://" + domain

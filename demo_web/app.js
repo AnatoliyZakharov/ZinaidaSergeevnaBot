@@ -65,7 +65,8 @@ async function showSession(session) {
   }
   state.csrf = nextCsrf;
   if (typeof configureVoice === "function") configureVoice(session);
-  if (byId("analytics-tab")) byId("analytics-tab").hidden = !session.adminFixture;
+  state.adminAnalytics = Boolean(session.adminAnalytics);
+  if (byId("analytics-tab")) byId("analytics-tab").hidden = !(session.adminFixture || state.adminAnalytics);
   byId("link-screen").hidden = Boolean(session.linked);
   byId("workspace").hidden = !session.linked;
   byId("account").hidden = !session.linked;
@@ -166,7 +167,7 @@ function renderRows(items) {
 
 async function loadRows() {
   const version = ++state.loadVersion;
-  if (typeof loadWorkflowSection === "function" && ["schedule", "tasks", "protocols"].includes(state.section)) {
+  if (typeof loadWorkflowSection === "function" && ["schedule", "tasks", "assignments", "protocols"].includes(state.section)) {
     return loadWorkflowSection(state.section, version);
   }
   if (state.section === "schedule" && byId("calendar-view")) {
@@ -698,6 +699,7 @@ function setSection(section) {
   if (byId("show-birthdays-label")) byId("show-birthdays-label").hidden = section !== "schedule";
   const home = section === "home";
   const tasks = section === "tasks";
+  const assignments = section === "assignments";
   const settings = section === "settings";
   const integrations = section === "integrations";
   const contacts = section === "contacts";
@@ -717,6 +719,8 @@ function setSection(section) {
   if (calendar) calendar.hidden = section !== "schedule";
   if (byId("task-view")) {
     byId("task-view").hidden = !tasks;
+    byId("assignments-view").hidden = !assignments;
+    byId("assignments-tab").setAttribute("aria-pressed", String(assignments));
     byId("settings-view").hidden = !settings;
     byId("contacts-view").hidden = !contacts;
     byId("admin-view").hidden = !analytics;
@@ -728,10 +732,10 @@ function setSection(section) {
     byId("protocol-view").hidden = section !== "protocols";
     byId("protocol-navigation").hidden = section !== "protocols";
     byId("protocols-tab").setAttribute("aria-pressed", String(section === "protocols"));
-    byId("workspace-heading").textContent = home ? "Мой день" : tasks ? "Мои задачи" :
+    byId("workspace-heading").textContent = home ? "Мой день" : tasks ? "Мои задачи" : assignments ? "Мои поручения" :
       settings ? "Настройки" : integrations ? "Интеграции" : contacts ? "Контакты" : analytics ? "Аналитика" : section === "protocols" ? "Протоколы" : "Календарь";
   }
-  byId("records").hidden = home || settings || integrations || contacts || analytics || Boolean(calendar && ["schedule", "tasks", "protocols"].includes(section));
+  byId("records").hidden = home || settings || integrations || contacts || analytics || Boolean(calendar && ["schedule", "tasks", "assignments", "protocols"].includes(section));
   byId("detail-heading").textContent = tasks ? "Статус" : "Начало";
   byId("status-field").hidden = !tasks;
   showNotice("");

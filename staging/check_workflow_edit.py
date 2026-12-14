@@ -698,6 +698,31 @@ def check_calendar_regressions(browser, origin, mailbox):
     check_production_calendar(page, origin)
 
 
+def check_assignments_ui(browser, origin, mailbox):
+    page = sign_in(browser, origin, mailbox)
+    page.locator("#assignments-tab").click()
+    expect(page.locator("#workspace-heading")).to_have_text("Мои поручения")
+    page.get_by_role("button", name="Добавить поручение").click()
+    form = page.get_by_role("dialog", name="Новое поручение")
+    form.get_by_label("Название").fill("Проверить поставку")
+    form.get_by_label("Исполнитель").fill("Синтетический исполнитель")
+    form.get_by_label("Срок исполнения").fill("2026-12-20")
+    form.get_by_role("button", name="Сохранить").click()
+    row = page.locator("#assignment-rows tr").filter(has_text="Проверить поставку")
+    expect(row).to_contain_text("Синтетический исполнитель")
+    row.get_by_role("button", name="Редактировать").click()
+    form = page.get_by_role("dialog", name="Редактирование поручения")
+    form.get_by_label("Исполнитель").fill("Новый исполнитель")
+    form.get_by_role("button", name="Сохранить").click()
+    expect(row).to_contain_text("Новый исполнитель")
+    row.get_by_role("checkbox").check()
+    expect(row).to_contain_text("Выполнено")
+    page.reload()
+    page.locator("#assignments-tab").click()
+    expect(row).to_contain_text("Выполнено")
+    expect(row).to_contain_text("Новый исполнитель")
+
+
 def check_google_tasks_ui(browser, origin, mailbox):
     page = sign_in(browser, origin, mailbox)
     data = page.request.get(origin + "/api/workspace").json()
@@ -804,6 +829,7 @@ def main():
     run_synthetic(check)
     run_synthetic(check_calendar_regressions)
     run_synthetic(check_google_tasks_ui)
+    run_synthetic(check_assignments_ui)
     print("PASS time zones, integration statuses, OAuth feedback, filters, editor and production calendar")
 
 

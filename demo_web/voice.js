@@ -5,12 +5,33 @@ const voiceCaption = byId("assistant-speak-caption");
 const voiceStatus = byId("assistant-voice-status");
 const voiceTypes = ["audio/webm;codecs=opus", "audio/ogg;codecs=opus", "audio/mp4"];
 let voiceState;
+let voicePcm;
 
 function configureVoice(session) {
-  const available = Boolean(session.linked && session.voiceFixture && navigator.mediaDevices?.getUserMedia
+  voicePcm = Boolean(session.voicePcm && !session.voiceFixture);
+  const available = Boolean(session.linked && (session.voiceFixture || voicePcm && window.OfflineAudioContext)
+    && navigator.mediaDevices?.getUserMedia
     && window.MediaRecorder && voiceTypes.some(type => MediaRecorder.isTypeSupported(type)));
   voiceButton.disabled = !available;
   voiceButton.title = available ? "" : "Распознавание речи пока недоступно";
+}
+
+async function speechPcm(recording) {
+  const decoder = new OfflineAudioContext(1, 1, 16000);
+  const audio = await decoder.decodeAudioData(await recording.arrayBuffer());
+  if (!audio.length || audio.length > 144000) throw new Error();
+  const context = new OfflineAudioContext(1, audio.length, 16000);
+  const source = context.createBufferSource();
+  source.buffer = audio;
+  source.connect(context.destination);
+  source.start();
+  const samples = (await context.startRendering()).getChannelData(0);
+  const bytes = new DataView(new ArrayBuffer(samples.length * 2));
+  samples.forEach((value, index) => {
+    const sample = Math.max(-1, Math.min(1, value));
+    bytes.setInt16(index * 2, sample * (sample < 0 ? 32768 : 32767), true);
+  });
+  return new Blob([bytes], {type: "application/octet-stream"});
 }
 
 function cancelVoice() {
@@ -33,7 +54,7 @@ voiceButton.addEventListener("click", async () => {
     return;
   }
   if (voiceState || voiceButton.disabled || !state.csrf) return;
-  const active = { csrf: state.csrf };
+  const active = { csrf: state.csrf, pcm: voicePcm };
   voiceState = active;
   const current = () => voiceState === active && state.csrf === active.csrf;
   try {
@@ -63,11 +84,13 @@ voiceButton.addEventListener("click", async () => {
       try {
         const recording = new Blob(chunks, { type: mimeType.split(";")[0] });
         if (!recording.size || recording.size > 131072) throw new Error();
+        const audio = active.pcm ? await speechPcm(recording) : recording;
+        if (!current()) return;
         active.upload = new AbortController();
         active.uploadTimeout = setTimeout(() => active.upload.abort(), 15000);
-        const response = await fetch("/api/fixture/voice", {
+        const response = await fetch(active.pcm ? "/api/assistant/voice" : "/api/fixture/voice", {
           method: "POST", credentials: "same-origin", cache: "no-store",
-          headers: { "X-CSRF-Token": active.csrf }, body: recording, signal: active.upload.signal,
+          headers: { "X-CSRF-Token": active.csrf }, body: audio, signal: active.upload.signal,
         });
         if (!response.ok) throw new Error();
         const { transcript } = await response.json();

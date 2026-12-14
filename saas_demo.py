@@ -31,6 +31,7 @@ import neuroday_preferences
 import neuroday_contacts
 import neuroday_google_tasks
 import neuroday_task_ingest
+from neuroday_speechkit import PCM_LIMIT, SpeechKit
 from neuroday_integrations import CALLBACK, CALLBACK_COOKIES, STATE_TTL, Integrations, MissingRefreshToken, SubjectMismatch
 import production_calendar
 from demo_core import Rejected, SESSION_SECONDS, Workspace, digest
@@ -180,8 +181,23 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
         neuroday_task_ingest.prepare(workspace)
     if fixture_channels:
         neuroday_telegram_link.prepare(workspace)
+    voice_accounts = frozenset()
+    speechkit = None
+    if private_preview and os.environ.get("NEURODAY_SPEECHKIT_APPROVED") == "1":
+        account_list = os.environ.get("NEURODAY_SPEECHKIT_ACCOUNTS", "")
+        credential = os.environ.get("NEURODAY_SPEECHKIT_API_KEY", "")
+        if re.fullmatch(ID_RE + "(?:," + ID_RE + ")*", account_list) and credential:
+            voice_accounts = frozenset(map(int, account_list.split(",")))
+            speechkit = SpeechKit(credential)
+    voice_quota = defaultdict(deque)
     admin_fixture_accounts = frozenset(admin_fixture_accounts)
-    if admin_fixture_accounts:
+    analytics_accounts = frozenset()
+    analytics_allowed = os.environ.get("NEURODAY_ANALYTICS_ACCOUNTS", "")
+    if (private_preview and os.environ.get("NEURODAY_ANALYTICS_APPROVED") == "1"
+            and re.fullmatch(ID_RE + "(?:," + ID_RE + ")*", analytics_allowed)):
+        analytics_accounts = frozenset(map(int, analytics_allowed.split(",")))
+    collect_analytics = bool(admin_fixture_accounts or analytics_accounts)
+    if collect_analytics:
         neuroday_analytics.prepare(workspace)
     if calendar_fixture is not None:
         neuroday_calendar_projection.prepare(workspace)
@@ -286,10 +302,14 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
             result["assistant"] = demo_otp.assistant_profile(workspace, account)
             if voice_fixture is not None:
                 result["voiceFixture"] = True
-            if admin_fixture_accounts:
+            elif account in voice_accounts:
+                result["voicePcm"] = True
+            if collect_analytics:
                 neuroday_analytics.record(workspace, account, "user_active")
-                if account in admin_fixture_accounts:
-                    result["adminFixture"] = True
+            if account in admin_fixture_accounts:
+                result["adminFixture"] = True
+            if account in analytics_accounts:
+                result["adminAnalytics"] = True
         return web.json_response(result)
 
     async def start(request):
@@ -403,10 +423,16 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
         account, _, _ = authenticate(request, mutation=True)
         data = await body(request)
         zone = effective_preferences(request, account)["effectiveTimezone"]
+        def read_workspace(kind):
+            rows = demo_workflows.snapshot(workspace, account, display_timezone=zone)
+            if kind == "schedule":
+                add_calendar_projection(rows, account, zone, "day", {"view": "day"})
+                return rows["schedule"]
+            return visible_tasks(account, rows["tasks"])
+
         result = neuroday_commands.execute(workspace, account, data.get("command"), data.get("requestId"),
-                                           display_timezone=zone,
-                                           filter_tasks=lambda rows: visible_tasks(account, rows))
-        if admin_fixture_accounts and (result.get("created") or result.get("meeting")):
+                                           display_timezone=zone, workspace_reader=read_workspace)
+        if collect_analytics and (result.get("created") or result.get("meeting")):
             feature = "tasks_used" if result.get("created") else "calendar_used"
             neuroday_analytics.record_value(workspace, account, feature)
         return web.json_response(result)
@@ -424,9 +450,10 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
             neuroday_telegram_link.disconnect(workspace, account, session)
         return web.json_response(neuroday_telegram_link.status(workspace, account, session))
 
-    async def fixture_analytics(request):
+    async def analytics_report(request):
         account, _, _ = authenticate(request, mutation=True)
-        if account not in admin_fixture_accounts:
+        allowed = admin_fixture_accounts if request.path.startswith("/api/fixture/") else analytics_accounts
+        if account not in allowed:
             raise Rejected(403, "Недостаточно прав.")
         values = request.query.getall("days", [])
         if len(values) != 1 or values[0] not in {"1", "7", "30"}:
@@ -448,6 +475,31 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
         current, _, _ = authenticate(request, mutation=True)
         if current != account:
             raise Rejected(403, "Сессия изменилась.")
+        return web.json_response({"transcript": demo_workflows.text(transcript, maximum=200, required=True)})
+
+    async def speechkit_voice(request):
+        account, _, _ = authenticate(request, mutation=True)
+        if account not in voice_accounts:
+            raise Rejected(403, "Распознавание речи недоступно.")
+        size = request.content_length
+        if request.content_type != "application/octet-stream":
+            raise Rejected(415, "Ожидается звуковая запись PCM.")
+        if size is None or not 2 <= size <= PCM_LIMIT or size % 2:
+            raise Rejected(413, "Недопустимый размер звуковой записи.")
+        try:
+            recording = await asyncio.wait_for(request.content.readexactly(size), timeout=5)
+        except (TimeoutError, asyncio.IncompleteReadError):
+            raise Rejected(400, "Не удалось получить запись.") from None
+        authenticate(request, mutation=True)
+        now = time.monotonic()
+        recent = voice_quota[account]
+        while recent and recent[0] <= now - 3600:
+            recent.popleft()
+        if len(recent) >= 12 or recent and recent[-1] > now - 15:
+            raise Rejected(429, "Лимит распознавания исчерпан. Попробуйте позже.")
+        recent.append(now)
+        transcript = await speechkit(recording)
+        authenticate(request, mutation=True)
         return web.json_response({"transcript": demo_workflows.text(transcript, maximum=200, required=True)})
 
     async def fixture_calendar_command(request):
@@ -584,6 +636,10 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
                 for task in result["tasks"]
                 if task["id"] not in projected_ids or task["id"] in visible
             ]
+        add_calendar_projection(result, account, zone, view, options)
+        return web.json_response(result)
+
+    def add_calendar_projection(result, account, zone, view, options):
         bound_calendar = calendar_fixture.get(account) if calendar_fixture is not None else None
         if bound_calendar is not None and view != "none":
             result["schedule"].extend(neuroday_calendar_projection.items(
@@ -595,7 +651,6 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
             if result["calendarSync"] and view != "none":
                 result["schedule"].extend(integrations.calendar_items(account, zone, **options))
                 result["schedule"].sort(key=lambda item: item["starts_at"])
-        return web.json_response(result)
 
     async def workflow_command(request):
         data = await body(request)
@@ -617,7 +672,7 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
             if action != "create":
                 require_local_task(account, data.get("id"))
             item_id = demo_workflows.task(workspace, account, action, data)
-        if admin_fixture_accounts and action in {"meeting", "create"}:
+        if collect_analytics and action in {"meeting", "create"}:
             feature = "calendar_used" if action == "meeting" else "tasks_used"
             neuroday_analytics.record_value(workspace, account, feature)
         return web.json_response({"id": item_id})
@@ -775,8 +830,12 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
         app.router.add_get("/api/production-calendar", production_days)
         app.router.add_get("/api/calendar-settings", calendar_settings)
         app.router.add_post("/api/calendar-settings", calendar_settings)
+        if analytics_accounts:
+            app.router.add_get("/api/admin/analytics", analytics_report)
         if admin_fixture_accounts:
-            app.router.add_get("/api/fixture/admin/analytics", fixture_analytics)
+            app.router.add_get("/api/fixture/admin/analytics", analytics_report)
+        if speechkit is not None:
+            app.router.add_post("/api/assistant/voice", speechkit_voice)
         if voice_fixture is not None:
             app.router.add_post("/api/fixture/voice", fixture_voice)
         if fixture_channels:

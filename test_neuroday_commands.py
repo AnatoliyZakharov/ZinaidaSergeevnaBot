@@ -45,6 +45,45 @@ class SharedCommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("2026-12-06", execute(self.workspace, 1, "Покажи расписание", now=instant)["message"])
         self.assertEqual(demo_workflows.snapshot(self.workspace, 1), before)
 
+    def test_injected_web_reader_counts_only_the_requested_data(self):
+        calls = []
+
+        def reader(kind):
+            calls.append(kind)
+            return [{"status": "В работе"}, {"status": "В работе"}, {"status": "Выполнено"}]
+
+        before = demo_workflows.snapshot(self.workspace, 1)
+        result = execute(self.workspace, 1, "Покажи задачи", workspace_reader=reader)
+        self.assertEqual(result["message"], "Задач в работе: 2.")
+        self.assertEqual(calls, ["tasks"])
+        self.assertEqual(demo_workflows.snapshot(self.workspace, 1), before)
+        request_id = "00000000-0000-4000-8000-000000000002"
+        execute(self.workspace, 1, "Добавь задачу: Локальная", request_id, workspace_reader=reader)
+        self.assertEqual(calls, ["tasks"])
+
+    def test_injected_schedule_uses_canonical_all_day_and_overnight_bounds(self):
+        calls = []
+        rows = [
+            {"canonical_start": "2027-03-27T22:30:00Z", "canonical_end": "2027-03-27T23:15:00Z",
+             "starts_at": "2027-03-26T23:30", "ends_at": "2027-03-26T23:45"},
+            {"canonical_start": "2027-03-27T22:10:00Z", "canonical_end": "2027-03-27T23:00:00Z"},
+            {"canonical_start": "2027-03-28T22:00:00Z", "canonical_end": "2027-03-28T23:00:00Z"},
+            {"canonical_start": "2027-03-27", "canonical_end": "2027-03-29", "all_day": True},
+            {"canonical_start": "2027-03-27", "canonical_end": "2027-03-28", "all_day": True},
+            {"starts_at": "2027-03-27T23:30", "ends_at": "2027-03-28T00:15"},
+            {"starts_at": "2027-03-28T16:00"},
+        ]
+
+        def reader(kind):
+            calls.append(kind)
+            return rows
+
+        now = datetime(2027, 3, 28, 12, tzinfo=timezone.utc)
+        result = execute(self.workspace, 1, "Расписание на сегодня", now=now,
+                         display_timezone="Europe/Paris", workspace_reader=reader)
+        self.assertEqual(result["message"], "Встреч на 2027-03-28: 4.")
+        self.assertEqual(calls, ["schedule"])
+
     async def test_fixture_web_link_runs_commands_in_selected_workspace(self):
         from aiohttp.test_utils import TestClient, TestServer
         from saas_demo import COOKIE, create_app

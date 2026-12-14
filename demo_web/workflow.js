@@ -674,6 +674,31 @@ function renderTasks() {
   target.append(wrapper);
 }
 
+function assignmentEditor(item) {
+  const updating = Boolean(item);
+  dialog(updating ? "Редактирование поручения" : "Новое поручение", [
+    field("Название", "title", item?.title, "text", true),
+    field("Исполнитель", "assignee", item?.assignee, "text", !updating),
+    field("Поручитель", "assigner", item?.assigner || (updating ? "" : "Я")),
+    field("Срок исполнения", "due", item?.due, "date"),
+  ], [control("Сохранить", null, {submit: true})], data => sendWorkflow(updating ? "edit" : "create",
+    updating ? {...data, id: item.id, version: item.version} : {...data, visibility: "work"}));
+}
+
+function renderAssignments() {
+  const target = byId("assignment-rows");
+  const rows = (workflow.data?.tasks || [])
+    .filter(item => visibleSpace(item) && !item.googleTask
+      && (item.protocol || item.assignee || item.assigner && item.assigner !== "Я"))
+    .map(item => [statusCheck(item), item.title, item.assigner || "—", item.assignee || "—",
+      displayTaskDate(item.due), item.status, item.status === pendingStatus
+        ? control("Проверить", () => { setSection("tasks"); byId("task-view").querySelector('[data-task-tab="pending"]').click(); })
+        : taskIcon("edit", "Редактировать", () => assignmentEditor(item))]);
+  target.replaceChildren(rows.length
+    ? table(["Готово", "Поручение", "Поручитель", "Исполнитель", "Срок", "Статус", "Действия"], rows)
+    : element("p", "Подходящих поручений пока нет."));
+}
+
 function renderProtocols() {
   const target = byId("protocol-groups");
   if (target.querySelector("[data-editing]")) return;
@@ -734,6 +759,7 @@ async function loadWorkflowSection(section, version) {
       renderCalendar(data.schedule, data.birthdays, data.calendarTimezone);
     }
     else if (section === "tasks") renderTasks();
+    else if (section === "assignments") renderAssignments();
     else renderProtocols();
   } catch (error) {
     if (version !== state.loadVersion) return;
@@ -744,6 +770,8 @@ async function loadWorkflowSection(section, version) {
 
 byId("create-meeting").addEventListener("click", () => showMeetingEditor());
 byId("create-task").addEventListener("click", () => showTaskEditor());
+byId("assignments-tab").addEventListener("click", () => void setSection("assignments"));
+byId("assignment-create").addEventListener("click", () => assignmentEditor());
 byId("protocols-tab").addEventListener("click", () => { workflow.protocol = ""; void setSection("protocols"); });
 byId("include-completed").addEventListener("change", renderProtocols);
 for (const id of ["task-search", "task-source"]) {

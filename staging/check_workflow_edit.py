@@ -711,6 +711,12 @@ def check_google_tasks_ui(browser, origin, mailbox):
         "googleTask": {"list_id": "tasks", "list_title": "Синтетический список",
                        "notes": "Описание Google", "editable": False},
     })
+    data["tasks"].insert(0, {
+        "id": 1003, "version": 1, "title": "Подзадача Google", "due": "",
+        "status": "В работе", "source": "Google Tasks", "visibility": "personal",
+        "googleTask": {"list_id": "tasks", "list_title": "Синтетический список",
+                       "parent_id": 1001, "editable": False},
+    })
     page.route("**/api/workspace", lambda route: route.fulfill(json=data))
     sent = []
     def create(route):
@@ -723,6 +729,16 @@ def check_google_tasks_ui(browser, origin, mailbox):
     page.locator("#tasks-tab").click()
     page.locator('[data-task-tab="all"]').click()
     row = page.get_by_role("row").filter(has_text="Синтетическая задача Google")
+    expect(row.locator("xpath=following-sibling::tr[1]")).to_contain_text("Подзадача Google")
+    page.locator("#task-filters summary").click()
+    page.locator("#task-grouping").select_option("source")
+    expect(row.locator("xpath=following-sibling::tr[1]")).to_contain_text("Подзадача Google")
+    page.locator("#task-filters summary").click()
+    page.locator("#task-search").fill("Подзадача Google")
+    expect(row).to_have_count(0)
+    expect(page.get_by_role("row").filter(has_text="Подзадача Google")).to_be_visible()
+    page.locator("#task-search").clear()
+    page.locator("#task-filters summary").click()
     expect(row).to_contain_text("Описание Google")
     expect(row.get_by_role("checkbox")).to_be_disabled()
     expect(row.get_by_role("button", name="Удалить")).to_have_count(0)

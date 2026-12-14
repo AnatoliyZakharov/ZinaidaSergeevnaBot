@@ -620,20 +620,41 @@ function renderTasks() {
   const tomorrow = calendarShiftDate(today, 1);
   const sourceOrder = ["Google Tasks", "Telegram", "MYmeet", "Neuroday"];
   const titles = new Map(workflow.data.tasks.map(task => [task.id, task.title]));
-  for (const item of workflow.data.tasks) {
-    if (!visibleSpace(item) || source && item.source !== source
-        || listSelect.value && item.googleTask?.list_id !== listSelect.value
-        || !item.title.toLowerCase().includes(search)) continue;
-    if (workflow.tab === "current" && item.status !== "В работе"
-        || workflow.tab === "pending" && item.status !== pendingStatus
-        || workflow.tab === "undated" && (item.due || item.status !== "В работе")) continue;
+  const visible = workflow.data.tasks.filter(item =>
+    visibleSpace(item) && (!source || item.source === source)
+    && (!listSelect.value || item.googleTask?.list_id === listSelect.value)
+    && item.title.toLowerCase().includes(search)
+    && (workflow.tab !== "current" || item.status === "В работе")
+    && (workflow.tab !== "pending" || item.status === pendingStatus)
+    && (workflow.tab !== "undated" || !item.due && item.status === "В работе"));
+  const visibleById = new Map(visible.map(item => [item.id, item]));
+  const children = new Map();
+  for (const item of visible) {
+    const parent = visibleById.get(item.googleTask?.parent_id);
+    if (!parent?.googleTask || parent === item || parent.googleTask.list_id !== item.googleTask.list_id) continue;
+    if (!children.has(parent.id)) children.set(parent.id, []);
+    children.get(parent.id).push(item);
+  }
+  const nested = new Set([...children.values()].flat().map(item => item.id));
+  const rendered = new Set();
+  for (const item of [...visible.filter(item => !nested.has(item.id)), ...visible]) {
+    if (rendered.has(item.id)) continue;
     const rank = sourceOrder.indexOf(item.source);
     const [key, label] = bySource
       ? [(rank < 0 ? sourceOrder.length : rank) + ":" + item.source, item.source]
       : dueGroup(item.due, today, tomorrow);
     if (!groups.has(key)) groups.set(key, { label, rows: [] });
-    groups.get(key).rows.push([statusCheck(item), taskTitle(item, false, titles), displayTaskDate(item.due),
-      item.assigner || "—", item.source, taskActions(item)]);
+    const rows = groups.get(key).rows;
+    const pending = [item];
+    while (pending.length) {
+      const row = pending.pop();
+      if (rendered.has(row.id)) continue;
+      rendered.add(row.id);
+      rows.push([statusCheck(row), taskTitle(row, false, titles), displayTaskDate(row.due),
+        row.assigner || "—", row.source, taskActions(row)]);
+      const descendants = children.get(row.id) || [];
+      for (let index = descendants.length - 1; index >= 0; index--) pending.push(descendants[index]);
+    }
   }
   if (workflow.data.googleTasksCreate && workflow.data.googleTaskLists.length) {
     target.append(control("Создать в Google Tasks", showGoogleTaskEditor));

@@ -206,8 +206,11 @@ const eventTime = new Intl.DateTimeFormat("ru", { day: "numeric", month: "short"
 async function changeDayTask(item, checkbox) {
   checkbox.disabled = true;
   try {
-    await request("/api/tasks/" + item.id, { method: "PATCH", csrf: true,
-      data: { version: item.version, status: checkbox.checked ? "Выполнено" : "В работе" } });
+    const status = checkbox.checked ? "Выполнено" : "В работе";
+    if (item.googleTask) await sendGoogleTask({action: "patch", requestId: crypto.randomUUID(),
+      id: item.id, version: item.version, status});
+    else await request("/api/tasks/" + item.id, {method: "PATCH", csrf: true,
+      data: {version: item.version, status}});
   } catch (error) {
     showNotice(error.status === 409 ? "Поручение уже изменилось. Обновили список." : "Не удалось изменить поручение.");
   }
@@ -385,11 +388,12 @@ async function loadDay() {
   const version = ++state.dayVersion;
   try {
     const [calendar, tasks, birthdays = []] = byId("workspace-portrait")
-      ? await request("/api/workspace", {calendarView: "day"}).then(({ schedule, tasks, birthdays, calendarTimezone, calendarSync }) =>
-        [{ items: schedule.filter(visibleSpace), timezone: calendarTimezone, sync: calendarSync }, { items: tasks.filter(visibleSpace) }, birthdays])
+      ? await request("/api/workspace", {calendarView: "day"}).then(({ schedule, tasks, birthdays, calendarTimezone, calendarSync, googleTasksSync }) =>
+        [{ items: schedule.filter(visibleSpace), timezone: calendarTimezone, sync: calendarSync }, { items: tasks.filter(visibleSpace), sync: googleTasksSync }, birthdays])
       : await Promise.all([request("/api/schedule"), request("/api/tasks")]);
     if (version !== state.dayVersion) return;
     state.calendarSync = Boolean(calendar.sync);
+    state.googleTasksSync = Boolean(tasks.sync);
     state.calendarTimezone = calendar.timezone;
     const instant = new Date();
     const zone = calendar.timezone;
@@ -438,14 +442,15 @@ async function loadDay() {
     byId("day-events").replaceChildren(...events);
     byId("day-events-empty").hidden = events.length > 0;
     if (tableLayout) byId("day-events-columns").hidden = !events.length;
-    const taskRows = tasks.items.map((item) => {
+    const taskRows = tasks.items.filter(item => !item.googleTask ||
+      item.status === "В работе" && item.due && item.due <= localDate).map((item) => {
       const row = document.createElement("li");
       const label = document.createElement("label");
       const checkbox = document.createElement("input");
       checkbox.type = "checkbox";
       checkbox.setAttribute("aria-label", item.title);
       checkbox.checked = item.status === "Выполнено";
-      checkbox.disabled = ["Отменено", "Требует верификации"].includes(item.status);
+      checkbox.disabled = (item.googleTask && !item.googleTask.editable) || ["Отменено", "Требует верификации"].includes(item.status);
       checkbox.addEventListener("change", () => void changeDayTask(item, checkbox));
       if (tableLayout) return dayTableRow([checkbox, item.title, item.assigner || "—"]);
       const title = document.createElement("span");
@@ -674,10 +679,14 @@ for (const [id, delta] of [["calendar-today", 0], ["calendar-prev", -7], ["calen
 if (byId("calendar-grid")) {
   setInterval(() => {
     if (!state.csrf || document.hidden || document.querySelector("dialog[open]")) return;
+    if (state.section === "tasks") {
+      if (workflow.data?.googleTasksSync && !byId("task-groups").querySelector("[data-editing]")) void loadRows();
+      return;
+    }
     if (state.section !== "home" && state.section !== "schedule") return;
     const today = calendarDateKey(new Date(), state.calendarTimezone);
     const changedDay = today !== state.scheduleDate;
-    if (state.calendarSync || changedDay) refreshScheduleTimezone();
+    if (state.calendarSync || changedDay || state.section === "home" && state.googleTasksSync) refreshScheduleTimezone();
     else if (state.section === "schedule") updateCalendarTimeLine(byId("calendar-grid"));
   }, 60000);
 }
@@ -775,7 +784,8 @@ async function changeIntegration(id, action, feedback) {
       location.assign(target.href);
       return;
     }
-    const message = {check: "Доступ подтверждён.", sync: "Календарь обновлён.",
+    const message = {check: "Доступ подтверждён.",
+      sync: id === "google-tasks" ? "Задачи обновлены." : "Календарь обновлён.",
       disconnect: "Подключение в Neuroday отключено."}[action];
     await loadIntegrations({ id, action, message }, result);
   } catch (error) {
@@ -783,7 +793,9 @@ async function changeIntegration(id, action, feedback) {
     if (error.status === 401) {
       await integrationSessionExpired();
     } else if (action === "check" || action === "sync") {
-      const message = action === "sync" ? "Не удалось обновить календарь." : "Ошибка проверки доступа. Попробуйте ещё раз.";
+      const message = action === "sync"
+        ? (id === "google-tasks" ? error.message : "Не удалось обновить календарь.")
+        : "Ошибка проверки доступа. Попробуйте ещё раз.";
       await loadIntegrations({ id, action, message });
     } else {
       showNotice(action === "connect" ? "Ошибка подключения. Попробуйте ещё раз." :
@@ -825,7 +837,9 @@ function renderIntegrationCard(service, connection, result) {
     details.append(integrationElement("p", "integration-last-sync", message));
     if (connection?.syncFailed) {
       details.append(integrationElement("p", "integration-last-sync", lastSync
-        ? "Последнее обновление не удалось. Показаны сохранённые встречи."
+        ? (id === "google-calendar"
+          ? "Последнее обновление не удалось. Показаны сохранённые встречи."
+          : "Последнее обновление не удалось. Показаны сохранённые задачи.")
         : "Первая загрузка не удалась. Можно повторить обновление."));
     }
   }
@@ -844,7 +858,8 @@ function renderIntegrationCard(service, connection, result) {
   };
   if (status === "connected") {
     addAction("check", "Проверить доступ");
-    if (id === "google-calendar" && connection.syncEnabled) addAction("sync", "Обновить календарь");
+    if (connection.syncEnabled && id === "google-calendar") addAction("sync", "Обновить календарь");
+    if (connection.syncEnabled && id === "google-tasks") addAction("sync", "Обновить задачи");
   } else {
     addAction("connect", status === "reauth_required" ? "Подключить заново" : "Подключить",
       status !== "disconnected" && status !== "reauth_required");

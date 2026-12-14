@@ -95,7 +95,7 @@ class GoogleTransport:
 
 
 class Integrations:
-    def __init__(self, workspace, origin, *, transport=None, calendar_client=None, calendar_only=False):
+    def __init__(self, workspace, origin, *, transport=None, calendar_client=None, calendar_only=False, tasks_preview=True):
         self.workspace = workspace
         self.callback = origin + CALLBACK
         self.client_id = os.environ.get("NEURODAY_GOOGLE_CLIENT_ID")
@@ -104,15 +104,32 @@ class Integrations:
         approved = os.environ.get("NEURODAY_GOOGLE_OIDC_APPROVED") == "1"
         self.cipher = Fernet(key.encode()) if approved and self.client_id and self.client_secret and key else None
         self.transport = transport or GoogleTransport()
-        self.providers = frozenset({"google-calendar"} if calendar_only else GOOGLE)
+        self.tasks_requested = tasks_preview and os.environ.get("NEURODAY_GOOGLE_TASKS_SYNC_APPROVED") == "1"
         allowed = os.environ.get("NEURODAY_GOOGLE_CALENDAR_ACCOUNTS", "")
         self.calendar_accounts = (frozenset(map(int, allowed.split(",")))
                                   if calendar_only and re.fullmatch(r"[1-9][0-9]{0,17}(?:,[1-9][0-9]{0,17})*", allowed)
                                   else frozenset() if calendar_only else None)
         self.calendar_email = os.environ.get("NEURODAY_GOOGLE_CALENDAR_EMAIL", "").strip().lower() if calendar_only else None
-        self.tasks_sync_enabled = bool(self.cipher and "google-tasks" in self.providers
-                                       and os.environ.get("NEURODAY_GOOGLE_TASKS_SYNC_APPROVED") == "1")
-        self.tasks_sync_lock = asyncio.Lock()
+        tasks_allowed = os.environ.get("NEURODAY_GOOGLE_TASKS_ACCOUNTS", "")
+        self.tasks_accounts = (frozenset(map(int, tasks_allowed.split(",")))
+                              if re.fullmatch(r"[1-9][0-9]{0,17}(?:,[1-9][0-9]{0,17})*", tasks_allowed)
+                              else frozenset())
+        self.tasks_email = os.environ.get("NEURODAY_GOOGLE_TASKS_EMAIL", "").strip().lower()
+        self.tasks_sync_enabled = bool(self.cipher and self.tasks_requested and self.tasks_accounts
+                                       and re.fullmatch(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.-]+", self.tasks_email, re.ASCII))
+        self.providers = frozenset({"google-calendar"} if calendar_only and not self.tasks_sync_enabled else GOOGLE)
+        writable_lists = os.environ.get("NEURODAY_GOOGLE_TASKS_WRITE_LISTS", "").split(",")
+        self.tasks_write_lists = (frozenset(writable_lists)
+                                  if all(re.fullmatch(r"[A-Za-z0-9_=-]{1,255}", value) for value in writable_lists)
+                                  else frozenset())
+        self.tasks_write_enabled = bool(self.tasks_sync_enabled and self.tasks_write_lists
+                                        and os.environ.get("NEURODAY_GOOGLE_TASKS_WRITE_APPROVED") == "1")
+        self.tasks_update_enabled = (self.tasks_write_enabled
+                                     and os.environ.get("NEURODAY_GOOGLE_TASKS_CONDITIONAL_APPROVED") == "1")
+        self.tasks_pending = set()
+        self.tasks_sync_errors = set()
+        if self.tasks_sync_enabled:
+            neuroday_google_tasks.prepare(workspace)
         self.calendar_read_enabled = bool(self.cipher and os.environ.get("NEURODAY_GOOGLE_CALENDAR_READ_APPROVED") == "1")
         self.calendar_client = calendar_client
         self.calendar_pending = set()
@@ -137,13 +154,22 @@ class Integrations:
                 db.execute("ALTER TABLE web_google_connections ADD COLUMN subject BLOB")
             if "calendar_email" not in columns:
                 db.execute("ALTER TABLE web_google_connections ADD COLUMN calendar_email BLOB")
+            if "tasks_email" not in columns:
+                db.execute("ALTER TABLE web_google_connections ADD COLUMN tasks_email BLOB")
 
     def provider_available(self, provider, account):
+        if provider == "google-calendar" and self.tasks_requested and not self.calendar_read_enabled:
+            return False
+        if provider == "google-tasks" and self.tasks_requested:
+            return self.tasks_sync_enabled and account in self.tasks_accounts
         return bool(self.cipher and provider in self.providers and (
             provider != "google-calendar" or self.calendar_accounts is None or (
                 account in self.calendar_accounts and bool(re.fullmatch(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.-]+", self.calendar_email, re.ASCII)))))
 
     def scope_request(self, provider):
+        if provider == "google-tasks" and self.tasks_sync_enabled:
+            scope = "https://www.googleapis.com/auth/tasks" if self.tasks_write_enabled else GOOGLE[provider][0]
+            return f"openid email {scope}"
         identity = "openid email" if provider == "google-calendar" and self.calendar_email is not None else "openid"
         return f"{identity} {GOOGLE[provider][0]}"
 
@@ -164,19 +190,23 @@ class Integrations:
     def list(self, account):
         with self.workspace.connect() as db:
             rows = {row["provider"]: row for row in db.execute(
-                "SELECT provider,last_checked,last_sync,retry,subject IS NOT NULL AS verified FROM web_google_connections WHERE account=?", (account,))}
+                "SELECT provider,last_checked,last_sync,retry,tasks_email,subject IS NOT NULL AS verified FROM web_google_connections WHERE account=?", (account,))}
         results = []
         for provider in PROVIDERS:
             row = rows.get(provider)
             status = "not_configured"
             available = self.provider_available(provider, account)
+            identity_matches = (not row or provider != "google-tasks" or not self.tasks_sync_enabled
+                                or self._tasks_email_matches(row))
             if available:
-                status = "disconnected" if row is None else ("reauth_required" if row["retry"] or not row["verified"] else "connected")
+                reauth = row and (row["retry"] or not row["verified"] or not identity_matches)
+                status = "disconnected" if row is None else ("reauth_required" if reauth else "connected")
             results.append({"id": provider, "status": status,
-                            "syncFailed": provider == "google-calendar" and status == "connected"
-                            and account in self.calendar_sync_errors,
-                            "lastChecked": row["last_checked"] if available and row and row["verified"] else None,
-                            "lastSync": row["last_sync"] if available and row and row["verified"] else None,
+                            "syncFailed": status == "connected" and (
+                                provider == "google-calendar" and account in self.calendar_sync_errors
+                                or provider == "google-tasks" and account in self.tasks_sync_errors),
+                            "lastChecked": row["last_checked"] if available and row and row["verified"] and identity_matches else None,
+                            "lastSync": row["last_sync"] if available and row and row["verified"] and identity_matches else None,
                             "syncEnabled": (provider == "google-tasks" and self.tasks_sync_enabled)
                             or (provider == "google-calendar" and available and self.calendar_read_enabled)})
         return results
@@ -250,24 +280,29 @@ class Integrations:
                 raise SubjectMismatch()
             db.execute("DELETE FROM web_google_state WHERE state=?", (pending["state"],))
             db.execute("""INSERT INTO web_google_connections
-                          (account,provider,revision,refresh,last_checked,retry,subject,calendar_email)
-                          VALUES (?,?,?,?,?,0,?,?)
+                          (account,provider,revision,refresh,last_checked,retry,subject,calendar_email,tasks_email)
+                          VALUES (?,?,?,?,?,0,?,?,?)
                           ON CONFLICT(account,provider) DO UPDATE SET revision=excluded.revision,
                           refresh=excluded.refresh, last_checked=excluded.last_checked, retry=0,
-                          subject=excluded.subject,calendar_email=excluded.calendar_email,last_sync=NULL""",
+                          subject=excluded.subject,calendar_email=excluded.calendar_email,
+                          tasks_email=excluded.tasks_email,last_sync=NULL""",
                        (account, provider, secrets.token_hex(16), self.cipher.encrypt(refresh.encode()),
                         timestamp(), self.cipher.encrypt(subject.encode()),
                         self.cipher.encrypt(self.calendar_email.encode())
-                        if provider == "google-calendar" and self.calendar_email else None))
+                        if provider == "google-calendar" and self.calendar_email else None,
+                        self.cipher.encrypt(self.tasks_email.encode())
+                        if provider == "google-tasks" and self.tasks_sync_enabled else None))
 
     async def verified_subject(self, access, provider=None):
-        if provider == "google-calendar" and self.calendar_email is not None:
+        expected_email = (self.calendar_email if provider == "google-calendar"
+                          else self.tasks_email if provider == "google-tasks" and self.tasks_sync_enabled else None)
+        if expected_email is not None:
             identity = await self.transport.identity(access)
             email = identity.get("email") if isinstance(identity, dict) else None
-            if (not isinstance(email, str) or email.lower() != self.calendar_email
+            if (not isinstance(email, str) or email.lower() != expected_email
                     or identity.get("email_verified") is not True):
                 raise SubjectMismatch()
-            domain = self.calendar_email.rsplit("@", 1)[1]
+            domain = expected_email.rsplit("@", 1)[1]
             if domain != "gmail.com" and identity.get("hd") != domain:
                 raise SubjectMismatch()
             subject = identity.get("sub")
@@ -301,6 +336,9 @@ class Integrations:
         self.require_provider(provider, account)
         if provider == "google-calendar" and self.calendar_read_enabled:
             await self.sync_google_calendar(account, session)
+            return
+        if provider == "google-tasks" and self.tasks_sync_enabled:
+            await self.sync_google_tasks(account, session)
             return
         with self.workspace.connect() as db:
             row = db.execute("SELECT * FROM web_google_connections WHERE account=? AND provider=?",
@@ -452,67 +490,149 @@ class Integrations:
                     continue
             await asyncio.sleep(60)
 
-    async def sync_google_tasks(self, account):
+    async def sync_google_tasks(self, account, session=None):
+        if account in self.tasks_pending:
+            raise Rejected(409, "Google Tasks уже обновляется.")
+        self.tasks_pending.add(account)
+        try:
+            result = await self._sync_google_tasks(account, session)
+        except Rejected as exc:
+            if exc.status >= 500:
+                self.tasks_sync_errors.add(account)
+            raise
+        else:
+            self.tasks_sync_errors.discard(account)
+            return result
+        finally:
+            self.tasks_pending.discard(account)
+
+    async def _sync_google_tasks(self, account, session):
         """Read a full provider snapshot and atomically recheck the account binding before import."""
         provider = "google-tasks"
         self.require_provider(provider, account)
         if not self.tasks_sync_enabled:
             raise Rejected(503, "Импорт Google Tasks выключен.")
-        async with self.tasks_sync_lock:
+        with self.workspace.connect() as db:
+            row = db.execute("""SELECT revision,refresh,subject,tasks_email FROM web_google_connections
+                WHERE account=? AND provider=? AND subject IS NOT NULL AND retry=0""",
+                             (account, provider)).fetchone()
+        if row is None or not self._tasks_email_matches(row):
+            raise Rejected(409, "Сначала подключите Google Tasks.")
+        try:
+            payload = await self.exchange({"grant_type": "refresh_token",
+                                           "refresh_token": self.decrypt(row["refresh"])})
+            if "scope" in payload and not self.grants_match(provider, payload["scope"]):
+                raise Rejected(409, "Разрешения Google изменились.")
+            access = self.token(payload, "access_token")
+            subject = await self.verified_subject(access, provider)
+            if subject != self.decrypt(row["subject"]):
+                raise SubjectMismatch()
+            items, lists = await complete_snapshot(self.transport, access, with_lists=True)
+        except Rejected as exc:
+            if exc.status == 409:
+                with self.workspace.connect(write=True) as db:
+                    db.execute("""UPDATE web_google_connections SET retry=1,revision=?
+                        WHERE account=? AND provider=? AND revision=?""",
+                               (secrets.token_hex(16), account, provider, row["revision"]))
+            raise
+
+        def guard(db):
+            if not self._tasks_current(db, account, row["revision"], session):
+                raise Rejected(409, "Подключение Google Tasks изменилось.")
+            replacement = (self.cipher.encrypt(self.token(payload, "refresh_token").encode())
+                           if "refresh_token" in payload else None)
+            db.execute("""UPDATE web_google_connections SET refresh=COALESCE(?,refresh),
+                revision=?,last_sync=? WHERE account=? AND provider=?""",
+                       (replacement, secrets.token_hex(16), timestamp(), account, provider))
+
+        return neuroday_google_tasks.project(self.workspace, account, subject, items, complete=True, guard=guard, lists=lists)
+
+    @staticmethod
+    def _tasks_current(db, account, revision, session):
+        binding = db.execute("""SELECT 1 FROM web_google_connections
+            WHERE account=? AND provider='google-tasks' AND revision=? AND retry=0""",
+                             (account, revision)).fetchone()
+        return binding is not None and (session is None or db.execute("""SELECT 1 FROM sessions
+            WHERE token=? AND account=? AND expires>?""",
+            (digest(session), account, int(time.time()))).fetchone() is not None)
+
+    def _tasks_email_matches(self, row):
+        return bool(row["tasks_email"] and self.decrypt(row["tasks_email"]) == self.tasks_email)
+
+    def google_task_view(self, account):
+        subject, connected, writable = None, False, False
+        if self.tasks_sync_enabled and self.provider_available("google-tasks", account):
             with self.workspace.connect() as db:
-                row = db.execute("""SELECT revision,refresh,subject FROM web_google_connections
+                row = db.execute("""SELECT subject,retry,tasks_email FROM web_google_connections
+                    WHERE account=? AND provider='google-tasks' AND subject IS NOT NULL""",
+                                 (account,)).fetchone()
+            if row and self._tasks_email_matches(row) and not row["retry"]:
+                subject, connected, writable = self.decrypt(row["subject"]), True, True
+        return {**neuroday_google_tasks.view(self.workspace, account, verified_subject=subject),
+                "connected": connected, "writable": writable}
+
+    async def write_google_task(self, account, session, operation):
+        from neuroday_tasks_sync import TasksMutationTransport, mutate
+
+        provider = "google-tasks"
+        self.require_provider(provider, account)
+        if not self.tasks_write_enabled:
+            raise Rejected(403, "Запись в Google Tasks выключена.")
+        if account in self.tasks_pending:
+            raise Rejected(409, "Google Tasks уже обновляется.")
+        self.tasks_pending.add(account)
+        try:
+            with self.workspace.connect() as db:
+                row = db.execute("""SELECT revision,refresh,subject,tasks_email FROM web_google_connections
                     WHERE account=? AND provider=? AND subject IS NOT NULL AND retry=0""",
                                  (account, provider)).fetchone()
-            if row is None:
+            if row is None or not self._tasks_email_matches(row):
                 raise Rejected(409, "Сначала подключите Google Tasks.")
-            try:
-                payload = await self.exchange({"grant_type": "refresh_token",
-                                               "refresh_token": self.decrypt(row["refresh"])})
-                if "scope" in payload and set(str(payload["scope"]).split()) != google_scopes(provider):
-                    raise Rejected(409, "Разрешения Google изменились.")
-                access = self.token(payload, "access_token")
-                subject = await self.verified_subject(access)
-                if subject != self.decrypt(row["subject"]):
-                    raise SubjectMismatch()
-                items = await complete_snapshot(self.transport, access)
-            except Rejected as exc:
-                if exc.status == 409:
-                    with self.workspace.connect(write=True) as db:
-                        db.execute("""UPDATE web_google_connections SET retry=1,revision=?
-                            WHERE account=? AND provider=? AND revision=?""",
-                                   (secrets.token_hex(16), account, provider, row["revision"]))
-                raise
+            payload = await self.exchange({"grant_type": "refresh_token",
+                                           "refresh_token": self.decrypt(row["refresh"])})
+            if "scope" in payload and not self.grants_match(provider, payload["scope"]):
+                raise Rejected(409, "Разрешения Google изменились. Подключите сервис повторно.")
+            access = self.token(payload, "access_token")
+            subject = await self.verified_subject(access, provider)
+            if subject != self.decrypt(row["subject"]):
+                raise SubjectMismatch()
 
             def guard(db):
-                current = db.execute("""SELECT 1 FROM web_google_connections
-                    WHERE account=? AND provider=? AND revision=? AND retry=0""",
-                                     (account, provider, row["revision"])).fetchone()
-                if current is None:
-                    raise Rejected(409, "Подключение Google Tasks изменилось.")
-                replacement = (self.cipher.encrypt(self.token(payload, "refresh_token").encode())
-                               if "refresh_token" in payload else None)
-                db.execute("""UPDATE web_google_connections SET refresh=COALESCE(?,refresh),
-                    revision=?,last_sync=? WHERE account=? AND provider=?""",
-                           (replacement, secrets.token_hex(16), timestamp(), account, provider))
+                if not self._tasks_current(db, account, row["revision"], session):
+                    raise Rejected(409, "Сессия или подключение Google Tasks изменились.")
 
-            return neuroday_google_tasks.project(self.workspace, account, subject, items, complete=True, guard=guard)
+            if "refresh_token" in payload:
+                with self.workspace.connect(write=True) as db:
+                    guard(db)
+                    db.execute("UPDATE web_google_connections SET refresh=? WHERE account=? AND provider=?",
+                               (self.cipher.encrypt(self.token(payload, "refresh_token").encode()), account, provider))
+            return await mutate(self.workspace, account, subject, operation,
+                                transport=TasksMutationTransport(), token=access, allowed=True, guard=guard,
+                                conditional_supported=self.tasks_update_enabled,
+                                allowed_lists=self.tasks_write_lists)
+        finally:
+            self.tasks_pending.discard(account)
 
     async def run_google_tasks_sync(self):
-        neuroday_google_tasks.prepare(self.workspace)
         while True:
+            cutoff = int(time.time()) - 900
             with self.workspace.connect() as db:
                 accounts = [row[0] for row in db.execute("""SELECT account FROM web_google_connections
-                    WHERE provider='google-tasks' AND subject IS NOT NULL AND retry=0""")]
+                    WHERE provider='google-tasks' AND subject IS NOT NULL AND retry=0
+                    AND (last_sync IS NULL OR CAST(strftime('%s', last_sync) AS INTEGER) <= ?)
+                    ORDER BY last_sync, account""", (cutoff,))]
             for account in accounts:
                 try:
                     await self.sync_google_tasks(account)
                 except Rejected:
                     # Do not log account identifiers, credentials or provider data.
                     continue
-            await asyncio.sleep(900)
+            await asyncio.sleep(60)
 
     def disconnect(self, account, provider):
         self.require_provider(provider, account)
+        if provider == "google-tasks":
+            self.tasks_sync_errors.discard(account)
         if provider == "google-calendar":
             self.calendar_sync_errors.discard(account)
         with self.workspace.connect(write=True) as db:

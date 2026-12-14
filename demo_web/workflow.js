@@ -255,6 +255,67 @@ function showTaskEditor() {
     due: data.due, visibility: data.personal === "on" ? "personal" : "work" }));
 }
 
+function showGoogleTaskEditor() {
+  const requestId = crypto.randomUUID();
+  const lists = workflow.data.googleTaskCreateLists;
+  const listSelect = element("select");
+  listSelect.name = "listId";
+  listSelect.required = true;
+  for (const list of lists) {
+    const option = element("option", list.title);
+    option.value = list.id;
+    listSelect.append(option);
+  }
+  const listLabel = element("label", "Список Google Tasks");
+  listLabel.className = "field";
+  listLabel.append(listSelect);
+  const parentSelect = element("select");
+  parentSelect.name = "parentId";
+  const parentLabel = element("label", "Родительская задача");
+  parentLabel.className = "field";
+  parentLabel.append(parentSelect);
+  const tasks = workflow.data.tasks;
+  const showParents = () => {
+    parentSelect.replaceChildren(element("option", "Без родительской задачи"));
+    parentSelect.options[0].value = "";
+    for (const task of tasks) {
+      if (task.googleTask?.list_id !== listSelect.value
+          || task.googleTask.assigned || task.status === "Отменено") continue;
+      const option = element("option", task.title);
+      option.value = task.id;
+      parentSelect.append(option);
+    }
+  };
+  listSelect.addEventListener("change", showParents);
+  showParents();
+  dialog("Создание задачи в Google Tasks", [listLabel, parentLabel,
+    field("Название", "title", "", "text", true), field("Описание", "notes", "", "textarea"),
+    field("Срок исполнения", "due", "", "date")], [control("Создать в Google Tasks", null, {submit: true})],
+    ({parentId, ...data}) => request("/api/integrations/google-tasks/task", {
+      method: "POST", csrf: true,
+      data: {...data, action: "create", requestId, ...(parentId ? {parentId: Number(parentId)} : {})},
+    }));
+}
+
+function sendGoogleTask(operation) {
+  return request("/api/integrations/google-tasks/task", {
+    method: "POST", csrf: true, data: operation,
+  });
+}
+
+function editGoogleTask(item) {
+  const requestId = crypto.randomUUID();
+  const original = {title: item.title, notes: item.googleTask.notes || "", due: item.due || ""};
+  dialog("Редактирование задачи Google Tasks", [field("Название", "title", original.title, "text", true),
+    field("Описание", "notes", original.notes, "textarea"),
+    field("Срок исполнения", "due", original.due, "date")], [control("Сохранить", null, {submit: true})],
+    data => {
+      const changes = Object.entries(data).filter(([name, value]) => value !== original[name]);
+      if (changes.length) return sendGoogleTask({...Object.fromEntries(changes),
+        action: "patch", requestId, id: item.id, version: item.version});
+    });
+}
+
 function taskIcon(action, label, callback) {
   const button = control("", callback);
   button.classList.add("task-icon");
@@ -408,8 +469,20 @@ function editTaskRow(row, item, { protocol = false, titleOnly = false } = {}) {
   title.focus();
 }
 
-function taskTitle(item, protocol = false) {
+function taskTitle(item, protocol = false, parentTitles) {
   const title = element("span", item.title);
+  if (item.googleTask) {
+    const detail = element("small", [item.googleTask.list_title, item.googleTask.notes].filter(Boolean).join(" · "));
+    const parent = parentTitles?.get(item.googleTask.parent_id);
+    if (parent) {
+      title.prepend(document.createTextNode("↳ "));
+      title.title = "Подзадача: " + parent;
+    }
+    const summary = element("div");
+    summary.append(title);
+    if (detail.textContent) summary.append(element("br"), detail);
+    return summary;
+  }
   title.addEventListener("dblclick", () => editTaskRow(title.closest("tr"), item, { protocol, titleOnly: true }));
   return title;
 }
@@ -417,6 +490,10 @@ function taskTitle(item, protocol = false) {
 function taskActions(item, protocol = false) {
   const actions = element("div");
   actions.className = "row-actions";
+  if (item.googleTask) {
+    if (item.googleTask.editable) actions.append(taskIcon("edit", "Редактировать", () => editGoogleTask(item)));
+    return actions;
+  }
   const label = !protocol && item.status === pendingStatus ? "Проверить" : "Редактировать";
   actions.append(taskIcon("edit", label, () => editTaskRow(actions.closest("tr"), item, { protocol })));
   if (!protocol) actions.append(taskIcon("delete", "Удалить", () => deleteTask(item)));
@@ -432,8 +509,10 @@ function deleteTask(item) {
 async function changeTaskStatus(item, checkbox) {
   checkbox.disabled = true;
   try {
-    await sendWorkflow("status", { id: item.id, version: item.version,
-      status: checkbox.checked ? doneStatus : "В работе" });
+    const status = checkbox.checked ? doneStatus : "В работе";
+    if (item.googleTask) await sendGoogleTask({action: "patch", requestId: crypto.randomUUID(),
+      id: item.id, version: item.version, status});
+    else await sendWorkflow("status", {id: item.id, version: item.version, status});
     await loadRows();
   } catch (error) {
     checkbox.checked = !checkbox.checked;
@@ -447,7 +526,7 @@ function statusCheck(item) {
   checkbox.type = "checkbox";
   checkbox.setAttribute("aria-label", "Выполнено: " + item.title);
   checkbox.checked = item.status === doneStatus;
-  checkbox.disabled = item.status === pendingStatus || item.status === "Отменено";
+  checkbox.disabled = (item.googleTask && !item.googleTask.editable) || item.status === pendingStatus || item.status === "Отменено";
   checkbox.addEventListener("change", () => void changeTaskStatus(item, checkbox));
   return checkbox;
 }
@@ -524,23 +603,61 @@ function renderTasks() {
   if (!workflow.data) return;
   const search = byId("task-search").value.trim().toLowerCase();
   const source = byId("task-source").value;
+  const listSelect = byId("google-task-list");
+  const selectedList = listSelect.value;
+  const lists = workflow.data.googleTaskLists || [];
+  listSelect.replaceChildren(element("option", "Все списки"), ...lists.map(list => {
+    const option = element("option", list.title);
+    option.value = list.id;
+    return option;
+  }));
+  listSelect.options[0].value = "";
+  listSelect.value = lists.some(list => list.id === selectedList) ? selectedList : "";
+  byId("google-task-list-field").hidden = !lists.length;
   const groups = new Map();
   const bySource = byId("task-grouping").value === "source";
   const today = calendarDateKey(new Date(), calendarActiveZone());
   const tomorrow = calendarShiftDate(today, 1);
   const sourceOrder = ["Google Tasks", "Telegram", "MYmeet", "Neuroday"];
-  for (const item of workflow.data.tasks) {
-    if (!visibleSpace(item) || source && item.source !== source || !item.title.toLowerCase().includes(search)) continue;
-    if (workflow.tab === "current" && item.status !== "В работе"
-        || workflow.tab === "pending" && item.status !== pendingStatus
-        || workflow.tab === "undated" && (item.due || item.status !== "В работе")) continue;
+  const titles = new Map(workflow.data.tasks.map(task => [task.id, task.title]));
+  const visible = workflow.data.tasks.filter(item =>
+    visibleSpace(item) && (!source || item.source === source)
+    && (!listSelect.value || item.googleTask?.list_id === listSelect.value)
+    && item.title.toLowerCase().includes(search)
+    && (workflow.tab !== "current" || item.status === "В работе")
+    && (workflow.tab !== "pending" || item.status === pendingStatus)
+    && (workflow.tab !== "undated" || !item.due && item.status === "В работе"));
+  const visibleById = new Map(visible.map(item => [item.id, item]));
+  const children = new Map();
+  for (const item of visible) {
+    const parent = visibleById.get(item.googleTask?.parent_id);
+    if (!parent?.googleTask || parent === item || parent.googleTask.list_id !== item.googleTask.list_id) continue;
+    if (!children.has(parent.id)) children.set(parent.id, []);
+    children.get(parent.id).push(item);
+  }
+  const nested = new Set([...children.values()].flat().map(item => item.id));
+  const rendered = new Set();
+  for (const item of [...visible.filter(item => !nested.has(item.id)), ...visible]) {
+    if (rendered.has(item.id)) continue;
     const rank = sourceOrder.indexOf(item.source);
     const [key, label] = bySource
       ? [(rank < 0 ? sourceOrder.length : rank) + ":" + item.source, item.source]
       : dueGroup(item.due, today, tomorrow);
     if (!groups.has(key)) groups.set(key, { label, rows: [] });
-    groups.get(key).rows.push([statusCheck(item), taskTitle(item), displayTaskDate(item.due),
-      item.assigner || "—", item.source, taskActions(item)]);
+    const rows = groups.get(key).rows;
+    const pending = [item];
+    while (pending.length) {
+      const row = pending.pop();
+      if (rendered.has(row.id)) continue;
+      rendered.add(row.id);
+      rows.push([statusCheck(row), taskTitle(row, false, titles), displayTaskDate(row.due),
+        row.assigner || "—", row.source, taskActions(row)]);
+      const descendants = children.get(row.id) || [];
+      for (let index = descendants.length - 1; index >= 0; index--) pending.push(descendants[index]);
+    }
+  }
+  if (workflow.data.googleTasksCreate && workflow.data.googleTaskLists.length) {
+    target.append(control("Создать в Google Tasks", showGoogleTaskEditor));
   }
   if (!groups.size) {
     target.append(element("p", "Подходящих задач пока нет."));
@@ -632,6 +749,11 @@ byId("include-completed").addEventListener("change", renderProtocols);
 for (const id of ["task-search", "task-source"]) {
   byId(id).addEventListener("input", renderTasks);
 }
+byId("google-task-list").addEventListener("change", () => {
+  byId("task-filters").open = false;
+  byId("task-filters").querySelector("summary").focus();
+  renderTasks();
+});
 byId("task-grouping").addEventListener("change", () => {
   byId("task-grouping-label").textContent = byId("task-grouping").value === "source"
     ? "Группировка: по источнику" : "По срокам";

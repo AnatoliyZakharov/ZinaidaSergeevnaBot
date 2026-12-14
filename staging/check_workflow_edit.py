@@ -698,6 +698,68 @@ def check_calendar_regressions(browser, origin, mailbox):
     check_production_calendar(page, origin)
 
 
+def check_google_tasks_ui(browser, origin, mailbox):
+    page = sign_in(browser, origin, mailbox)
+    data = page.request.get(origin + "/api/workspace").json()
+    data.update(googleTasksSync=True, googleTasksCreate=True,
+                googleTaskLists=[{"id": "tasks", "title": "Синтетический список"},
+                                 {"id": "empty", "title": "Пустой список"}])
+    data["googleTaskCreateLists"] = data["googleTaskLists"]
+    data["tasks"].append({
+        "id": 1001, "version": 1, "title": "Синтетическая задача Google", "due": "2026-04-20",
+        "status": "В работе", "source": "Google Tasks", "visibility": "personal",
+        "googleTask": {"list_id": "tasks", "list_title": "Синтетический список",
+                       "notes": "Описание Google", "editable": False},
+    })
+    data["tasks"].insert(0, {
+        "id": 1003, "version": 1, "title": "Подзадача Google", "due": "",
+        "status": "В работе", "source": "Google Tasks", "visibility": "personal",
+        "googleTask": {"list_id": "tasks", "list_title": "Синтетический список",
+                       "parent_id": 1001, "editable": False},
+    })
+    page.route("**/api/workspace", lambda route: route.fulfill(json=data))
+    sent = []
+    def create(route):
+        sent.append(route.request.post_data_json)
+        route.fulfill(json={"id": 1002, "replay": False})
+    page.route("**/api/integrations/google-tasks/task", create)
+    page.clock.set_fixed_time(datetime(2026, 4, 21, 12, tzinfo=timezone.utc))
+    page.locator("#home-tab").click()
+    expect(page.locator("#day-tasks")).to_contain_text("Синтетическая задача Google")
+    page.locator("#tasks-tab").click()
+    page.locator('[data-task-tab="all"]').click()
+    row = page.get_by_role("row").filter(has_text="Синтетическая задача Google")
+    expect(row.locator("xpath=following-sibling::tr[1]")).to_contain_text("Подзадача Google")
+    page.locator("#task-filters summary").click()
+    page.locator("#task-grouping").select_option("source")
+    expect(row.locator("xpath=following-sibling::tr[1]")).to_contain_text("Подзадача Google")
+    page.locator("#task-filters summary").click()
+    page.locator("#task-search").fill("Подзадача Google")
+    expect(row).to_have_count(0)
+    expect(page.get_by_role("row").filter(has_text="Подзадача Google")).to_be_visible()
+    page.locator("#task-search").clear()
+    page.locator("#task-filters summary").click()
+    expect(row).to_contain_text("Описание Google")
+    expect(row.get_by_role("checkbox")).to_be_disabled()
+    expect(row.get_by_role("button", name="Удалить")).to_have_count(0)
+    page.locator("#task-filters summary").click()
+    page.locator("#google-task-list").select_option("empty")
+    expect(row).to_have_count(0)
+    page.locator("#task-filters summary").click()
+    page.locator("#google-task-list").select_option("tasks")
+    expect(row).to_be_visible()
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.get_by_role("button", name="Создать в Google Tasks", exact=True).click()
+    form = page.get_by_role("dialog", name="Создание задачи в Google Tasks")
+    form.locator('[name="listId"]').select_option("tasks")
+    form.get_by_label("Название").fill("Тестовая задача")
+    form.locator('[name="parentId"]').select_option("1001")
+    form.get_by_role("button", name="Создать в Google Tasks").click()
+    expect(form).to_be_hidden()
+    assert len(sent) == 1 and sent[0]["parentId"] == 1001 and sent[0]["listId"] == "tasks"
+    assert sent[0]["action"] == "create" and sent[0]["requestId"]
+
+
 def run_synthetic(check_scenario):
     repo = Path(__file__).resolve().parent.parent
     with tempfile.TemporaryDirectory() as directory, socket.socket() as listener:
@@ -741,6 +803,7 @@ def main():
     run_synthetic(check_integration_regressions)
     run_synthetic(check)
     run_synthetic(check_calendar_regressions)
+    run_synthetic(check_google_tasks_ui)
     print("PASS time zones, integration statuses, OAuth feedback, filters, editor and production calendar")
 
 

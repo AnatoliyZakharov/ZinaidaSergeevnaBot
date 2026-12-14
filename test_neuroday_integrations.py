@@ -38,6 +38,10 @@ class FakeGoogle:
     async def subject(self, token):
         return self.subject_value
 
+    async def identity(self, token):
+        return {"sub": self.subject_value, "email": "tasks@example.test",
+                "email_verified": True, "hd": "example.test"}
+
     async def check_access(self, url, token):
         if self.on_check:
             self.on_check()
@@ -286,6 +290,7 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
             db.execute("ALTER TABLE web_google_connections DROP COLUMN subject")
             db.execute("ALTER TABLE web_google_connections DROP COLUMN last_sync")
             db.execute("ALTER TABLE web_google_connections DROP COLUMN calendar_email")
+            db.execute("ALTER TABLE web_google_connections DROP COLUMN tasks_email")
             db.execute("INSERT INTO web_google_connections VALUES (?,?,?,?,?,0)",
                        (1, PROVIDER, "old-revision", b"old-encrypted-token", "old-check"))
         with patch.dict(os.environ, self.env, clear=True):
@@ -327,6 +332,19 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(error.exception.status, 409)
             self.assertNotIn(marker, str(error.exception))
 
+    def test_tasks_preview_does_not_expose_calendar_connect(self):
+        env = {**self.env, "NEURODAY_GOOGLE_TASKS_SYNC_APPROVED": "1",
+               "NEURODAY_GOOGLE_TASKS_ACCOUNTS": "1", "NEURODAY_GOOGLE_TASKS_EMAIL": "tasks@example.test"}
+        with patch.dict(os.environ, env, clear=True):
+            integrations = Integrations(self.workspace, ORIGIN, transport=self.google)
+        self.assertTrue(integrations.provider_available("google-tasks", 1))
+        self.assertFalse(integrations.provider_available("google-tasks", 2))
+        self.assertFalse(integrations.provider_available("google-calendar", 1))
+        with self.assertRaises(Rejected):
+            integrations.start(1, "google-calendar", self.session)
+        self.assertEqual(integrations.scope_request("google-tasks"),
+                         "openid email https://www.googleapis.com/auth/tasks.readonly")
+
     async def test_complete_tasks_import_is_gated_and_disconnect_blocks_commit(self):
         import demo_workflows
         import neuroday_google_tasks
@@ -337,9 +355,13 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
             await self.integration.sync_google_tasks(1)
         self.assertEqual(disabled.exception.status, 503)
 
-        env = {**self.env, "NEURODAY_GOOGLE_TASKS_SYNC_APPROVED": "1"}
+        env = {**self.env, "NEURODAY_GOOGLE_TASKS_SYNC_APPROVED": "1",
+               "NEURODAY_GOOGLE_TASKS_ACCOUNTS": "1", "NEURODAY_GOOGLE_TASKS_EMAIL": "tasks@example.test"}
+        self.google.scope += " email"
         with patch.dict(os.environ, env, clear=True):
             self.integration = Integrations(self.workspace, ORIGIN, transport=self.google)
+        params, proof = self.begin(identity_scope="openid email")
+        await self.integration.finish(proof, params["state"][0], "code")
         demo_workflows.prepare(self.workspace)
         neuroday_google_tasks.prepare(self.workspace)
 
@@ -354,7 +376,7 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["created"], 1)
         self.assertIsNotNone(self.integration.list(1)[1]["lastSync"])
         before = demo_workflows.snapshot(self.workspace, 1)
-        self.assertEqual(self.integration.list(2)[1]["status"], "disconnected")
+        self.assertEqual(self.integration.list(2)[1]["status"], "not_configured")
         status_before = self.integration.list(1)
 
         async def incomplete(endpoint, **kwargs):
@@ -369,7 +391,10 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(Rejected):
             await self.integration.sync_google_tasks(1)
         self.assertEqual(demo_workflows.snapshot(self.workspace, 1), before)
-        self.assertEqual(self.integration.list(1), status_before)
+        after_failure = self.integration.list(1)
+        self.assertTrue(after_failure[1]["syncFailed"])
+        after_failure[1]["syncFailed"] = False
+        self.assertEqual(after_failure, status_before)
 
         async def disconnected(endpoint, **kwargs):
             if endpoint.endswith("/tasks"):
@@ -384,9 +409,13 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
     async def test_background_revocation_requires_reauthorization_but_outage_does_not(self):
         params, proof = self.begin()
         await self.integration.finish(proof, params["state"][0], "code")
-        env = {**self.env, "NEURODAY_GOOGLE_TASKS_SYNC_APPROVED": "1"}
+        env = {**self.env, "NEURODAY_GOOGLE_TASKS_SYNC_APPROVED": "1",
+               "NEURODAY_GOOGLE_TASKS_ACCOUNTS": "1", "NEURODAY_GOOGLE_TASKS_EMAIL": "tasks@example.test"}
+        self.google.scope += " email"
         with patch.dict(os.environ, env, clear=True):
             self.integration = Integrations(self.workspace, ORIGIN, transport=self.google)
+        params, proof = self.begin(identity_scope="openid email")
+        await self.integration.finish(proof, params["state"][0], "code")
         self.google.error = Rejected(502, "Fixture outage")
         with self.assertRaises(Rejected):
             await self.integration.sync_google_tasks(1)

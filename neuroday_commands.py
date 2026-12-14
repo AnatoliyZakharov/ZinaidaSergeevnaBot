@@ -14,7 +14,7 @@ MEETING = re.compile(r"(?:создай|добавь) встречу[ :]+([^;]+);
                      re.IGNORECASE)
 
 
-def execute(workspace, account, command, request_id=None, *, now=None, guard=None, display_timezone=None):
+def execute(workspace, account, command, request_id=None, *, now=None, guard=None, display_timezone=None, filter_tasks=None):
     command = demo_workflows.text(command, maximum=200, required=True)
     task = TASK.fullmatch(command)
     meeting = MEETING.fullmatch(command)
@@ -34,7 +34,8 @@ def execute(workspace, account, command, request_id=None, *, now=None, guard=Non
         return {"meeting": item_id, "message": "Встреча добавлена в Neuroday. Приглашения не отправлены."}
     mode = command.casefold()
     if mode == "покажи задачи":
-        count = sum(item["status"] == ST_IN_WORK for item in demo_workflows.snapshot(workspace, account, guard=guard)["tasks"])
+        rows = demo_workflows.snapshot(workspace, account, guard=guard)["tasks"]
+        count = sum(item["status"] == ST_IN_WORK for item in (filter_tasks(rows) if filter_tasks else rows))
         return {"message": f"Задач в работе: {count}."}
     if mode in {"покажи расписание", "расписание на сегодня"}:
         zone = ZoneInfo(display_timezone or get(workspace, account)["timezone"])

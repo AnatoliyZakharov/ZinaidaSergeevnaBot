@@ -193,7 +193,7 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
         neuroday_mymeet_projection.prepare(workspace)
     calendar = production_calendar.Calendar(Path(workspace.path).parent) if neuroday else None
     integrations = Integrations(
-        workspace, origin, transport=integration_transport,
+        workspace, origin, transport=integration_transport, tasks_preview=private_preview,
         calendar_only=private_preview and os.environ.get("NEURODAY_GOOGLE_CALENDAR_READ_APPROVED") == "1",
     ) if neuroday else None
     otp_key = secrets.token_bytes(32)
@@ -320,13 +320,27 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
                             httponly=True, samesite="Strict", path="/")
         return response
 
+    def visible_tasks(account, tasks):
+        if not neuroday:
+            return tasks
+        metadata = integrations.google_task_view(account)
+        projected_ids = set(metadata["projected_ids"])
+        return [task for task in tasks if task["id"] not in projected_ids
+                or task["id"] in metadata["tasks"]]
+
+    def require_local_task(account, item_id):
+        if neuroday and type(item_id) is int:
+            if item_id in integrations.google_task_view(account)["projected_ids"]:
+                raise Rejected(409, "Изменяйте эту задачу через Google Tasks.")
+
     async def items(request):
         account, _, _ = authenticate(request)
         if request.query.keys() - {"q", "status"}:
             raise Rejected(400, "Недопустимые параметры.")
-        return web.json_response({"items": workspace.items(
-            account, request.match_info["table"], query=request.query.get("q", ""),
-            status=request.query.get("status", ""))})
+        table = request.match_info["table"]
+        rows = workspace.items(account, table, query=request.query.get("q", ""),
+                               status=request.query.get("status", ""))
+        return web.json_response({"items": visible_tasks(account, rows) if table == "tasks" else rows})
 
     async def edit(request):
         data = await body(request)
@@ -335,21 +349,27 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
             raise Rejected(400, "Недопустимые параметры.")
         if neuroday and request.match_info["table"] == "schedule":
             raise Rejected(400, "Редактируйте встречу через карточку календаря.")
-        item = workspace.edit(account, request.match_info["table"], int(request.match_info["id"]),
-                              data)
+        table, item_id = request.match_info["table"], int(request.match_info["id"])
+        if table == "tasks":
+            require_local_task(account, item_id)
+        item = workspace.edit(account, table, item_id, data)
         return web.json_response({"item": item})
 
     async def workday(request):
         account, _, _ = authenticate(request)
         if request.query:
             raise Rejected(400, "Недопустимые параметры.")
-        return web.json_response(workspace.snapshot(account))
+        result = workspace.snapshot(account)
+        result["tasks"] = visible_tasks(account, result["tasks"])
+        return web.json_response(result)
 
     async def export(request):
         account, _, _ = authenticate(request)
         if request.query:
             raise Rejected(400, "Недопустимые параметры.")
-        return web.json_response(workspace.export(account),
+        result = workspace.export(account)
+        result["tasks"] = visible_tasks(account, result["tasks"])
+        return web.json_response(result,
                                  headers={"Content-Disposition": 'attachment; filename="zina.json"'})
 
     async def logout(request):
@@ -384,7 +404,8 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
         data = await body(request)
         zone = effective_preferences(request, account)["effectiveTimezone"]
         result = neuroday_commands.execute(workspace, account, data.get("command"), data.get("requestId"),
-                                           display_timezone=zone)
+                                           display_timezone=zone,
+                                           filter_tasks=lambda rows: visible_tasks(account, rows))
         if admin_fixture_accounts and (result.get("created") or result.get("meeting")):
             feature = "tasks_used" if result.get("created") else "calendar_used"
             neuroday_analytics.record_value(workspace, account, feature)
@@ -544,6 +565,25 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
         result["calendarTimezone"] = zone
         result["timezoneFallback"] = prefs["timezoneFallback"]
         result["birthdays"] = neuroday_contacts.birthdays(workspace, account)
+        metadata = integrations.google_task_view(account)
+        visible = metadata["tasks"]
+        result["googleTasksSync"] = metadata["connected"]
+        projected_ids = set(metadata["projected_ids"])
+        if projected_ids or metadata["lists"]:
+            result["googleTaskLists"] = metadata["lists"]
+            result["googleTaskCreateLists"] = [item for item in metadata["lists"]
+                                               if item["id"] in integrations.tasks_write_lists]
+            result["googleTasksCreate"] = bool(result["googleTaskCreateLists"] and metadata["writable"]
+                                               and integrations.tasks_write_enabled)
+            result["tasks"] = [
+                {**task, "googleTask": {**visible[task["id"]], "editable": metadata["writable"]
+                                       and integrations.tasks_update_enabled
+                                       and visible[task["id"]]["list_id"] in integrations.tasks_write_lists
+                                       and not visible[task["id"]]["assigned"]}}
+                if task["id"] in visible else task
+                for task in result["tasks"]
+                if task["id"] not in projected_ids or task["id"] in visible
+            ]
         bound_calendar = calendar_fixture.get(account) if calendar_fixture is not None else None
         if bound_calendar is not None and view != "none":
             result["schedule"].extend(neuroday_calendar_projection.items(
@@ -574,6 +614,8 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
 
             item_id = demo_workflows.meeting(workspace, account, data, display_timezone=zone, guard=confirm_timezone)
         else:
+            if action != "create":
+                require_local_task(account, data.get("id"))
             item_id = demo_workflows.task(workspace, account, action, data)
         if admin_fixture_accounts and action in {"meeting", "create"}:
             feature = "calendar_used" if action == "meeting" else "tasks_used"
@@ -597,12 +639,21 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
         if action == "check":
             await integrations.check(account, provider, request.cookies[COOKIE])
         elif action == "sync":
-            if provider != "google-calendar":
+            if provider == "google-calendar":
+                await integrations.sync_google_calendar(account, request.cookies[COOKIE])
+            elif provider == "google-tasks":
+                await integrations.sync_google_tasks(account, request.cookies[COOKIE])
+            else:
                 raise Rejected(404, "Операция недоступна.")
-            await integrations.sync_google_calendar(account, request.cookies[COOKIE])
         else:
             integrations.disconnect(account, provider)
         return web.json_response({"integrations": integrations.list(account)})
+
+    async def google_task_command(request):
+        account, _, _ = authenticate(request, mutation=True)
+        # The provider accepts 8192 characters of notes, including multibyte text.
+        operation = await body(request.clone(client_max_size=65536))
+        return web.json_response(await integrations.write_google_task(account, request.cookies[COOKIE], operation))
 
     async def integration_callback(request):
         try:
@@ -719,6 +770,7 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
         app.router.add_get("/production-calendar.js", asset("production-calendar.js"))
         app.router.add_get(CALLBACK, integration_callback, allow_head=False)
         app.router.add_get("/api/integrations", integration_list)
+        app.router.add_post("/api/integrations/google-tasks/task", google_task_command)
         app.router.add_post("/api/integrations/{provider}/{action:connect|check|sync|disconnect}", integration_action)
         app.router.add_get("/api/production-calendar", production_days)
         app.router.add_get("/api/calendar-settings", calendar_settings)

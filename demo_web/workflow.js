@@ -59,8 +59,8 @@ function dialog(title, fields, actions, submit) {
     if (event.submitter) event.submitter.disabled = true;
     try {
       await submit(Object.fromEntries(new FormData(event.currentTarget)));
-      workflowDialog.close();
       await loadRows();
+      workflowDialog.close();
     } catch (error) {
       showNotice(error.message, byId("workflow-error"));
     } finally {

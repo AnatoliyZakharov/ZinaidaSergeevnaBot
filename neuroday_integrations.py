@@ -95,13 +95,13 @@ class GoogleTransport:
 
 
 class Integrations:
-    def __init__(self, workspace, origin, *, transport=None, calendar_client=None, calendar_only=False, tasks_preview=True):
+    def __init__(self, workspace, origin, *, transport=None, calendar_client=None, calendar_only=False, tasks_preview=True, oauth_allowed=True):
         self.workspace = workspace
         self.callback = origin + CALLBACK
         self.client_id = os.environ.get("NEURODAY_GOOGLE_CLIENT_ID")
         self.client_secret = os.environ.get("NEURODAY_GOOGLE_CLIENT_SECRET")
         key = os.environ.get("NEURODAY_INTEGRATIONS_KEY")
-        approved = os.environ.get("NEURODAY_GOOGLE_OIDC_APPROVED") == "1"
+        approved = oauth_allowed and os.environ.get("NEURODAY_GOOGLE_OIDC_APPROVED") == "1"
         self.cipher = Fernet(key.encode()) if approved and self.client_id and self.client_secret and key else None
         self.transport = transport or GoogleTransport()
         self.tasks_requested = tasks_preview and os.environ.get("NEURODAY_GOOGLE_TASKS_SYNC_APPROVED") == "1"
@@ -424,7 +424,7 @@ class Integrations:
         finally:
             self.calendar_pending.discard(account)
 
-    async def _sync_google_calendar(self, account, session):
+    async def verified_primary_calendar(self, account, session):
         if not self.calendar_read_enabled:
             raise Rejected(503, "Чтение Google Calendar выключено.")
         self.require_provider("google-calendar", account)
@@ -451,6 +451,11 @@ class Integrations:
             lambda: VerifiedPrimary(subject, "primary", access, owns_primary=True),
             subject=subject, calendar_id="primary", enabled=True, client=self.calendar_client,
         ), subject=subject, calendar_id="primary", include_received=True)
+
+        return row, payload, adapter
+
+    async def _sync_google_calendar(self, account, session):
+        row, payload, adapter = await self.verified_primary_calendar(account, session)
 
         def guard(db):
             if not self._calendar_current(db, account, row["revision"], session):

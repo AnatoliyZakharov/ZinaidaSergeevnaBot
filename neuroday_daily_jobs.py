@@ -67,7 +67,7 @@ def _slot(schedule, now, zone):
     return day
 
 
-def claim(workspace, account, job, now, timezone_name):
+def claim(workspace, account, job, now, timezone_name, *, deliver_local=None):
     """Claim the newest due slot, returning None if already worked or leased.
 
     Morning claims are consumed before dispatch and are never automatically
@@ -79,6 +79,8 @@ def claim(workspace, account, job, now, timezone_name):
         schedule, zone = SCHEDULES[job], ZoneInfo(timezone_name)
     except (KeyError, TypeError, ValueError, ZoneInfoNotFoundError):
         raise Rejected(400, "Недопустимое расписание.") from None
+    if deliver_local is not None and (schedule.retry_safe or not callable(deliver_local)):
+        raise ValueError("Local delivery requires a notification job and a callback")
     day = _slot(schedule, now, zone)
     if day is None:
         return None
@@ -106,7 +108,12 @@ def claim(workspace, account, job, now, timezone_name):
                           (account,job,day,zone,first_claim,token,attempt,next_at,status)
                           VALUES (?,?,?,?,?,?,1,?,?)""",
                        (account, job, key, timezone_name, dt, token, deadline, status))
-            return Claim(account, job, key, token, 1)
+            ticket = Claim(account, job, key, token, 1)
+            if deliver_local is not None:
+                deliver_local(db, ticket)
+                db.execute("UPDATE web_daily_jobs SET status='done' WHERE account=? AND job=? AND day=?",
+                           (account, job, key))
+            return ticket
         if key < last["day"] or last["status"] not in ("running", "retry") or last["next_at"] > dt:
             return None
         attempt = last["attempt"] + 1
@@ -114,6 +121,15 @@ def claim(workspace, account, job, now, timezone_name):
                       WHERE account=? AND job=? AND day=?""",
                    (token, attempt, deadline, status, account, job, key))
         return Claim(account, job, key, token, attempt)
+
+
+def assert_current(db, ticket, now):
+    row = db.execute("""SELECT 1 FROM web_daily_jobs
+        WHERE account=? AND job=? AND day=? AND token=? AND attempt=?
+        AND status='running' AND next_at>?""",
+        (ticket.account, ticket.job, ticket.day, ticket.token, ticket.attempt, _instant(now))).fetchone()
+    if row is None:
+        raise Rejected(409, "Срок обработки фонового запуска истёк.")
 
 
 def finish(workspace, ticket, now, *, success):

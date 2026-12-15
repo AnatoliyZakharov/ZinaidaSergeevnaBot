@@ -4,12 +4,15 @@ The caller supplies a server-verified binding. This module has no network
 client, credentials, or Web routes. The transport must apply If-Match, disable
 mutation retries, and expose list/get/insert/patch/delete on the given calendar.
 """
+from copy import deepcopy
 import hashlib
 import html
 import json
 import re
+import secrets
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
+from threading import RLock
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -21,6 +24,7 @@ MAX_EVENTS = 25000
 _ID = re.compile(r"[A-Za-z0-9._~-]{1,1024}\Z")
 _ETAG = re.compile(r'"[!#-~]{1,253}"\Z')
 _OPERATION = re.compile(r"[A-Za-z0-9_-]{16,128}\Z")
+_FIXTURE_EMAIL = re.compile(r"[a-zA-Z0-9._+%-]+@[a-zA-Z0-9.-]+\.test")
 _TELEMOST = (
     "telemost.yandex.ru", "telemost.yandex.com", "telemost.yandex.net",
     "telemost.360.yandex.ru", "telemost.360.yandex.com",
@@ -37,6 +41,112 @@ class ProviderError(Exception):
     def __init__(self, status):
         super().__init__(status)
         self.status = status
+
+
+class SyntheticCalendarTransport:
+    """Process-local provider for explicitly isolated fixture accounts."""
+
+    fixture_notifications = True
+    MAX_RECORDS = 250
+
+    def __init__(self, *, subject, calendar_id):
+        self._identity = (subject, calendar_id, True)
+        self._lock = RLock()
+        self._revision = 0
+        self._epoch = secrets.token_hex(8)
+        self._events = {}
+        self._notification_count = 0
+
+    @property
+    def notification_count(self):
+        with self._lock:
+            return self._notification_count
+
+    def primary_identity(self):
+        return self._identity
+
+    @staticmethod
+    def _primary(calendar):
+        if calendar != PRIMARY:
+            raise ProviderError(403)
+
+    def list_events(self, calendar, *, sync_token, page_token, single_events, show_deleted):
+        self._primary(calendar)
+        if page_token is not None or not single_events or not show_deleted:
+            raise ProviderError(400)
+        with self._lock:
+            if sync_token is None:
+                since = 0
+            else:
+                match = (re.fullmatch(rf"{self._epoch}:[0-9]{{1,16}}", sync_token)
+                         if isinstance(sync_token, str) else None)
+                if match is None:
+                    raise ProviderError(410)
+                since = int(sync_token.split(":")[1])
+                if since > self._revision:
+                    raise ProviderError(410)
+            return {"items": [deepcopy(row) for revision, row in self._events.values() if revision > since],
+                    "nextSyncToken": f"{self._epoch}:{self._revision}"}
+
+    def get_event(self, calendar, event_id):
+        self._primary(calendar)
+        with self._lock:
+            current = self._events.get(event_id)
+            if current is None:
+                raise ProviderError(404)
+            return deepcopy(current[1])
+
+    def _store(self, event_id, row):
+        self._revision += 1
+        updated = {**deepcopy(row), "etag": f'"v{self._revision}"'}
+        self._events[event_id] = (self._revision, updated)
+        return deepcopy(updated)
+
+    def insert_event(self, calendar, data, *, send_updates):
+        self._primary(calendar)
+        if send_updates != "none" or set(data) != {"id", "summary", "start", "end", "extendedProperties"}:
+            raise ProviderError(403)
+        with self._lock:
+            event_id = data["id"]
+            if event_id in self._events:
+                raise ProviderError(409)
+            if len(self._events) >= self.MAX_RECORDS:
+                raise ProviderError(429)
+            return self._store(event_id, {**data, "organizer": {"self": True}, "status": "confirmed"})
+
+    def _current(self, event_id, if_match):
+        row = self.get_event(PRIMARY, event_id)
+        if row["status"] == "cancelled":
+            raise ProviderError(404)
+        if row["etag"] != if_match:
+            raise ProviderError(412)
+        return row
+
+    def patch_event(self, calendar, event_id, data, *, if_match, send_updates):
+        self._primary(calendar)
+        if send_updates == "all":
+            attendees = data.get("attendees")
+            if set(data) != {"attendees"} or not isinstance(attendees, list) or not attendees or any(
+                not isinstance(item, dict) or not isinstance(item.get("email"), str)
+                or not _FIXTURE_EMAIL.fullmatch(item["email"]) for item in attendees
+            ):
+                raise ProviderError(403)
+        elif send_updates != "none" or set(data) not in ({"summary", "start", "end"}, {"description"}):
+            raise ProviderError(403)
+        with self._lock:
+            row = self._current(event_id, if_match)
+            updated = self._store(event_id, {**row, **data})
+            if send_updates == "all":
+                self._notification_count += 1
+            return updated
+
+    def delete_event(self, calendar, event_id, *, if_match, send_updates):
+        self._primary(calendar)
+        if send_updates != "none":
+            raise ProviderError(403)
+        with self._lock:
+            self._current(event_id, if_match)
+            self._store(event_id, {"id": event_id, "status": "cancelled"})
 
 
 @dataclass(frozen=True)
@@ -322,7 +432,7 @@ class OwnedCalendar:
         event = self._owned_result(raw, event_id)
         if event.version != version:
             raise Rejected(409, "Событие уже изменилось. Обновите календарь.")
-        if raw.get("recurrence") or raw.get("attendees") or raw.get("attendeesOmitted"):
+        if raw.get("recurrence") or raw.get("recurringEventId") or raw.get("attendees") or raw.get("attendeesOmitted"):
             raise Rejected(409, "Для серии или события с участниками нужен отдельный сценарий.")
         return raw, event
 
@@ -373,7 +483,7 @@ class OwnedCalendar:
             raise Rejected(403, "Отправка приглашений выключена.")
         if (not isinstance(addresses, list) or not 1 <= len(addresses) <= 10
                 or any(not isinstance(value, str) or len(value) > 254
-                       or not re.fullmatch(r"[a-zA-Z0-9._+%-]+@[a-zA-Z0-9.-]+\.test", value)
+                       or not _FIXTURE_EMAIL.fullmatch(value)
                        for value in addresses)):
             raise Rejected(400, "Допустимы только синтетические адреса в зоне .test.")
         self._authorize()

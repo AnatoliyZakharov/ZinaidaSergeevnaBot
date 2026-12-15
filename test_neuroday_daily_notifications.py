@@ -7,7 +7,7 @@ from demo_core import Rejected, Workspace
 import demo_workflows
 from my_tasks import ST_DONE
 from neuroday_daily_jobs import prepare
-from neuroday_daily_notifications import run_notification
+from neuroday_daily_notifications import acknowledge_inbox, deliver_inbox, pending_inbox, prepare_inbox, run_notification
 import neuroday_preferences
 from test_neuroday_daily_jobs import utc
 
@@ -31,6 +31,38 @@ class DailyNotificationsTest(unittest.TestCase):
     def run_job(self, job, now, transport=None, *, workspace=None):
         return run_notification(workspace or self.workspace, 1, job,
                                 transport=transport or self.deliver, clock=lambda: now)
+
+    def test_local_inbox_is_scoped_durable_and_acknowledgement_is_idempotent(self):
+        prepare_inbox(self.workspace)
+        demo_workflows.task(self.workspace, 1, "create", {"title": "Свой план"})
+        demo_workflows.task(self.workspace, 2, "create", {"title": "Чужой план"})
+        self.assertTrue(deliver_inbox(self.workspace, 1, "morning", now=utc(7, 8)))
+        reopened = Workspace(self.workspace.path)
+        self.assertFalse(deliver_inbox(reopened, 1, "morning", now=utc(7, 9)))
+        self.assertTrue(deliver_inbox(reopened, 1, "evening", now=utc(7, 19)))
+        plan, overview = pending_inbox(reopened, 1)
+        self.assertEqual((plan["job"], overview["job"]), ("morning", "evening"))
+        self.assertIn("Свой план", plan["text"])
+        self.assertNotIn("Чужой план", plan["text"])
+        self.assertFalse(pending_inbox(reopened, 2))
+        with self.assertRaises(Rejected):
+            acknowledge_inbox(reopened, 2, plan["receipt"])
+        acknowledge_inbox(reopened, 1, plan["receipt"])
+        acknowledge_inbox(reopened, 1, plan["receipt"])
+        self.assertEqual(pending_inbox(reopened, 1), [overview])
+
+    def test_inbox_and_consumed_slot_are_rolled_back_together(self):
+        import sqlite3
+        prepare_inbox(self.workspace)
+        with self.workspace.connect(write=True) as db:
+            db.execute("CREATE TRIGGER reject_notice BEFORE INSERT ON web_reminder_inbox "
+                       "BEGIN SELECT RAISE(ABORT, 'fixture failure'); END")
+        with self.assertRaises(sqlite3.IntegrityError):
+            deliver_inbox(self.workspace, 1, "morning", now=utc(7, 8))
+        with self.workspace.connect(write=True) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM web_daily_jobs").fetchone()[0], 0)
+            db.execute("DROP TRIGGER reject_notice")
+        self.assertTrue(deliver_inbox(self.workspace, 1, "morning", now=utc(7, 8)))
 
     def test_scoped_plan_uses_canonical_zone_and_legacy_wall_clock(self):
         neuroday_preferences.save(self.workspace, 1, {"browserTimezone": "Asia/Tokyo"}, "browser")

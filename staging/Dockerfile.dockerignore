@@ -27,3 +27,9 @@
 !mymeet_payload.py
 !neuroday_mymeet_projection.py
 !neuroday_calendar_read_transport.py
+!neuroday_speechkit.py
+!neuroday_mymeet_read.py
+!neuroday_telemost.py
+!neuroday_daily_jobs.py
+!neuroday_daily_runner.py
+!neuroday_daily_notifications.py

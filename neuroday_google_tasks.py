@@ -46,6 +46,23 @@ def prepare(workspace):
         db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS web_google_task_uncertain_intent
             ON web_google_task_receipts(space,target,binding) WHERE task IS NULL""")
 
+        db.execute("""CREATE TABLE IF NOT EXISTS web_google_task_list_etags (
+            space INTEGER NOT NULL, list_id TEXT NOT NULL, etag TEXT NOT NULL,
+            PRIMARY KEY(space,list_id),
+            FOREIGN KEY(space,list_id) REFERENCES web_google_task_lists(space,list_id) ON DELETE CASCADE
+        )""")
+        db.execute("""CREATE TABLE IF NOT EXISTS web_google_task_fixture_list_receipts (
+            space INTEGER NOT NULL REFERENCES spaces(id), request_id TEXT NOT NULL,
+            intent TEXT NOT NULL, binding TEXT NOT NULL, target TEXT NOT NULL, result_id TEXT,
+            PRIMARY KEY(space,request_id)
+        )""")
+        db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS web_google_task_pending_fixture_list
+            ON web_google_task_fixture_list_receipts(space,binding,target) WHERE result_id IS NULL""")
+
+
+def strong_etag(value):
+    return isinstance(value, str) and re.fullmatch(r'"[!#-~]{1,253}"', value) is not None
+
 
 def identifier(value):
     if not isinstance(value, str) or not 1 <= len(value) <= 255 or not value.isprintable():
@@ -134,7 +151,8 @@ def _lists(items):
             raise Rejected(502, "Google Tasks вернул недопустимое название списка.")
         if identifier_ in result:
             raise Rejected(502, "Google Tasks вернул список дважды.")
-        result[identifier_] = title
+        etag = item.get("etag")
+        result[identifier_] = title, etag if strong_etag(etag) else None
     return result
 
 
@@ -156,8 +174,10 @@ def view(workspace, account, *, verified_subject=None):
         if (verified_subject is None or owner is None
                 or owner["subject_key"] != _external_key("google-sub", identifier(verified_subject))):
             return empty
-        lists = [dict(row) for row in db.execute("""SELECT list_id AS id,title
-            FROM web_google_task_lists WHERE space=? AND active=1 ORDER BY title,list_id""", (space,))]
+        lists = [dict(row) for row in db.execute("""SELECT l.list_id AS id,l.title,e.etag AS revision
+            FROM web_google_task_lists l LEFT JOIN web_google_task_list_etags e
+                ON e.space=l.space AND e.list_id=l.list_id
+            WHERE l.space=? AND l.active=1 ORDER BY l.title,l.list_id""", (space,))]
         rows = db.execute("""SELECT s.task,s.list_id,COALESCE(l.title,'') AS list_title,
                 p.task AS parent_id,s.position,COALESCE(m.notes,'') AS notes,m.completed,
                 COALESCE(m.assigned,0) AS assigned
@@ -185,6 +205,47 @@ def _write_target(db, space, local_id, version):
     return dict(current)
 
 
+def _list_exists(db, space, list_id):
+    return db.execute("SELECT 1 FROM web_google_task_lists WHERE space=? AND list_id=? AND active=1",
+                      (space, list_id)).fetchone() is not None
+
+
+def _move_details(db, space, operation, target):
+    destination = operation["list_id"]
+    parent = operation["parent_id"]
+    if not _list_exists(db, space, target["list_id"]) or not _list_exists(db, space, destination):
+        raise Rejected(404, "Список Google Tasks не найден.")
+    provider_id = target["provider_id"]
+    if destination != target["list_id"] and db.execute("""SELECT 1 FROM web_google_task_source
+        WHERE space=? AND list_id=? AND parent_id=? AND status<>?""",
+        (space, target["list_id"], provider_id, ST_CANCELLED)).fetchone() is not None:
+        raise Rejected(409, "Перенос задачи с подзадачами между списками выключен.")
+    if parent is None:
+        return {"destination": destination, "parent": None, "parent_etag": None}
+    if parent == operation["local_id"]:
+        raise Rejected(409, "Задача не может быть собственным родителем.")
+    row = db.execute("""SELECT s.provider_id,m.provider_etag,m.assigned FROM web_google_task_source s
+        LEFT JOIN web_google_task_metadata m ON s.task=m.task
+        WHERE s.space=? AND s.list_id=? AND s.task=? AND s.status<>?""",
+        (space, destination, parent, ST_CANCELLED)).fetchone()
+    if row is None or row["assigned"] != 0 or not strong_etag(row["provider_etag"]):
+        raise Rejected(409, "Родительская задача не найдена или её версия не подтверждена.")
+    parent_provider = row["provider_id"]
+    if destination == target["list_id"] and db.execute("""WITH RECURSIVE ancestors(id) AS (
+        SELECT ? UNION SELECT s.parent_id FROM web_google_task_source s JOIN ancestors a
+            ON a.id=s.provider_id WHERE s.space=? AND s.list_id=? AND s.parent_id IS NOT NULL
+        ) SELECT 1 FROM ancestors WHERE id=?""", (parent_provider, space, destination, provider_id)).fetchone():
+        raise Rejected(409, "Родительская задача находится внутри перемещаемой ветки.")
+    return {"destination": destination, "parent": parent_provider, "parent_etag": row["provider_etag"]}
+
+
+def _check_fixture_task_delete(db, space, target):
+    if db.execute("""SELECT 1 FROM web_google_task_source
+        WHERE space=? AND list_id=? AND parent_id=? AND status<>?""",
+        (space, target["list_id"], target["provider_id"], ST_CANCELLED)).fetchone() is not None:
+        raise Rejected(409, "Удаление задачи с подзадачами выключено.")
+
+
 def claim_mutation(workspace, account, subject, operation, *, guard, allowed_lists=None):
     """Persist an at-most-once send claim before any remote mutation."""
     binding = _external_key("google-sub", identifier(subject))
@@ -208,9 +269,7 @@ def claim_mutation(workspace, account, subject, operation, *, guard, allowed_lis
             list_id = operation["list_id"]
             if allowed_lists is not None and list_id not in allowed_lists:
                 raise Rejected(403, "Запись в этот список Google Tasks не разрешена.")
-            found = db.execute("SELECT 1 FROM web_google_task_lists WHERE space=? AND list_id=? AND active=1",
-                               (space, list_id)).fetchone()
-            if found is None:
+            if not _list_exists(db, space, list_id):
                 raise Rejected(404, "Список Google Tasks не найден.")
             parent_id = operation.get("parent_id")
             target = {"list_id": list_id, "parent": None}
@@ -227,7 +286,16 @@ def claim_mutation(workspace, account, subject, operation, *, guard, allowed_lis
             target = _write_target(db, space, operation["local_id"], operation["version"])
             if allowed_lists is not None and target["list_id"] not in allowed_lists:
                 raise Rejected(403, "Запись в этот список Google Tasks не разрешена.")
-            send_key = _external_key("google-task-target", target["list_id"], target["provider_id"])
+            if operation["action"] in ("move", "delete"):
+                if operation["action"] == "move":
+                    target.update(_move_details(db, space, operation, target))
+                else:
+                    _check_fixture_task_delete(db, space, target)
+                send_key = _external_key("fixture-google-task-target", target["provider_id"])
+            elif operation.get("fixture_target"):
+                send_key = _external_key("fixture-google-task-target", target["provider_id"])
+            else:
+                send_key = _external_key("google-task-target", target["list_id"], target["provider_id"])
         inserted = db.execute("""INSERT INTO web_google_task_receipts(space,request_id,intent,binding,target)
             VALUES (?,?,?,?,?) ON CONFLICT DO NOTHING""", (space, request_id, intent, binding, send_key))
         if inserted.rowcount != 1:
@@ -239,8 +307,12 @@ def recheck_mutation(db, workspace, account, operation, target, guard):
     guard(db)
     if workspace.actor(db, account)["space"] != target["space"]:
         raise Rejected(409, "Рабочее пространство изменилось.")
-    if operation["action"] == "patch":
+    if operation["action"] in ("patch", "move", "delete"):
         current = _write_target(db, target["space"], operation["local_id"], operation["version"])
+        if operation["action"] == "move":
+            current.update(_move_details(db, target["space"], operation, current))
+        elif operation["action"] == "delete":
+            _check_fixture_task_delete(db, target["space"], current)
         if current != {key: target[key] for key in current}:
             raise Rejected(409, "Задача Google Tasks уже изменилась.")
     receipt = db.execute("""SELECT intent,binding,task FROM web_google_task_receipts
@@ -255,6 +327,76 @@ def abandon_mutation(workspace, operation, target):
         db.execute("""DELETE FROM web_google_task_receipts WHERE space=? AND request_id=?
             AND intent=? AND binding=? AND task IS NULL""",
             (target["space"], operation["request_id"], target["intent"], target["binding"]))
+
+
+def _fixture_list_current(db, workspace, account, operation, target, guard):
+    guard(db)
+    if workspace.actor(db, account)["space"] != target["space"]:
+        raise Rejected(409, "Рабочее пространство изменилось.")
+    if operation["action"] == "rename_list":
+        row = db.execute("""SELECT e.etag FROM web_google_task_lists l
+            JOIN web_google_task_list_etags e ON e.space=l.space AND e.list_id=l.list_id
+            WHERE l.space=? AND l.list_id=? AND l.active=1""",
+            (target["space"], operation["list_id"])).fetchone()
+        if row is None or row["etag"] != operation["revision"]:
+            raise Rejected(409, "Список Google Tasks уже изменился.")
+
+
+def claim_fixture_list(workspace, account, subject, operation, *, guard):
+    binding = _external_key("google-sub", identifier(subject))
+    with workspace.connect(write=True) as db:
+        guard(db)
+        space = workspace.actor(db, account)["space"]
+        bound = db.execute("SELECT subject_key FROM web_google_task_owner WHERE space=?", (space,)).fetchone()
+        if bound is None or bound["subject_key"] != binding:
+            raise Rejected(409, "Сначала синхронизируйте подключённый Google Tasks.")
+        request_id = operation["request_id"]
+        intent = _external_key("fixture-list-intent", operation["action"], operation.get("list_id"),
+                               operation.get("revision"), operation["title"])
+        claim = {"space": space, "binding": binding, "intent": intent}
+        old = db.execute("""SELECT intent,binding,result_id FROM web_google_task_fixture_list_receipts
+            WHERE space=? AND request_id=?""", (space, request_id)).fetchone()
+        if old is not None:
+            if old["intent"] != intent or old["binding"] != binding or old["result_id"] is None:
+                raise Rejected(409, "Результат операции требует сверки. Повторная отправка заблокирована.")
+            return {"id": old["result_id"], "replay": True}
+        _fixture_list_current(db, workspace, account, operation, claim, guard)
+        send_key = _external_key("fixture-list-target", operation.get("list_id"))
+        inserted = db.execute("""INSERT INTO web_google_task_fixture_list_receipts
+            (space,request_id,intent,binding,target) VALUES (?,?,?,?,?) ON CONFLICT DO NOTHING""",
+            (space, request_id, intent, binding, send_key))
+        if inserted.rowcount != 1:
+            raise Rejected(409, "Результат операции требует сверки. Повторная отправка заблокирована.")
+        return claim
+
+
+def abandon_fixture_list(workspace, operation, target):
+    with workspace.connect(write=True) as db:
+        db.execute("""DELETE FROM web_google_task_fixture_list_receipts WHERE space=? AND request_id=?
+            AND intent=? AND binding=? AND result_id IS NULL""",
+            (target["space"], operation["request_id"], target["intent"], target["binding"]))
+
+
+def finish_fixture_list(workspace, account, operation, target, list_id, etag, *, guard):
+    with workspace.connect(write=True) as db:
+        _fixture_list_current(db, workspace, account, operation, target, guard)
+        space = target["space"]
+        if operation["action"] == "create_list":
+            inserted = db.execute("""INSERT INTO web_google_task_lists VALUES (?,?,?,1)
+                ON CONFLICT DO NOTHING""", (space, list_id, operation["title"]))
+            if inserted.rowcount != 1:
+                raise Rejected(409, "Новый список Google Tasks требует сверки.")
+        else:
+            db.execute("UPDATE web_google_task_lists SET title=? WHERE space=? AND list_id=?",
+                       (operation["title"], space, list_id))
+        db.execute("""INSERT INTO web_google_task_list_etags VALUES (?,?,?)
+            ON CONFLICT(space,list_id) DO UPDATE SET etag=excluded.etag""", (space, list_id, etag))
+        acknowledged = db.execute("""UPDATE web_google_task_fixture_list_receipts SET result_id=?
+            WHERE space=? AND request_id=? AND intent=? AND binding=? AND result_id IS NULL""",
+            (list_id, space, operation["request_id"], target["intent"], target["binding"]))
+        if acknowledged.rowcount != 1:
+            raise Rejected(409, "Операция Google Tasks уже изменилась.")
+    return {"id": list_id, "replay": False}
 
 
 def project(workspace, account, verified_subject, items, *, complete=False, guard=None,
@@ -307,7 +449,10 @@ def project(workspace, account, verified_subject, items, *, complete=False, guar
             db.execute("UPDATE web_google_task_lists SET active=0 WHERE space=?", (space,))
             db.executemany("""INSERT INTO web_google_task_lists VALUES (?,?,?,1)
                 ON CONFLICT(space,list_id) DO UPDATE SET title=excluded.title,active=1""",
-                ((space, key, title) for key, title in catalog.items()))
+                ((space, key, title) for key, (title, _) in catalog.items()))
+            db.execute("DELETE FROM web_google_task_list_etags WHERE space=?", (space,))
+            db.executemany("INSERT INTO web_google_task_list_etags VALUES (?,?,?)",
+                           ((space, key, etag) for key, (_, etag) in catalog.items() if etag is not None))
         # Process live moves first, before an explicit tombstone for the old list.
         for key, values in received.items():
             if values[6] is None or tombstoned(db, space, key, values[5]):
@@ -376,7 +521,7 @@ def project(workspace, account, verified_subject, items, *, complete=False, guar
             key, values = next(iter(received.items()))
             stored = task_source(db, space, key)
             if (stored is None or stored["task"] is None or stored["updated"] != values[5]
-                    or (operation["action"] == "patch" and stored["task"] != operation["local_id"])):
+                    or (operation["action"] in ("patch", "move", "delete") and stored["task"] != operation["local_id"])):
                 raise Rejected(409, "Задача изменилась после записи. Сначала выполните сверку Google Tasks.")
             db.execute("UPDATE web_google_task_receipts SET task=? WHERE space=? AND request_id=?",
                        (stored["task"], space, operation["request_id"]))

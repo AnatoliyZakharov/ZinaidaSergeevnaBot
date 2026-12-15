@@ -20,6 +20,28 @@ class SharedCommandTests(unittest.IsolatedAsyncioTestCase):
         demo_workflows.prepare(self.workspace)
         neuroday_preferences.prepare(self.workspace)
 
+    def test_find_slots_uses_display_zone_and_merges_busy_intervals(self):
+        rows = [
+            {"canonical_start": "2026-12-15T06:00:00Z", "canonical_end": "2026-12-15T07:00:00Z"},
+            {"starts_at": "2026-12-15T10:30", "ends_at": "2026-12-15T11:00"},
+            {"all_day": True, "canonical_start": "2026-12-14", "canonical_end": "2026-12-15"},
+        ]
+        observed = []
+
+        def slots_reader(day):
+            observed.append(day.isoformat())
+            return rows
+
+        kwargs = {"now": datetime(2026, 12, 14, 18, tzinfo=timezone.utc),
+                  "display_timezone": "Europe/Saratov", "slot_reader": slots_reader,
+                  "business_hours": ("09:00", "12:00")}
+        message = execute(self.workspace, 1, "Свободные слоты на завтра", **kwargs)["message"]
+        self.assertEqual(observed, ["2026-12-15"])
+        self.assertIn("09:00–10:00", message)
+        self.assertIn("11:00–12:00", message)
+        rows.append({"starts_at": "2026-12-15T08:30"})
+        self.assertIn("без окончания", execute(self.workspace, 1, "Свободные слоты на завтра", **kwargs)["message"])
+
     async def test_meeting_replay_is_shared_between_telegram_and_web(self):
         request_id = "00000000-0000-4000-8000-000000000001"
         command = "Добавь встречу: Встреча нейросекретаря; 2027-01-05 10:00; 10:30"
@@ -44,6 +66,45 @@ class SharedCommandTests(unittest.IsolatedAsyncioTestCase):
         }, "synthetic-session")
         self.assertIn("2026-12-06", execute(self.workspace, 1, "Покажи расписание", now=instant)["message"])
         self.assertEqual(demo_workflows.snapshot(self.workspace, 1), before)
+
+    def test_injected_web_reader_counts_only_the_requested_data(self):
+        calls = []
+
+        def reader(kind):
+            calls.append(kind)
+            return [{"status": "В работе"}, {"status": "В работе"}, {"status": "Выполнено"}]
+
+        before = demo_workflows.snapshot(self.workspace, 1)
+        result = execute(self.workspace, 1, "Покажи задачи", workspace_reader=reader)
+        self.assertEqual(result["message"], "Задач в работе: 2.")
+        self.assertEqual(calls, ["tasks"])
+        self.assertEqual(demo_workflows.snapshot(self.workspace, 1), before)
+        request_id = "00000000-0000-4000-8000-000000000002"
+        execute(self.workspace, 1, "Добавь задачу: Локальная", request_id, workspace_reader=reader)
+        self.assertEqual(calls, ["tasks"])
+
+    def test_injected_schedule_uses_canonical_all_day_and_overnight_bounds(self):
+        calls = []
+        rows = [
+            {"canonical_start": "2027-03-27T22:30:00Z", "canonical_end": "2027-03-27T23:15:00Z",
+             "starts_at": "2027-03-26T23:30", "ends_at": "2027-03-26T23:45"},
+            {"canonical_start": "2027-03-27T22:10:00Z", "canonical_end": "2027-03-27T23:00:00Z"},
+            {"canonical_start": "2027-03-28T22:00:00Z", "canonical_end": "2027-03-28T23:00:00Z"},
+            {"canonical_start": "2027-03-27", "canonical_end": "2027-03-29", "all_day": True},
+            {"canonical_start": "2027-03-27", "canonical_end": "2027-03-28", "all_day": True},
+            {"starts_at": "2027-03-27T23:30", "ends_at": "2027-03-28T00:15"},
+            {"starts_at": "2027-03-28T16:00"},
+        ]
+
+        def reader(kind):
+            calls.append(kind)
+            return rows
+
+        now = datetime(2027, 3, 28, 12, tzinfo=timezone.utc)
+        result = execute(self.workspace, 1, "Расписание на сегодня", now=now,
+                         display_timezone="Europe/Paris", workspace_reader=reader)
+        self.assertEqual(result["message"], "Встреч на 2027-03-28: 4.")
+        self.assertEqual(calls, ["schedule"])
 
     async def test_fixture_web_link_runs_commands_in_selected_workspace(self):
         from aiohttp.test_utils import TestClient, TestServer
@@ -206,6 +267,38 @@ class SharedCommandTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(metrics["features"]["tasks_used"], 1)
                     self.assertEqual(metrics["firstValue"], 2)
 
+
+    async def test_fixture_reminders_require_account_csrf_and_marked_workspace(self):
+        from aiohttp.test_utils import TestClient, TestServer
+        from neuroday_daily_notifications import deliver_inbox
+        from saas_demo import COOKIE, create_app
+
+        origin = "https://preview.example.test"
+        with self.assertRaises(Rejected):
+            create_app(self.workspace, origin, deliver_code=lambda email, code: None, reminder_fixture_accounts=(1,))
+        fixture = Workspace(self.workspace.path.with_name("reminders.sqlite"))
+        fixture.initialize(allow_fixtures=True)
+        app = create_app(fixture, origin, deliver_code=lambda email, code: None, reminder_fixture_accounts=(1,))
+        deliver_inbox(fixture, 1, "morning", now=datetime(2026, 12, 7, 9, tzinfo=timezone.utc))
+        with fixture.connect(write=True) as db:
+            tokens = [fixture.issue_session(db, account) for account in (1, 2)]
+        headers = [{"Host": "preview.example.test", "Origin": origin, "Cookie": f"{COOKIE}={token}"}
+                   for token in tokens]
+        endpoint = "/api/fixture/reminders"
+        async with TestClient(TestServer(app)) as client:
+            response = await client.get(endpoint, headers=headers[0])
+            self.assertEqual(response.status, 200)
+            notice = next(item for item in (await response.json())["items"] if item["day"] == "2026-12-07")
+            denied = await client.get(endpoint, headers=headers[1])
+            self.assertEqual(denied.status, 403)
+            payload = {"receipt": notice["receipt"]}
+            denied = await client.post(endpoint, headers=headers[0], json=payload)
+            self.assertEqual(denied.status, 403)
+            accepted = await client.post(endpoint, headers={
+                **headers[0], "X-CSRF-Token": fixture.session(tokens[0])[1]
+            }, json=payload)
+            self.assertEqual(accepted.status, 200)
+            self.assertNotIn(notice, (await accepted.json())["items"])
 
     async def test_fixture_calendar_commands_require_confirmation_and_account_binding(self):
         from aiohttp.test_utils import TestClient, TestServer

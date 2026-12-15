@@ -6,7 +6,9 @@ from zoneinfo import ZoneInfo
 from demo_core import Rejected
 from demo_workflows import snapshot
 from my_tasks import ST_DONE, ST_IN_WORK, ST_OVERDUE
-from neuroday_daily_runner import run_due
+from neuroday_daily_jobs import claim, prepare as prepare_jobs
+from neuroday_daily_runner import Dispatch, run_due
+from neuroday_imports import _external_key
 from neuroday_preferences import get
 from neuroday_telegram_link import assert_binding, resolve_binding
 
@@ -123,3 +125,45 @@ def run_linked_telegram_notification(workspace, job, *, bot_id, private_chat, tr
         return transport(bot_id, private_chat, notification)
 
     return run_notification(workspace, account, job, transport=deliver, clock=clock, guard=verify)
+
+def prepare_inbox(workspace):
+    workspace.require_fixture_writes()
+    prepare_jobs(workspace)
+    with workspace.connect(write=True) as db:
+        db.execute("""CREATE TABLE IF NOT EXISTS web_reminder_inbox (
+            receipt TEXT PRIMARY KEY, account INTEGER NOT NULL REFERENCES accounts(id),
+            day TEXT NOT NULL, job TEXT NOT NULL, text TEXT NOT NULL,
+            acknowledged INTEGER NOT NULL DEFAULT 0)""")
+
+
+def deliver_inbox(workspace, account, job, *, now):
+    workspace.require_fixture_writes()
+    if job not in NOTIFICATIONS:
+        raise Rejected(400, "Недопустимый вид уведомления.")
+    zone_name = get(workspace, account)["timezone"]
+    data = snapshot(workspace, account)
+
+    def store(db, ticket):
+        receipt = _external_key("neuroday-inbox", account, ticket.job, ticket.day)
+        dispatch = Dispatch(account, ticket.job, ticket.day, zone_name, receipt, ticket.attempt)
+        db.execute("""INSERT INTO web_reminder_inbox(receipt,account,day,job,text)
+                      VALUES (?,?,?,?,?) ON CONFLICT(receipt) DO NOTHING""",
+                   (receipt, account, ticket.day, ticket.job, _summary(dispatch, data)))
+
+    return claim(workspace, account, job, now, zone_name, deliver_local=store) is not None
+
+
+def pending_inbox(workspace, account):
+    workspace.require_fixture_writes()
+    with workspace.connect() as db:
+        return [dict(row) for row in db.execute("""SELECT receipt,day,job,text FROM web_reminder_inbox
+            WHERE account=? AND acknowledged=0 ORDER BY day, CASE job WHEN 'morning' THEN 0 ELSE 1 END
+            LIMIT 30""", (account,))]
+
+
+def acknowledge_inbox(workspace, account, receipt):
+    workspace.require_fixture_writes()
+    with workspace.connect(write=True) as db:
+        if not db.execute("UPDATE web_reminder_inbox SET acknowledged=1 WHERE account=? AND receipt=?",
+                          (account, receipt)).rowcount:
+            raise Rejected(404, "Напоминание не найдено.")

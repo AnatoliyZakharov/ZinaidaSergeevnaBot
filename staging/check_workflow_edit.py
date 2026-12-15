@@ -523,8 +523,11 @@ def check_google_calendar_projection(page, origin):
         expect(calendar.get_by_role("button", name=all_day["title"], exact=True)).to_have_count(2)
         cards = calendar.locator(".calendar-event")
         expect(cards).to_have_count(3)
-        first, second, overlap = cards.evaluate_all(
-            "(nodes) => nodes.map(node => node.getBoundingClientRect().toJSON())")
+        ordered = [calendar.get_by_role("button", name=re.compile(re.escape(item["title"])))
+                   for item in (meeting, following, overlapping)]
+        for locator, height in zip(ordered, (48, 24, 12)):
+            expect(locator).to_have_css("height", re.compile(rf"^(?:{height-1}\.[0-9]+|{height}(?:\.[0-9]+)?)px$"))
+        first, second, overlap = [locator.bounding_box() for locator in ordered]
         assert abs(first["height"] - 48) < 1 and abs(second["height"] - 24) < 1
         assert abs(first["y"] + first["height"] - second["y"]) < 1
         assert abs(overlap["y"] - second["y"] - 7 / 60 * 48) < 1 and abs(overlap["height"] - 12) < 1
@@ -698,6 +701,31 @@ def check_calendar_regressions(browser, origin, mailbox):
     check_production_calendar(page, origin)
 
 
+def check_assignments_ui(browser, origin, mailbox):
+    page = sign_in(browser, origin, mailbox)
+    page.locator("#assignments-tab").click()
+    expect(page.locator("#workspace-heading")).to_have_text("Мои поручения")
+    page.get_by_role("button", name="Добавить поручение").click()
+    form = page.get_by_role("dialog", name="Новое поручение")
+    form.get_by_label("Название").fill("Проверить поставку")
+    form.get_by_label("Исполнитель").fill("Синтетический исполнитель")
+    form.get_by_label("Срок исполнения").fill("2026-12-20")
+    form.get_by_role("button", name="Сохранить").click()
+    row = page.locator("#assignment-rows tr").filter(has_text="Проверить поставку")
+    expect(row).to_contain_text("Синтетический исполнитель")
+    row.get_by_role("button", name="Редактировать").click()
+    form = page.get_by_role("dialog", name="Редактирование поручения")
+    form.get_by_label("Исполнитель").fill("Новый исполнитель")
+    form.get_by_role("button", name="Сохранить").click()
+    expect(row).to_contain_text("Новый исполнитель")
+    row.get_by_role("checkbox").check()
+    expect(row).to_contain_text("Выполнено")
+    page.reload()
+    page.locator("#assignments-tab").click()
+    expect(row).to_contain_text("Выполнено")
+    expect(row).to_contain_text("Новый исполнитель")
+
+
 def check_google_tasks_ui(browser, origin, mailbox):
     page = sign_in(browser, origin, mailbox)
     data = page.request.get(origin + "/api/workspace").json()
@@ -760,7 +788,76 @@ def check_google_tasks_ui(browser, origin, mailbox):
     assert sent[0]["action"] == "create" and sent[0]["requestId"]
 
 
-def run_synthetic(check_scenario):
+def check_provider_workflows(browser, origin, _mailbox, session):
+    page = browser.new_page(ignore_https_errors=True, timezone_id="UTC", viewport={"width": 1648, "height": 928})
+    page.context.add_cookies([{"name": "__Host-zina_session", "value": session, "url": origin,
+                               "secure": True, "httpOnly": True, "sameSite": "Strict"}])
+    page.clock.set_fixed_time(datetime(2090, 5, 4, 8, tzinfo=timezone.utc))
+    page.goto(origin)
+    expect(page.locator("#workspace-heading")).to_have_text("Мой день")
+    inbox = page.locator("#reminder-inbox")
+    inbox.locator("summary").click()
+    reminder = inbox.locator("article").filter(has_text="План на день · 07.12.2026")
+    expect(reminder).to_contain_text("Синтетическое напоминание")
+    reminder.get_by_role("button", name="Прочитано").click()
+    expect(reminder).to_have_count(0)
+
+    page.locator("#schedule-tab").click()
+    calendar = page.locator("#calendar-grid")
+    page.get_by_role("button", name="Создать в тестовом календаре").click()
+    modal = page.get_by_role("dialog")
+    modal.get_by_label("Название встречи").fill("Тестовая встреча")
+    modal.get_by_role("button", name="Сохранить").click()
+    calendar.get_by_role("button", name=re.compile("Тестовая встреча")).click()
+    modal.get_by_role("button", name="Редактировать").click()
+    modal.get_by_label("Название встречи").fill("Уточнённая тестовая встреча")
+    modal.get_by_role("button", name="Сохранить").click()
+    calendar.get_by_role("button", name=re.compile("Уточнённая тестовая встреча")).click()
+    modal.get_by_role("button", name="Пригласить тестовых участников").click()
+    modal.get_by_label("Адреса .test через запятую").fill("guest@example.test")
+    modal.get_by_role("button", name="Подтвердить имитацию отправки").click()
+    calendar.get_by_role("button", name=re.compile("Уточнённая тестовая встреча")).click()
+    expect(modal).to_contain_text("guest@example.test")
+    modal.get_by_role("button", name="Закрыть").click()
+
+    page.locator("#tasks-tab").click()
+    page.get_by_role("button", name="Обновить тестовые списки").click()
+    page.get_by_role("button", name="Создать список").click()
+    modal.get_by_label("Название списка").fill("Список приёмки")
+    modal.get_by_role("button", name="Сохранить").click()
+    def task(title, parent=None):
+        page.get_by_role("button", name="Создать в Google Tasks", exact=True).click()
+        modal.locator('[name="listId"]').select_option(label="Список приёмки")
+        modal.get_by_label("Название").fill(title)
+        if parent:
+            modal.locator('[name="parentId"]').select_option(label=parent)
+        modal.get_by_role("button", name="Создать в Google Tasks").click()
+        expect(modal).to_be_hidden()
+    task("Родитель приёмки")
+    task("Дочерняя задача", "Родитель приёмки")
+    parent = page.locator("#task-groups tr").filter(has_text="Родитель приёмки")
+    child = page.locator("#task-groups tr").filter(has_text="Дочерняя задача")
+    expect(parent.locator("xpath=following-sibling::tr[1]")).to_contain_text("Дочерняя задача")
+    child.get_by_role("button", name="Переместить").click()
+    modal.locator('[name="listId"]').select_option(label="Рабочий список")
+    modal.get_by_role("button", name="Переместить").click()
+    expect(child).to_contain_text("Рабочий список")
+    page.locator("#task-filters summary").click()
+    page.locator("#google-task-list").select_option(label="Рабочий список")
+    page.get_by_role("button", name="Переименовать список").click()
+    modal.get_by_label("Название списка").fill("Другой список")
+    modal.get_by_role("button", name="Сохранить").click()
+    expect(child).to_contain_text("Другой список")
+    child.get_by_role("button", name="Удалить тестовую задачу").click()
+    modal.get_by_role("button", name="Подтвердить удаление").click()
+    expect(child).to_have_count(0)
+    rows = page.request.get(origin + "/api/workspace").json()["tasks"]
+    assert next(item for item in rows if item["title"] == "Дочерняя задача")["status"] == "Отменено"
+    page.reload()
+    expect(inbox.locator("article").filter(has_text="План на день · 07.12.2026")).to_have_count(0)
+
+
+def run_synthetic(check_scenario, *, providers=False):
     repo = Path(__file__).resolve().parent.parent
     with tempfile.TemporaryDirectory() as directory, socket.socket() as listener:
         root = Path(directory)
@@ -771,14 +868,33 @@ def run_synthetic(check_scenario):
         subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
                         "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1",
                         "-keyout", str(key), "-out", str(cert)], check=True, capture_output=True)
-        subprocess.run([sys.executable, "-m", "saas_demo", "init", "--db", str(db)], cwd=repo, check=True)
+        init_flags = ["--allow-fixtures"] if providers else []
+        subprocess.run([sys.executable, "-m", "saas_demo", "init", "--db", str(db), *init_flags], cwd=repo, check=True)
+        if providers:
+            sys.path.insert(0, str(repo))
+            from demo_core import Workspace
+            import demo_otp
+            import demo_workflows
+            import neuroday_preferences
+            from neuroday_daily_notifications import prepare_inbox, deliver_inbox
+            workspace = Workspace(db)
+            demo_otp.prepare(workspace)
+            demo_otp.save_assistant(workspace, 1, "female", "Зиночка")
+            demo_workflows.prepare(workspace)
+            neuroday_preferences.prepare(workspace)
+            demo_workflows.task(workspace, 1, "create", {"title": "Синтетическое напоминание"})
+            prepare_inbox(workspace)
+            deliver_inbox(workspace, 1, "morning", now=datetime(2026, 12, 7, 9, tzinfo=timezone.utc))
+            with workspace.connect(write=True) as db_connection:
+                fixture_session = workspace.issue_session(db_connection, 1)
         listener.bind(("127.0.0.1", 0))
         port = listener.getsockname()[1]
         listener.close()
         origin = f"https://127.0.0.1:{port}"
+        serve_flags = ["--synthetic-workflows"] if providers else []
         with subprocess.Popen([sys.executable, "-m", "saas_demo", "serve", "--db", str(db),
                                "--cert", str(cert), "--key", str(key), "--port", str(port),
-                               "--test-mailbox", str(mailbox)], cwd=repo, stdout=subprocess.DEVNULL) as server:
+                               "--test-mailbox", str(mailbox), *serve_flags], cwd=repo, stdout=subprocess.DEVNULL) as server:
             try:
                 context = ssl.create_default_context(cafile=str(cert))
                 for _ in range(100):
@@ -793,7 +909,10 @@ def run_synthetic(check_scenario):
                     raise RuntimeError("Synthetic server did not start")
                 with sync_playwright() as playwright:
                     browser = playwright.chromium.launch(headless=True)
-                    check_scenario(browser, origin, mailbox)
+                    if providers:
+                        check_scenario(browser, origin, mailbox, fixture_session)
+                    else:
+                        check_scenario(browser, origin, mailbox)
             finally:
                 server.terminate()
 
@@ -804,6 +923,8 @@ def main():
     run_synthetic(check)
     run_synthetic(check_calendar_regressions)
     run_synthetic(check_google_tasks_ui)
+    run_synthetic(check_assignments_ui)
+    run_synthetic(check_provider_workflows, providers=True)
     print("PASS time zones, integration statuses, OAuth feedback, filters, editor and production calendar")
 
 

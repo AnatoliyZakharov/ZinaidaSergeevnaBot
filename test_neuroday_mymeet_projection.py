@@ -33,6 +33,36 @@ class MymeetProjectionTests(unittest.TestCase):
     def tasks_in_protocol(self, account, protocol):
         return [task for task in flow.snapshot(self.workspace, account)["tasks"] if task["protocol"] == protocol]
 
+    def test_read_bridge_imports_only_exact_own_event_without_duplicate_rows(self):
+        from neuroday_mymeet_read import sync
+
+        calendar = Mock(subject="google-test-subject")
+        other = {**self.meeting, "id": "other-meeting", "calendarEventId": "foreign"}
+        calendar.owned_event.side_effect = lambda event: (
+            self.event if event == "test-event" else {"id": event, "organizer": {"self": False}}
+        )
+        client = Mock()
+        client.candidates.return_value = [("foreign", other), ("test-event", self.meeting)]
+        client.protocol.side_effect = self.fetch
+        result = sync(self.workspace, 1, calendar, client, guard=lambda db: None)
+        self.assertEqual(result, {"protocols": 1, "tasks": 1})
+        self.fetch.assert_called_once_with("test-meeting")
+        self.assertEqual(sync(self.workspace, 1, calendar, client, guard=lambda db: None),
+                         {"protocols": 0, "tasks": 0})
+        self.assertEqual(flow.snapshot(self.workspace, 2)["protocols"], [])
+        self.assertEqual(len(flow.snapshot(self.workspace, 1)["protocols"]), 1)
+
+    def test_read_bridge_checks_binding_before_any_provider_read(self):
+        from neuroday_mymeet_read import sync
+
+        client = Mock()
+        calendar = Mock()
+        guard = Mock(side_effect=Rejected(409, "Сессия истекла."))
+        with self.assertRaises(Rejected):
+            sync(self.workspace, 1, calendar, client, guard=guard)
+        self.assertEqual(client.mock_calls, [])
+        self.assertEqual(calendar.mock_calls, [])
+
     def test_exact_ownership_required_before_fetch_and_no_foreign_mode(self):
         for event in ({"id": "other", "organizer": {"self": True}},
                       {"id": "test-event", "organizer": {"self": False}},

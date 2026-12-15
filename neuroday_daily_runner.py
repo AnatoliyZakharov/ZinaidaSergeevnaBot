@@ -6,7 +6,7 @@ integration credentials, or network transport.
 """
 from dataclasses import dataclass
 
-from neuroday_daily_jobs import SCHEDULES, claim, finish
+from neuroday_daily_jobs import SCHEDULES, assert_current, claim, finish
 from neuroday_imports import _external_key
 
 
@@ -18,6 +18,34 @@ class Dispatch:
     timezone_name: str
     idempotency_key: str
     attempt: int
+
+
+def _dispatch(ticket, timezone_name):
+    return Dispatch(
+        account=ticket.account, job=ticket.job, day=ticket.day,
+        timezone_name=timezone_name,
+        idempotency_key=_external_key("neuroday-daily", ticket.account, ticket.job, ticket.day),
+        attempt=ticket.attempt,
+    )
+
+
+async def sync_due(workspace, account, job, timezone_name, *, transport, clock):
+    """Claim a retry-safe import and fence completion across interruptions."""
+    if job not in SCHEDULES or not SCHEDULES[job].retry_safe:
+        raise ValueError("This runner accepts only retry-safe jobs")
+    ticket = claim(workspace, account, job, clock(), timezone_name)
+    if ticket is None:
+        return "not_due"
+    def guard(db):
+        assert_current(db, ticket, clock())
+
+    try:
+        confirmed = await transport(_dispatch(ticket, timezone_name), guard) is True
+    except Exception:
+        confirmed = False
+    if not finish(workspace, ticket, clock(), success=confirmed):
+        return "stale"
+    return "done" if confirmed else "retry_scheduled"
 
 
 def run_due(workspace, account, job, timezone_name, *, transport, clock):
@@ -33,12 +61,7 @@ def run_due(workspace, account, job, timezone_name, *, transport, clock):
     ticket = claim(workspace, account, job, clock(), timezone_name)
     if ticket is None:
         return "not_due"
-    dispatch = Dispatch(
-        account=ticket.account, job=ticket.job, day=ticket.day,
-        timezone_name=timezone_name,
-        idempotency_key=_external_key("neuroday-daily", ticket.account, ticket.job, ticket.day),
-        attempt=ticket.attempt,
-    )
+    dispatch = _dispatch(ticket, timezone_name)
     try:
         confirmed = transport(dispatch) is True
     except Exception:

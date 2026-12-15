@@ -217,6 +217,44 @@ function showMeetingEditor(item = null) {
   });
 }
 
+async function fixtureCalendarChange(action, payload) {
+  const post = (name, data) => request("/api/fixture/calendar/" + name, {
+    method: "POST", csrf: true, data: {...data, confirmed: true},
+  });
+  await post(action, payload);
+  try {
+    await post("refresh", {});
+  } catch {
+    showNotice("Изменения приняты. Повторно откройте календарь, если расписание не обновилось.");
+  }
+}
+
+function showFixtureMeetingEditor(item = null) {
+  const zone = state.calendarTimezone || calendarActiveZone();
+  const day = calendarDay || calendarDateKey(new Date(), zone);
+  const operationId = crypto.randomUUID();
+  dialog(item ? "Редактирование тестовой встречи" : "Новая встреча в тестовом календаре", [
+    field("Название встречи", "title", item?.title, "text", true),
+    field("Начало", "localStart", item?.starts_at.slice(0, 16) || day + "T10:00", "datetime-local", true),
+    field("Окончание", "localEnd", item?.ends_at.slice(0, 16) || day + "T11:00", "datetime-local", true),
+  ], [control("Сохранить", null, {submit: true})], data => fixtureCalendarChange(item ? "update" : "create",
+     {...data, operationId, displayTimezone: zone, eventId: item?.fixtureEventId, revision: item?.fixtureRevision}));
+}
+
+function fixtureMeetingActions(item) {
+  const payload = {eventId: item.fixtureEventId, revision: item.fixtureRevision};
+  const invite = control("Пригласить тестовых участников", () => {
+    dialog("Тестовые приглашения", [field("Адреса .test через запятую", "addresses", "", "text", true)],
+      [control("Подтвердить имитацию отправки", null, {submit: true})],
+      data => fixtureCalendarChange("invite", {...payload, addresses: data.addresses.split(",").map(value => value.trim())}));
+  });
+  if (item.attendees) return [invite];
+  return [control("Редактировать", () => showFixtureMeetingEditor(item)), invite,
+    control("Отменить встречу", () => dialog("Отмена тестовой встречи",
+      [element("p", item.title)], [control("Подтвердить отмену", null, {submit: true})],
+      () => fixtureCalendarChange("cancel", payload)))];
+}
+
 function openMeeting(item) {
   const now = new Date();
   const zone = state.calendarTimezone;
@@ -240,7 +278,8 @@ function openMeeting(item) {
     content.push(row);
   }
   dialog(ended ? "Прошедшая встреча" : "Карточка встречи", content,
-         ended || item.read_only ? [] : [control("Редактировать", () => showMeetingEditor(item))]);
+         ended ? [] : item.fixtureEventId && state.calendarFixture && !item.all_day ? fixtureMeetingActions(item)
+           : item.read_only ? [] : [control("Редактировать", () => showMeetingEditor(item))]);
 }
 
 function showTaskEditor() {
@@ -291,14 +330,13 @@ function showGoogleTaskEditor() {
   dialog("Создание задачи в Google Tasks", [listLabel, parentLabel,
     field("Название", "title", "", "text", true), field("Описание", "notes", "", "textarea"),
     field("Срок исполнения", "due", "", "date")], [control("Создать в Google Tasks", null, {submit: true})],
-    ({parentId, ...data}) => request("/api/integrations/google-tasks/task", {
-      method: "POST", csrf: true,
-      data: {...data, action: "create", requestId, ...(parentId ? {parentId: Number(parentId)} : {})},
+    ({parentId, ...data}) => sendGoogleTask({
+      ...data, action: "create", requestId, ...(parentId ? {parentId: Number(parentId)} : {}),
     }));
 }
 
 function sendGoogleTask(operation) {
-  return request("/api/integrations/google-tasks/task", {
+  return request(state.tasksFixture ? "/api/fixture/google-tasks" : "/api/integrations/google-tasks/task", {
     method: "POST", csrf: true, data: operation,
   });
 }
@@ -314,6 +352,62 @@ function editGoogleTask(item) {
       if (changes.length) return sendGoogleTask({...Object.fromEntries(changes),
         action: "patch", requestId, id: item.id, version: item.version});
     });
+}
+
+function fixtureListPicker(lists, selected) {
+  const wrapper = element("label", "Список Google Tasks");
+  wrapper.className = "field";
+  const select = element("select");
+  select.name = "listId";
+  select.required = true;
+  for (const list of lists) {
+    const option = element("option", list.title);
+    option.value = list.id;
+    select.append(option);
+  }
+  if (selected) select.value = selected;
+  wrapper.append(select);
+  return wrapper;
+}
+
+function editFixtureTaskList(list) {
+  const requestId = crypto.randomUUID();
+  dialog(list ? "Переименовать список" : "Новый список Google Tasks",
+    [field("Название списка", "title", list?.title, "text", true)],
+    [control("Сохранить", null, {submit: true})], data => sendGoogleTask(list
+      ? {...data, requestId, action: "rename_list", listId: list.id, revision: list.revision}
+      : {...data, requestId, action: "create_list"}));
+}
+
+function moveFixtureTask(item) {
+  const requestId = crypto.randomUUID();
+  const picker = fixtureListPicker(workflow.data.googleTaskLists, item.googleTask.list_id);
+  const select = picker.querySelector("select");
+  const fieldset = element("label", "Родительская задача");
+  fieldset.className = "field";
+  const parent = element("select");
+  parent.name = "parentId";
+  fieldset.append(parent);
+  const refreshParents = (selected = "") => {
+    const none = element("option", "Без родительской задачи");
+    none.value = "";
+    parent.replaceChildren(none);
+    for (const task of workflow.data.tasks) {
+      if (task.id === item.id || task.status === "Отменено" || task.googleTask?.assigned
+          || task.googleTask?.list_id !== select.value) continue;
+      const option = element("option", task.title);
+      option.value = task.id;
+      parent.append(option);
+    }
+    parent.value = [...parent.options].some(option => option.value === selected) ? selected : "";
+  };
+  select.addEventListener("change", () => refreshParents());
+  refreshParents(String(item.googleTask.parent_id ?? ""));
+  dialog("Перемещение тестовой задачи", [picker, fieldset],
+    [control("Переместить", null, {submit: true})], data => sendGoogleTask({
+      listId: data.listId, parentId: data.parentId ? Number(data.parentId) : null,
+      action: "move", requestId, id: item.id, version: item.version,
+    }));
 }
 
 function taskIcon(action, label, callback) {
@@ -491,7 +585,19 @@ function taskActions(item, protocol = false) {
   const actions = element("div");
   actions.className = "row-actions";
   if (item.googleTask) {
-    if (item.googleTask.editable) actions.append(taskIcon("edit", "Редактировать", () => editGoogleTask(item)));
+    if (item.googleTask.editable) {
+      actions.append(taskIcon("edit", "Редактировать", () => editGoogleTask(item)));
+      if (workflow.data?.googleTasksFixture && item.status !== "Отменено") {
+        actions.append(control("Переместить", () => moveFixtureTask(item)));
+        actions.append(taskIcon("delete", "Удалить тестовую задачу", () => {
+          const requestId = crypto.randomUUID();
+          dialog("Удаление тестовой задачи", [element("p", item.title)],
+            [control("Подтвердить удаление", null, {submit: true})], () => sendGoogleTask({
+              action: "delete", requestId, id: item.id, version: item.version, confirmed: true,
+            }));
+        }));
+      }
+    }
     return actions;
   }
   const label = !protocol && item.status === pendingStatus ? "Проверить" : "Редактировать";
@@ -656,6 +762,21 @@ function renderTasks() {
       for (let index = descendants.length - 1; index >= 0; index--) pending.push(descendants[index]);
     }
   }
+  if (workflow.data.googleTasksFixture) {
+    const toolbar = element("div");
+    toolbar.className = "workflow-toolbar";
+    toolbar.append(control("Обновить тестовые списки", async () => {
+      try {
+        await sendGoogleTask({action: "refresh"});
+        await loadRows();
+      } catch (error) {
+        showNotice(error.message);
+      }
+    }), control("Создать список", () => editFixtureTaskList()));
+    const selected = lists.find(list => list.id === listSelect.value);
+    if (selected?.revision) toolbar.append(control("Переименовать список", () => editFixtureTaskList(selected)));
+    target.append(toolbar);
+  }
   if (workflow.data.googleTasksCreate && workflow.data.googleTaskLists.length) {
     target.append(control("Создать в Google Tasks", showGoogleTaskEditor));
   }
@@ -672,6 +793,31 @@ function renderTasks() {
     result.append(taskGroupBody(columns.length, (bySource ? "source:" : "due:") + key, label, rows));
   }
   target.append(wrapper);
+}
+
+function assignmentEditor(item) {
+  const updating = Boolean(item);
+  dialog(updating ? "Редактирование поручения" : "Новое поручение", [
+    field("Название", "title", item?.title, "text", true),
+    field("Исполнитель", "assignee", item?.assignee, "text", !updating),
+    field("Поручитель", "assigner", item?.assigner || (updating ? "" : "Я")),
+    field("Срок исполнения", "due", item?.due, "date"),
+  ], [control("Сохранить", null, {submit: true})], data => sendWorkflow(updating ? "edit" : "create",
+    updating ? {...data, id: item.id, version: item.version} : {...data, visibility: "work"}));
+}
+
+function renderAssignments() {
+  const target = byId("assignment-rows");
+  const rows = (workflow.data?.tasks || [])
+    .filter(item => visibleSpace(item) && !item.googleTask
+      && (item.protocol || item.assignee || item.assigner && item.assigner !== "Я"))
+    .map(item => [statusCheck(item), item.title, item.assigner || "—", item.assignee || "—",
+      displayTaskDate(item.due), item.status, item.status === pendingStatus
+        ? control("Проверить", () => { setSection("tasks"); byId("task-view").querySelector('[data-task-tab="pending"]').click(); })
+        : taskIcon("edit", "Редактировать", () => assignmentEditor(item))]);
+  target.replaceChildren(rows.length
+    ? table(["Готово", "Поручение", "Поручитель", "Исполнитель", "Срок", "Статус", "Действия"], rows)
+    : element("p", "Подходящих поручений пока нет."));
 }
 
 function renderProtocols() {
@@ -734,6 +880,7 @@ async function loadWorkflowSection(section, version) {
       renderCalendar(data.schedule, data.birthdays, data.calendarTimezone);
     }
     else if (section === "tasks") renderTasks();
+    else if (section === "assignments") renderAssignments();
     else renderProtocols();
   } catch (error) {
     if (version !== state.loadVersion) return;
@@ -743,7 +890,10 @@ async function loadWorkflowSection(section, version) {
 }
 
 byId("create-meeting").addEventListener("click", () => showMeetingEditor());
+byId("fixture-calendar-create").addEventListener("click", () => showFixtureMeetingEditor());
 byId("create-task").addEventListener("click", () => showTaskEditor());
+byId("assignments-tab").addEventListener("click", () => void setSection("assignments"));
+byId("assignment-create").addEventListener("click", () => assignmentEditor());
 byId("protocols-tab").addEventListener("click", () => { workflow.protocol = ""; void setSection("protocols"); });
 byId("include-completed").addEventListener("change", renderProtocols);
 for (const id of ["task-search", "task-source"]) {

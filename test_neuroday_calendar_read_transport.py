@@ -5,7 +5,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from demo_core import Rejected
 from neuroday_calendar_read_transport import (
-    EVENTS, HOST, MAX_BODY, CalendarReadTransport, HttpsCalendarClient, VerifiedPrimary,
+    EVENTS, HOST, MAX_BODY, CalendarReadTransport, CalendarWriteTransport, HttpsCalendarClient, VerifiedPrimary,
 )
 from neuroday_google_calendar import OwnedCalendar, ProviderError
 from test_neuroday_google_calendar import event
@@ -40,8 +40,9 @@ class CalendarConnection:
         self.call = None
         self.closed = False
 
-    def request(self, method, target, headers):
+    def request(self, method, target, headers, body=None):
         self.call = method, target, headers
+        self.request_body = body
 
     def getresponse(self):
         return self.response
@@ -70,6 +71,29 @@ class CalendarReadTransportTest(unittest.TestCase):
         return CalendarReadTransport(self.resolve, subject="sub", calendar_id="primary",
                                      enabled=enabled,
                                      client=HttpsCalendarClient(connection_factory=self.connect))
+
+    def test_owned_calendar_writer_requires_event_approval_and_never_notifies(self):
+        reader = self.transport()
+        writer = CalendarWriteTransport(reader, approved=True, guard=lambda: None,
+                                        event_allowed=lambda verb, event_id: event_id == "allowed",
+                                        connection_factory=self.connect)
+        calendar = OwnedCalendar(writer, subject="sub", calendar_id="primary")
+        self.responses = [Response(200, event("allowed")), Response(412, {"error": "private"})]
+        changes = {"title": "Сдвиг", "start": event("allowed")["start"], "end": event("allowed")["end"]}
+        with self.assertRaises(ProviderError) as error:
+            calendar.update("allowed", '"v1"', confirmed=True, **changes)
+        self.assertEqual(error.exception.status, 412)
+        call = self.connections[-1]
+        method, target, headers = call.call
+        self.assertEqual((method, target, headers["If-Match"]), ("PATCH", EVENTS + "/allowed?sendUpdates=none", '"v1"'))
+        self.assertEqual(json.loads(call.request_body)["summary"], "Сдвиг")
+        self.assertNotIn("private", str(error.exception))
+        for target, updates in (("foreign", "none"), ("allowed", "all")):
+            with self.assertRaises(Rejected):
+                writer.delete_event("primary", target, if_match='"v1"', send_updates=updates)
+        self.assertEqual(len(self.connections), 2)
+        with self.assertRaises(Rejected):
+            CalendarWriteTransport(reader).get_event("primary", "allowed")
 
     def test_paged_primary_sync_only_fetches_supported_fields_with_fixed_host(self):
         self.responses = [

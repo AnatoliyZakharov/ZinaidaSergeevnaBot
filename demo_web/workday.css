@@ -296,3 +296,5 @@
 }
 .calendar-grid .calendar-today h2 { font-weight: 750; }
 .regional-clocks time { font-size: 1.55rem; line-height: 1; }
+
+.reminder-text { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }

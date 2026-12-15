@@ -64,8 +64,18 @@ async function showSession(session) {
     byId("integration-cards")?.replaceChildren();
   }
   state.csrf = nextCsrf;
+  state.reminderFixture = Boolean(session.reminderFixture);
+  state.calendarFixture = Boolean(session.calendarFixture);
+  state.tasksFixture = Boolean(session.tasksFixture);
+  if (byId("fixture-calendar-create")) byId("fixture-calendar-create").hidden = !state.calendarFixture;
+  if (state.reminderFixture) void loadReminderInbox();
+  else if (byId("reminder-inbox")) {
+    byId("reminder-inbox").replaceChildren();
+    byId("reminder-inbox").hidden = true;
+  }
   if (typeof configureVoice === "function") configureVoice(session);
-  if (byId("analytics-tab")) byId("analytics-tab").hidden = !session.adminFixture;
+  state.adminAnalytics = Boolean(session.adminAnalytics);
+  if (byId("analytics-tab")) byId("analytics-tab").hidden = !(session.adminFixture || state.adminAnalytics);
   byId("link-screen").hidden = Boolean(session.linked);
   byId("workspace").hidden = !session.linked;
   byId("account").hidden = !session.linked;
@@ -166,7 +176,7 @@ function renderRows(items) {
 
 async function loadRows() {
   const version = ++state.loadVersion;
-  if (typeof loadWorkflowSection === "function" && ["schedule", "tasks", "protocols"].includes(state.section)) {
+  if (typeof loadWorkflowSection === "function" && ["schedule", "tasks", "assignments", "protocols"].includes(state.section)) {
     return loadWorkflowSection(state.section, version);
   }
   if (state.section === "schedule" && byId("calendar-view")) {
@@ -679,6 +689,7 @@ for (const [id, delta] of [["calendar-today", 0], ["calendar-prev", -7], ["calen
 if (byId("calendar-grid")) {
   setInterval(() => {
     if (!state.csrf || document.hidden || document.querySelector("dialog[open]")) return;
+    if (state.reminderFixture) void loadReminderInbox();
     if (state.section === "tasks") {
       if (workflow.data?.googleTasksSync && !byId("task-groups").querySelector("[data-editing]")) void loadRows();
       return;
@@ -698,6 +709,7 @@ function setSection(section) {
   if (byId("show-birthdays-label")) byId("show-birthdays-label").hidden = section !== "schedule";
   const home = section === "home";
   const tasks = section === "tasks";
+  const assignments = section === "assignments";
   const settings = section === "settings";
   const integrations = section === "integrations";
   const contacts = section === "contacts";
@@ -717,6 +729,8 @@ function setSection(section) {
   if (calendar) calendar.hidden = section !== "schedule";
   if (byId("task-view")) {
     byId("task-view").hidden = !tasks;
+    byId("assignments-view").hidden = !assignments;
+    byId("assignments-tab").setAttribute("aria-pressed", String(assignments));
     byId("settings-view").hidden = !settings;
     byId("contacts-view").hidden = !contacts;
     byId("admin-view").hidden = !analytics;
@@ -728,10 +742,10 @@ function setSection(section) {
     byId("protocol-view").hidden = section !== "protocols";
     byId("protocol-navigation").hidden = section !== "protocols";
     byId("protocols-tab").setAttribute("aria-pressed", String(section === "protocols"));
-    byId("workspace-heading").textContent = home ? "Мой день" : tasks ? "Мои задачи" :
+    byId("workspace-heading").textContent = home ? "Мой день" : tasks ? "Мои задачи" : assignments ? "Мои поручения" :
       settings ? "Настройки" : integrations ? "Интеграции" : contacts ? "Контакты" : analytics ? "Аналитика" : section === "protocols" ? "Протоколы" : "Календарь";
   }
-  byId("records").hidden = home || settings || integrations || contacts || analytics || Boolean(calendar && ["schedule", "tasks", "protocols"].includes(section));
+  byId("records").hidden = home || settings || integrations || contacts || analytics || Boolean(calendar && ["schedule", "tasks", "assignments", "protocols"].includes(section));
   byId("detail-heading").textContent = tasks ? "Статус" : "Начало";
   byId("status-field").hidden = !tasks;
   showNotice("");
@@ -785,7 +799,7 @@ async function changeIntegration(id, action, feedback) {
       return;
     }
     const message = {check: "Доступ подтверждён.",
-      sync: id === "google-tasks" ? "Задачи обновлены." : "Календарь обновлён.",
+      sync: id === "mymeet" ? "Протоколы обновлены." : id === "google-tasks" ? "Задачи обновлены." : "Календарь обновлён.",
       disconnect: "Подключение в Neuroday отключено."}[action];
     await loadIntegrations({ id, action, message }, result);
   } catch (error) {
@@ -794,7 +808,7 @@ async function changeIntegration(id, action, feedback) {
       await integrationSessionExpired();
     } else if (action === "check" || action === "sync") {
       const message = action === "sync"
-        ? (id === "google-tasks" ? error.message : "Не удалось обновить календарь.")
+        ? (id === "google-calendar" ? "Не удалось обновить календарь." : error.message)
         : "Ошибка проверки доступа. Попробуйте ещё раз.";
       await loadIntegrations({ id, action, message });
     } else {
@@ -856,7 +870,10 @@ function renderIntegrationCard(service, connection, result) {
     button.addEventListener("click", () => void changeIntegration(id, action, feedback));
     actions.append(button);
   };
-  if (status === "connected") {
+  if (connection?.mymeetRead) {
+    if (connection.syncEnabled) addAction("sync", "Обновить протоколы");
+    else details.append(integrationElement("p", "integration-last-sync", "Подключите Google Calendar организатора."));
+  } else if (status === "connected") {
     addAction("check", "Проверить доступ");
     if (connection.syncEnabled && id === "google-calendar") addAction("sync", "Обновить календарь");
     if (connection.syncEnabled && id === "google-tasks") addAction("sync", "Обновить задачи");
@@ -864,7 +881,7 @@ function renderIntegrationCard(service, connection, result) {
     addAction("connect", status === "reauth_required" ? "Подключить заново" : "Подключить",
       status !== "disconnected" && status !== "reauth_required");
   }
-  if (status === "connected" || status === "reauth_required") addAction("disconnect", "Отключить");
+  if (!connection?.mymeetRead && (status === "connected" || status === "reauth_required")) addAction("disconnect", "Отключить");
   footer.append(details, actions);
   card.append(heading, integrationElement("p", "integration-description", description), footer, feedback);
   return card;
@@ -994,6 +1011,50 @@ request("/api/session").then(showSession).catch(() => {
 });
 
 byId("contacts-tab")?.addEventListener("click", () => void setSection("contacts"));
+
+let reminderVersion = 0;
+
+async function loadReminderInbox(receipt) {
+  const version = ++reminderVersion;
+  const panel = byId("reminder-inbox");
+  const session = state.csrf;
+  try {
+    const {items} = await request("/api/fixture/reminders", receipt
+      ? {method: "POST", data: {receipt}, csrf: true} : undefined);
+    if (session !== state.csrf || !state.reminderFixture || version !== reminderVersion) return;
+    if (!items.length) {
+      panel.replaceChildren();
+      panel.hidden = true;
+      return;
+    }
+    const summary = document.createElement("details");
+    const title = document.createElement("summary");
+    title.textContent = "Напоминания (" + items.length + ")";
+    summary.append(title);
+    summary.open = panel.querySelector("details")?.open ?? false;
+    for (const reminder of items) {
+      const row = document.createElement("article");
+      const text = document.createElement("pre");
+      text.className = "reminder-text";
+      text.textContent = reminder.text;
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "quiet";
+      button.textContent = "Прочитано";
+      button.addEventListener("click", async () => {
+        button.disabled = true;
+        await loadReminderInbox(reminder.receipt);
+        button.disabled = false;
+      });
+      row.append(text, button);
+      summary.append(row);
+    }
+    panel.replaceChildren(summary);
+    panel.hidden = false;
+  } catch (error) {
+    if (receipt && session === state.csrf) showNotice(error.message, byId("assistant-command-status"));
+  }
+}
 
 let pendingAssistantCommand;
 

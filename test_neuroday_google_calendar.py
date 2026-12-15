@@ -3,7 +3,7 @@ import copy
 import unittest
 
 from demo_core import Rejected
-from neuroday_google_calendar import OwnedCalendar, ProviderError
+from neuroday_google_calendar import OwnedCalendar, ProviderError, SyntheticCalendarTransport
 
 
 def event(event_id, **changes):
@@ -174,6 +174,71 @@ class OwnedCalendarTest(unittest.TestCase):
         self.assertEqual(self.transport.events["two"]["description"], "Ручная правка")
         self.assertEqual(len(self.transport.writes), 2)
 
+    def test_telemost_receipt_blocks_uncertain_creation_and_reuses_confirmed_link(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import Mock
+        from demo_core import Workspace
+        from neuroday_telemost import prepare, reconcile
+
+        with TemporaryDirectory() as directory:
+            workspace = Workspace(Path(directory) / "fixture.sqlite")
+            workspace.initialize(allow_fixtures=True)
+            prepare(workspace)
+            self.transport.events["meeting"] = event("meeting")
+            callback = Mock(side_effect=TimeoutError)
+            def run():
+                return reconcile(workspace, 1, self.calendar, "meeting",
+                                 create_conference=callback, guard=lambda db: None)
+            with self.assertRaises(TimeoutError):
+                run()
+            workspace = Workspace(workspace.path)
+            self.assertEqual(run(), "uncertain_create")
+            callback.assert_called_once()
+
+            self.transport.events["other"] = event("other", description="Описание")
+            create = Mock(return_value="https://telemost.yandex.ru/j/1234")
+            def attach():
+                return reconcile(workspace, 1, self.calendar, "other",
+                                 create_conference=create, guard=lambda db: None)
+            self.transport.patch_race = True
+            with self.assertRaises(ProviderError):
+                attach()
+            self.transport.patch_race = False
+            self.assertEqual(attach(), "attached")
+            self.assertEqual(attach(), "already_has_link")
+            create.assert_called_once()
+            self.assertTrue(self.transport.events["other"]["description"].startswith("Описание"))
+
+    def test_automatic_telemost_pass_checks_owned_window_and_existing_links(self):
+        from datetime import datetime
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import Mock
+        from demo_core import Workspace
+        from neuroday_telemost import prepare, process_upcoming
+
+        with TemporaryDirectory() as directory:
+            workspace = Workspace(Path(directory) / "fixture.sqlite")
+            workspace.initialize(allow_fixtures=True)
+            prepare(workspace)
+            meetings = {
+                "free": event("free"),
+                "manual": event("manual", location="https://meet.google.com/abc-defg-hij"),
+                "foreign": event("foreign", organizer={"self": False}),
+                "old": event("old", start={"dateTime": "2026-12-01T10:00:00Z"},
+                             end={"dateTime": "2026-12-01T11:00:00Z"}),
+            }
+            self.transport.events.update(meetings)
+            self.transport.pages[(None, None)] = {"items": list(meetings.values()), "nextSyncToken": "first"}
+            create = Mock(return_value="https://telemost.yandex.ru/j/1234")
+            result = process_upcoming(workspace, 1, self.calendar, create_conference=create,
+                                      guard=lambda db: None, now=datetime.fromisoformat("2026-12-05T00:00:00Z"))
+            self.assertEqual(result, {"attached": 1, "already_has_link": 1})
+            create.assert_called_once()
+            self.assertEqual(len(self.transport.writes), 1)
+            self.assertEqual(self.transport.writes[0][-1]["send_updates"], "none")
+
     def test_synthetic_invitations_require_confirmation_and_do_not_repeat(self):
         target = "fixture-event"
         self.transport.events[target] = event(target)
@@ -195,6 +260,66 @@ class OwnedCalendarTest(unittest.TestCase):
         with self.assertRaises(Rejected):
             self.calendar.invite_fixture(target, '"v2"', ["another@example.test"], confirmed=True)
         self.assertEqual(len(self.transport.writes), 1)
+
+
+class SyntheticCalendarTransportTest(unittest.TestCase):
+    def setUp(self):
+        self.transport, self.calendar = self.calendar_for("fixture-user")
+        self.dates = {"start": {"dateTime": "2026-12-05T11:00:00+03:00"},
+                      "end": {"dateTime": "2026-12-05T12:00:00+03:00"}}
+
+    @staticmethod
+    def calendar_for(subject):
+        binding = {"subject": subject, "calendar_id": "fixture-primary"}
+        transport = SyntheticCalendarTransport(**binding)
+        return transport, OwnedCalendar(transport, **binding)
+
+    def test_create_update_invite_and_cancel_project_through_cursor(self):
+        empty = self.calendar.sync()
+        create = {"operation_id": "synthetic_create_001", "title": "Событие", **self.dates, "confirmed": True}
+        event = self.calendar.create(**create)
+        self.assertEqual(self.calendar.create(**create), event)
+        current = self.calendar.sync(empty)
+        self.assertEqual(current.events, (event,))
+        edited = self.calendar.update(event.id, event.version, title="Правка", confirmed=True, **self.dates)
+        with self.assertRaises(Rejected):
+            self.calendar.cancel(event.id, event.version, confirmed=True)
+        self.assertEqual(self.calendar.sync(current).events, (edited,))
+        args = (event.id, edited.version, ["guest@example.test"])
+        invited = self.calendar.invite_fixture(*args, confirmed=True)
+        self.assertEqual(self.calendar.invite_fixture(*args, confirmed=True), invited)
+        self.assertEqual(self.transport.notification_count, 1)
+        with self.assertRaises(Rejected):
+            self.calendar.invite_fixture(event.id, invited.version, ["guest@example.com"], confirmed=True)
+        self.assertEqual(self.transport.notification_count, 1)
+
+        other = self.calendar.create(**{**create, "operation_id": "synthetic_create_002"})
+        before_cancel = self.calendar.sync(current)
+        self.calendar.cancel(other.id, other.version, confirmed=True)
+        self.assertEqual(self.calendar.sync(before_cancel).events, (invited,))
+        with self.assertRaises(Rejected):
+            self.calendar.create(**{**create, "operation_id": "synthetic_create_002"})
+
+    def test_cursor_survives_retry_and_cannot_reuse_old_epoch(self):
+        create = {"operation_id": "synthetic_create_001", "title": "Событие", **self.dates, "confirmed": True}
+        committed = self.transport.insert_event
+
+        def lose_response(*args, **kwargs):
+            committed(*args, **kwargs)
+            raise ProviderError(502)
+
+        self.transport.insert_event = lose_response
+        with self.assertRaises(ProviderError):
+            self.calendar.create(**create)
+        original = self.calendar.create(**create)
+        before_restart = self.calendar.sync()
+        _, restarted = self.calendar_for("fixture-user")
+        replacement = restarted.create(**{**create, "operation_id": "synthetic_create_002"})
+        self.assertEqual(restarted.sync(before_restart).events, (replacement,))
+        _, other = self.calendar_for("other-fixture-user")
+        with self.assertRaises(ProviderError):
+            other.owned_event(original.id)
+        self.assertNotEqual(other.create(**create).id, original.id)
 
 
 if __name__ == "__main__":

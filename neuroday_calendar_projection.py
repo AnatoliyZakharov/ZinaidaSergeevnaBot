@@ -155,8 +155,10 @@ def _window_events(db, space, include_received, view, week_start, now, zone):
 
 
 def items(workspace, account, *, subject, calendar_id, display_timezone,
-          include_received=False, guard=None, view=None, week_start=None, now=None):
+          include_received=False, guard=None, view=None, week_start=None, now=None, fixture_refs=False):
     """Return scoped events, optionally limited to a displayed day or week."""
+    if fixture_refs:
+        workspace.require_fixture_writes()
     if view not in (None, "none", "day", "week") or (
         view == "week" and (type(week_start) is not date or not 1900 <= week_start.year <= 2200)
     ):
@@ -198,6 +200,7 @@ def items(workspace, account, *, subject, calendar_id, display_timezone,
         "source": "Google Calendar",
         "visibility": "work" if include_received else "personal",
         "read_only": True,
+        **({"fixtureEventId": event.id, "fixtureRevision": event.version} if fixture_refs else {}),
         **({
             "organizer": event.details.organizer,
             "attendees": ", ".join(event.details.attendees),

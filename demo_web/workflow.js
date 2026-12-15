@@ -194,27 +194,102 @@ function meetingAttendees(initial = "") {
   return box;
 }
 
-function showMeetingEditor(item = null) {
+function meetingTimeField(label, name, value) {
+  const wrapper = element("div");
+  const inputField = field(label, name, value, "datetime-local", true);
+  const input = inputField.querySelector("input");
+  const picker = element("select");
+  picker.setAttribute("aria-label", "Выбрать время: " + label.toLowerCase());
+  const prompt = element("option", "Выбрать время");
+  prompt.value = "";
+  picker.append(prompt);
+  for (let minutes = 0; minutes < 1440; minutes += 15) {
+    const clock = meetingSlotTime(minutes);
+    const option = element("option", clock);
+    option.value = clock;
+    picker.append(option);
+  }
+  const sync = () => {
+    picker.value = input.value.slice(11, 16);
+    if (picker.selectedIndex < 0) picker.value = "";
+  };
+  picker.addEventListener("change", () => {
+    if (!picker.value) return;
+    input.value = (input.value.slice(0, 10) || value.slice(0, 10)) + "T" + picker.value;
+    input.dispatchEvent(new Event("input", {bubbles: true}));
+  });
+  input.addEventListener("input", sync);
+  sync();
+  wrapper.className = "meeting-time-field";
+  wrapper.append(inputField, picker);
+  return {wrapper, input, sync};
+}
+
+function showMeetingEditor(item = null, slot = "") {
   const zone = state.calendarTimezone || calendarActiveZone();
   const day = calendarDay || calendarDateKey(new Date(), zone);
-  const start = item ? item.starts_at.slice(0, 16) : day + "T10:00";
-  const elapsedHour = new Date(Date.parse(start + "Z") + 3600000).toISOString().slice(0, 16);
-  const end = item?.ends_at ? item.ends_at.slice(0, 16) : elapsedHour;
+  const start = item ? item.starts_at.slice(0, 16) : slot || day + "T10:00";
+  const wallHour = new Date(Date.parse(start + "Z") + 3600000).toISOString().slice(0, 16);
+  const from = meetingTimeField("Начало", "starts_at", start);
+  const to = meetingTimeField("Окончание", "ends_at", item?.ends_at?.slice(0, 16) || wallHour);
+  const requestId = crypto.randomUUID();
+  const feedback = element("p");
+  feedback.setAttribute("role", "status");
+  feedback.hidden = true;
+  let revision = 0;
+  let defaultEnd = false;
+  let pending = Promise.resolve();
+  const adjustEnd = () => {
+    const generation = ++revision;
+    const value = from.input.value;
+    defaultEnd = false;
+    to.input.setCustomValidity("");
+    showNotice("", feedback);
+    if (!value) return;
+    pending = request("/api/workspace/meeting_end?" + new URLSearchParams({start: value})).then(({end}) => {
+      if (generation !== revision) return;
+      to.input.value = end;
+      to.sync();
+      defaultEnd = true;
+    }).catch(error => {
+      if (generation !== revision) return;
+      to.input.setCustomValidity(error.message);
+      showNotice(error.message, feedback);
+    });
+  };
+  from.input.addEventListener("input", adjustEnd);
+  to.input.addEventListener("input", () => {
+    ++revision;
+    defaultEnd = false;
+    to.input.setCustomValidity("");
+    showNotice("", feedback);
+  });
   dialog(item ? "Редактирование встречи" : "Создание встречи", [
     field("Название встречи", "title", item?.title, "text", true),
-    field("Начало", "starts_at", start, "datetime-local", true),
-    field("Окончание", "ends_at", end, "datetime-local", true),
+    from.wrapper, to.wrapper, feedback,
     meetingAttendees(item?.attendees),
     field("Место / сервис", "venue", item?.venue),
     field("Описание", "description", item?.description, "textarea"),
-  ], [control("Сохранить", null, { submit: true })],
-  (values) => {
+  ], [control("Сохранить", null, {submit: true})], async values => {
+    await pending;
+    if (!from.input.validity.valid || !to.input.validity.valid) {
+      throw new Error(from.input.validationMessage || to.input.validationMessage);
+    }
     if (zone !== (calendarActiveZone() || state.calendarTimezone)) {
       throw new Error("Часовой пояс изменился. Откройте редактор снова перед сохранением встречи.");
     }
-    return sendWorkflow("meeting", { ...values, id: item?.id, version: item?.version, displayTimezone: zone,
-      visibility: !item && byId("space-work").checked && !byId("space-personal").checked ? "work" : undefined });
+    return sendWorkflow("meeting", {...values, starts_at: from.input.value, ends_at: to.input.value,
+      defaultEnd, requestId: item ? undefined : requestId, id: item?.id, version: item?.version, displayTimezone: zone,
+      visibility: !item && byId("space-work").checked && !byId("space-personal").checked ? "work" : undefined});
   });
+  if (!item) adjustEnd();
+}
+
+function confirmMeetingCancellation(item) {
+  const cancel = control("Подтвердить отмену", null, {submit: true});
+  cancel.classList.add("meeting-danger");
+  dialog("Отменить встречу?", [element("p", item.title), element("p", "Встреча сохранится в истории отменённых.")],
+    [cancel], () => sendWorkflow("cancel_meeting", {id: item.id, version: item.version, confirmed: true}));
 }
 
 async function fixtureCalendarChange(action, payload) {
@@ -267,6 +342,7 @@ function openMeeting(item) {
     ? [...new Set([item.canonical_start, calendarShiftDate(item.canonical_end, -1)])].join(" — ")
     : [item.starts_at, item.ends_at].filter(Boolean).map(value => value.replace("T", " ")).join(" — ");
   const content = [element("h3", item.title), element("p", dates)];
+  if (item.cancelled) content.push(element("p", "Встреча отменена"));
   if (item.read_only) content.push(element("p", meetingDuration(item)));
   if (item.organizer) content.push(element("p", "Организатор: " + item.organizer));
   const join = conferenceLink(item.join_url);
@@ -277,9 +353,11 @@ function openMeeting(item) {
     row.append(element("strong", label), element("p", value || "—"));
     content.push(row);
   }
-  dialog(ended ? "Прошедшая встреча" : "Карточка встречи", content,
-         ended ? [] : item.fixtureEventId && state.calendarFixture && !item.all_day ? fixtureMeetingActions(item)
-           : item.read_only ? [] : [control("Редактировать", () => showMeetingEditor(item))]);
+  const cancel = control("Отменить встречу", () => confirmMeetingCancellation(item));
+  cancel.classList.add("meeting-danger");
+  dialog(item.cancelled ? "Отменённая встреча" : ended ? "Прошедшая встреча" : "Карточка встречи", content,
+         item.cancelled || ended ? [] : item.fixtureEventId && state.calendarFixture && !item.all_day ? fixtureMeetingActions(item)
+           : item.read_only ? [] : [control("Редактировать", () => showMeetingEditor(item)), cancel]);
 }
 
 function showTaskEditor() {
@@ -878,6 +956,15 @@ async function loadWorkflowSection(section, version) {
     if (section === "schedule") {
       state.calendarSync = Boolean(data.calendarSync);
       renderCalendar(data.schedule, data.birthdays, data.calendarTimezone);
+      const history = byId("cancelled-meetings");
+      const entries = (data.cancelledSchedule || []).filter(visibleSpace);
+      history.hidden = !entries.length;
+      byId("cancelled-meeting-list").replaceChildren(...entries.map(item => {
+        const row = element("li");
+        row.append(control(item.starts_at.replace("T", " ") + " · " + item.title,
+          () => openMeeting({...item, cancelled: true})));
+        return row;
+      }));
     }
     else if (section === "tasks") renderTasks();
     else if (section === "assignments") renderAssignments();

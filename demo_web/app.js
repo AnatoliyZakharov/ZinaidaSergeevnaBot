@@ -551,6 +551,56 @@ function updateCalendarTimeLine(grid, instant = new Date()) {
   }
 }
 
+function meetingSlotTime(minutes) {
+  return [Math.floor(minutes / 60), minutes % 60].map(value => String(value).padStart(2, "0")).join(":");
+}
+
+let draggedMeeting;
+let meetingMovePending = false;
+
+function setupCalendarTimeline(timeline, dateKey, firstMinute, span, zone) {
+  const slot = event => {
+    const rect = timeline.getBoundingClientRect();
+    const relative = Math.floor((event.clientY - rect.top) / rect.height * span / 15) * 15;
+    return dateKey + "T" + meetingSlotTime(firstMinute + Math.max(0, Math.min(span - 15, relative)));
+  };
+  timeline.addEventListener("click", event => {
+    if (!meetingMovePending && !draggedMeeting && !event.target.closest("button")
+        && typeof showMeetingEditor === "function") showMeetingEditor(null, slot(event));
+  });
+  timeline.addEventListener("dragover", event => {
+    if (!draggedMeeting || meetingMovePending) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "move";
+    timeline.classList.add("calendar-drop-target");
+  });
+  timeline.addEventListener("dragleave", event => {
+    if (!timeline.contains(event.relatedTarget)) timeline.classList.remove("calendar-drop-target");
+  });
+  timeline.addEventListener("drop", async event => {
+    timeline.classList.remove("calendar-drop-target");
+    if (!draggedMeeting || meetingMovePending) return;
+    event.preventDefault();
+    const item = draggedMeeting;
+    draggedMeeting = null;
+    const starts = slot(event);
+    if (starts === item.starts_at.slice(0, 16)) return;
+    meetingMovePending = true;
+    const csrf = state.csrf;
+    try {
+      await request("/api/workspace/move_meeting", {method: "POST", csrf: true,
+        data: {id: item.id, version: item.version, starts_at: starts, displayTimezone: zone}});
+      if (state.section === "schedule" && state.csrf === csrf) await loadRows();
+    } catch (error) {
+      if (state.section === "schedule" && state.csrf === csrf) {
+        showNotice("Не удалось переместить встречу. " + error.message);
+      }
+    } finally {
+      meetingMovePending = false;
+    }
+  });
+}
+
 function renderCalendar(items, birthdays = [], zone) {
   state.calendarTimezone = zone;
   const monday = calendarMonday(zone);
@@ -628,6 +678,7 @@ function renderCalendar(items, birthdays = [], zone) {
     timeline.dataset.date = dateKey;
     timeline.dataset.start = firstHour * 60;
     timeline.dataset.span = span;
+    setupCalendarTimeline(timeline, dateKey, firstHour * 60, span, zone);
     const prefs = typeof workspacePreferences !== "undefined" && workspacePreferences;
     if (prefs?.workStart && prefs.workEnd) {
       const [fromHour, fromMinute] = prefs.workStart.split(":").map(Number);
@@ -660,6 +711,22 @@ function renderCalendar(items, birthdays = [], zone) {
       time.dateTime = item.starts_at;
       time.textContent = meetingClock(item, calendarHour);
       button.title = `${time.textContent} · ${item.title}`;
+      button.draggable = !item.read_only && Number.isInteger(item.id);
+      if (button.draggable) {
+        button.addEventListener("dragstart", event => {
+          if (meetingMovePending) {
+            event.preventDefault();
+            return;
+          }
+          draggedMeeting = item;
+          event.dataTransfer.effectAllowed = "move";
+          event.dataTransfer.setData("text/plain", String(item.id));
+        });
+        button.addEventListener("dragend", () => {
+          draggedMeeting = null;
+          grid.querySelectorAll(".calendar-drop-target").forEach(node => node.classList.remove("calendar-drop-target"));
+        });
+      }
       const eventTitle = document.createElement("span");
       eventTitle.textContent = item.title;
       button.append(time, eventTitle);

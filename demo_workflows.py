@@ -1,5 +1,5 @@
 """Scoped calendar, tasks and protocol commands for the synthetic Neuroday database."""
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
@@ -16,6 +16,9 @@ def prepare(workspace):
         db.execute("""CREATE TABLE IF NOT EXISTS demo_meeting_spaces (
             event INTEGER PRIMARY KEY REFERENCES schedule(id) ON DELETE CASCADE,
             visibility TEXT NOT NULL CHECK(visibility IN ('personal','work')))""")
+        db.execute("""CREATE TABLE IF NOT EXISTS demo_meeting_cancellations (
+            event INTEGER PRIMARY KEY REFERENCES schedule(id) ON DELETE CASCADE,
+            cancelled_at TEXT NOT NULL)""")
         db.execute("""CREATE TABLE IF NOT EXISTS demo_task_details (
             task INTEGER PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
             due TEXT NOT NULL, assigner TEXT NOT NULL, source TEXT NOT NULL,
@@ -69,9 +72,10 @@ def snapshot(workspace, account, *, guard=None, display_timezone=None):
         space = workspace.actor(db, account)["space"]
         schedule = [dict(row) for row in db.execute("""
             SELECT s.id,s.title,s.starts_at,s.version,d.ends_at,d.attendees,d.venue,d.description,
-                   COALESCE(ms.visibility,'personal') AS visibility
+                   COALESCE(ms.visibility,'personal') AS visibility,c.cancelled_at
             FROM schedule s LEFT JOIN demo_meeting_details d ON d.event=s.id
             LEFT JOIN demo_meeting_spaces ms ON ms.event=s.id
+            LEFT JOIN demo_meeting_cancellations c ON c.event=s.id
             WHERE s.space=? ORDER BY s.starts_at,s.id""", (space,))]
         if db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='demo_schedule_utc'").fetchone():
             canonical = {row["event"]: row for row in db.execute("""SELECT u.event,u.starts_at,u.ends_at
@@ -98,7 +102,16 @@ def snapshot(workspace, account, *, guard=None, display_timezone=None):
         protocols = [dict(row) for row in db.execute("""
             SELECT id,series,title,organizer,meeting_date FROM demo_protocols
             WHERE space=? ORDER BY meeting_date DESC,id""", (space,))]
-        return {"schedule": schedule, "tasks": tasks, "protocols": protocols}
+        cancelled = []
+        active = []
+        for event in schedule:
+            cancelled_at = event.pop("cancelled_at")
+            if cancelled_at:
+                event.update(cancelled_at=cancelled_at, read_only=True)
+                cancelled.append(event)
+            else:
+                active.append(event)
+        return {"schedule": active, "cancelledSchedule": cancelled, "tasks": tasks, "protocols": protocols}
 
 
 def row_for_update(db, table, space, item_id, version):
@@ -130,6 +143,13 @@ def _utc_for_meeting(bound, zone, previous=None):
     if len(candidates) != 1:
         raise Rejected(400, "Выберите однозначное местное время вне перехода часового пояса.")
     return candidates.pop()
+
+
+def meeting_end(start, display_timezone):
+    zone = ZoneInfo(display_timezone)
+    end = _utc_for_meeting(parsed_date(start, timestamp=True), zone) + timedelta(hours=1)
+    canonical = end.isoformat()
+    return {"end": _display_utc(canonical, zone), "canonicalEnd": canonical}
 
 
 def meeting(workspace, account, data, *, receipt=None, guard=None, display_timezone=None):
@@ -170,7 +190,7 @@ def meeting(workspace, account, data, *, receipt=None, guard=None, display_timez
             db.execute("INSERT INTO demo_meeting_spaces(event,visibility) VALUES(?,?)",
                        (item_id, visibility))
         else:
-            existing = row_for_update(db, "schedule", space, item_id, data.get("version"))
+            existing = _active_meeting(db, space, item_id, data.get("version"))
             detail = db.execute("SELECT ends_at FROM demo_meeting_details WHERE event=?", (item_id,)).fetchone()
             end_existing = detail["ends_at"] if detail else existing["starts_at"]
             if zone is not None:
@@ -191,7 +211,12 @@ def meeting(workspace, account, data, *, receipt=None, guard=None, display_timez
             venue=excluded.venue,description=excluded.description""", (item_id, end, *fields))
         if canonicalize:
             utc_start = _utc_for_meeting(start_local, zone, bounds["starts_at"] if bounds else None)
-            utc_end = _utc_for_meeting(end_local, zone, bounds["ends_at"] if bounds else None)
+            if data.get("defaultEnd") is True:
+                utc_end = utc_start + timedelta(hours=1)
+                if _display_utc(utc_end.isoformat(), zone) != end:
+                    raise Rejected(400, "Окончание не совпадает с длительностью в один час.")
+            else:
+                utc_end = _utc_for_meeting(end_local, zone, bounds["ends_at"] if bounds else None)
             if utc_end <= utc_start:
                 raise Rejected(400, "Укажите окончание после начала встречи.")
             version = 1 if data.get("id") is None else existing["version"] + 1
@@ -202,6 +227,83 @@ def meeting(workspace, account, data, *, receipt=None, guard=None, display_timez
         if receipt is not None:
             db.execute("INSERT INTO demo_assistant_meeting_requests VALUES (?,?,?,?)",
                        (space, request_id, command_hash, item_id))
+    return item_id
+
+
+def _active_meeting(db, space, item_id, version):
+    row = row_for_update(db, "schedule", space, item_id, version)
+    if db.execute("SELECT 1 FROM demo_meeting_cancellations WHERE event=?", (item_id,)).fetchone():
+        raise Rejected(409, "Встреча уже отменена.")
+    return row
+
+
+def active_schedule(workspace, account, rows):
+    with workspace.connect() as db:
+        space = workspace.actor(db, account)["space"]
+        excluded = {row[0] for row in db.execute("""SELECT s.id FROM schedule s
+            JOIN demo_meeting_cancellations c ON c.event=s.id WHERE s.space=?""", (space,))}
+    return [row for row in rows if row["id"] not in excluded]
+
+
+def cancel_meeting(workspace, account, data, *, guard=None):
+    if set(data) != {"id", "version", "confirmed"} or data["confirmed"] is not True:
+        raise Rejected(400, "Подтвердите отмену встречи.")
+    item_id = data["id"]
+    with workspace.connect(write=True) as db:
+        if guard is not None:
+            guard(db)
+        space = workspace.actor(db, account)["space"]
+        row = _active_meeting(db, space, item_id, data["version"])
+        db.execute("INSERT INTO demo_meeting_cancellations VALUES (?,?)",
+                   (item_id, datetime.now(timezone.utc).isoformat()))
+        db.execute("UPDATE schedule SET version=version+1 WHERE id=? AND space=?", (item_id, space))
+        if db.execute("SELECT 1 FROM sqlite_schema WHERE name='demo_schedule_utc' AND type='table'").fetchone():
+            db.execute("UPDATE demo_schedule_utc SET source_version=source_version+1 WHERE event=? AND source_version=?",
+                       (item_id, row["version"]))
+    return item_id
+
+
+def move_meeting(workspace, account, data, *, display_timezone, guard=None):
+    if not {"id", "version", "starts_at"} <= data.keys() <= {"id", "version", "starts_at", "displayTimezone"}:
+        raise Rejected(400, "Укажите встречу, версию и новое время.")
+    item_id, zone = data["id"], ZoneInfo(display_timezone)
+    new_start = _utc_for_meeting(parsed_date(data["starts_at"], timestamp=True), zone)
+    with workspace.connect(write=True) as db:
+        if guard is not None:
+            guard(db)
+        space = workspace.actor(db, account)["space"]
+        row = _active_meeting(db, space, item_id, data["version"])
+        bounds = None
+        if db.execute("SELECT 1 FROM sqlite_schema WHERE name='demo_schedule_utc' AND type='table'").fetchone():
+            bounds = db.execute("SELECT starts_at,ends_at FROM demo_schedule_utc WHERE event=? AND source_version=?",
+                                (item_id, row["version"])).fetchone()
+        if bounds is None:
+            detail = db.execute("SELECT ends_at FROM demo_meeting_details WHERE event=?", (item_id,)).fetchone()
+            if detail is None:
+                raise Rejected(409, "Сначала уточните время начала и окончания встречи.")
+            try:
+                start = _utc_for_meeting(parsed_date(row["starts_at"], timestamp=True), zone)
+                end = _utc_for_meeting(parsed_date(detail["ends_at"], timestamp=True), zone)
+            except Rejected:
+                raise Rejected(409, "Сначала уточните время начала и окончания встречи.") from None
+        else:
+            start = datetime.fromisoformat(bounds["starts_at"])
+            end = datetime.fromisoformat(bounds["ends_at"])
+        if end <= datetime.now(timezone.utc) or end <= start:
+            raise Rejected(409, "Эту встречу нельзя перенести.")
+        new_end = new_start + (end - start)
+        db.execute("UPDATE schedule SET starts_at=?, version=version+1 WHERE id=? AND space=?",
+                   (data["starts_at"], item_id, space))
+        db.execute("UPDATE demo_meeting_details SET ends_at=? WHERE event=?",
+                   (_display_utc(new_end.isoformat(), zone), item_id))
+        db.execute("""CREATE TABLE IF NOT EXISTS demo_schedule_utc (
+            event INTEGER PRIMARY KEY REFERENCES schedule(id) ON DELETE CASCADE,
+            source_version INTEGER NOT NULL, zone TEXT NOT NULL,
+            starts_at TEXT NOT NULL, ends_at TEXT NOT NULL)""")
+        db.execute("""INSERT INTO demo_schedule_utc VALUES (?,?,?,?,?)
+            ON CONFLICT(event) DO UPDATE SET source_version=excluded.source_version,
+            zone=excluded.zone,starts_at=excluded.starts_at,ends_at=excluded.ends_at""",
+                   (item_id, row["version"] + 1, zone.key, new_start.isoformat(), new_end.isoformat()))
     return item_id
 
 

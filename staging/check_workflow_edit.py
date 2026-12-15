@@ -523,8 +523,11 @@ def check_google_calendar_projection(page, origin):
         expect(calendar.get_by_role("button", name=all_day["title"], exact=True)).to_have_count(2)
         cards = calendar.locator(".calendar-event")
         expect(cards).to_have_count(3)
-        first, second, overlap = cards.evaluate_all(
-            "(nodes) => nodes.map(node => node.getBoundingClientRect().toJSON())")
+        ordered = [calendar.get_by_role("button", name=re.compile(re.escape(item["title"])))
+                   for item in (meeting, following, overlapping)]
+        for locator, height in zip(ordered, (48, 24, 12)):
+            expect(locator).to_have_css("height", re.compile(rf"^(?:{height-1}\.[0-9]+|{height}(?:\.[0-9]+)?)px$"))
+        first, second, overlap = [locator.bounding_box() for locator in ordered]
         assert abs(first["height"] - 48) < 1 and abs(second["height"] - 24) < 1
         assert abs(first["y"] + first["height"] - second["y"]) < 1
         assert abs(overlap["y"] - second["y"] - 7 / 60 * 48) < 1 and abs(overlap["height"] - 12) < 1

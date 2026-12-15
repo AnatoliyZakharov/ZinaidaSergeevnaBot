@@ -101,6 +101,62 @@ class WorkflowTests(unittest.TestCase):
         flow.task(self.workspace, 1, "delete", {"id": after["id"], "version": after["version"]})
         self.assertEqual(len(flow.snapshot(self.workspace, 1)["protocols"]), 3)
 
+    def test_move_preserves_elapsed_duration_and_cancel_preserves_history(self):
+        item_id = flow.meeting(self.workspace, 1, {
+            "title": "Встреча", "starts_at": "2027-11-01T10:00", "ends_at": "2027-11-01T11:00",
+            "attendees": "Анна", "description": "Сохранить",
+        }, display_timezone="Europe/Paris")
+        request = {"id": item_id, "version": 1, "starts_at": "2027-10-31T01:45"}
+        with self.assertRaises(Rejected):
+            flow.move_meeting(self.workspace, 2, request, display_timezone="Europe/Paris")
+        flow.move_meeting(self.workspace, 1, request, display_timezone="Europe/Paris")
+        with self.assertRaises(Rejected):
+            flow.move_meeting(self.workspace, 1, request, display_timezone="Europe/Paris")
+        moved = next(row for row in flow.snapshot(self.workspace, 1, display_timezone="Europe/Paris")["schedule"]
+                     if row["id"] == item_id)
+        self.assertEqual((moved["ends_at"], moved["canonical_end"], moved["attendees"]),
+                         ("2027-10-31T02:45", "2027-10-31T00:45:00+00:00", "Анна"))
+        with self.assertRaises(Rejected):
+            flow.cancel_meeting(self.workspace, 1, {"id": item_id, "version": 2, "confirmed": False})
+        flow.cancel_meeting(self.workspace, 1, {"id": item_id, "version": 2, "confirmed": True})
+        result = flow.snapshot(self.workspace, 1, display_timezone="Europe/Paris")
+        self.assertNotIn(item_id, [row["id"] for row in result["schedule"]])
+        cancelled, = result["cancelledSchedule"]
+        self.assertEqual((cancelled["id"], cancelled["version"], cancelled["canonical_end"],
+                          cancelled["read_only"], cancelled["description"]),
+                         (item_id, 3, moved["canonical_end"], True, "Сохранить"))
+        self.assertEqual(flow.snapshot(self.workspace, 2)["cancelledSchedule"], [])
+        with self.assertRaises(Rejected):
+            flow.move_meeting(self.workspace, 1, {**request, "version": 3}, display_timezone="Europe/Paris")
+
+    def test_default_end_adds_elapsed_hour_during_gap_and_fold(self):
+        for start, expected in (("2027-03-28T01:45", "2027-03-28T03:45"),
+                                ("2027-10-31T01:45", "2027-10-31T02:45")):
+            end = flow.meeting_end(start, "Europe/Paris")
+            self.assertEqual(end["end"], expected)
+            item_id = flow.meeting(self.workspace, 1, {"title": "Час", "starts_at": start,
+                "ends_at": expected, "defaultEnd": True}, display_timezone="Europe/Paris")
+            row = next(item for item in flow.snapshot(self.workspace, 1)["schedule"] if item["id"] == item_id)
+            self.assertEqual(row["canonical_end"], end["canonicalEnd"])
+
+
+    def test_move_legacy_with_explicit_unambiguous_bounds(self):
+        item_id = flow.meeting(self.workspace, 1, {
+            "title": "Старая встреча", "starts_at": "2027-11-01T10:00", "ends_at": "2027-11-01T10:45",
+        })
+        flow.move_meeting(self.workspace, 1, {"id": item_id, "version": 1, "starts_at": "2027-11-02T10:00"},
+                          display_timezone="Europe/Saratov")
+        row = next(item for item in flow.snapshot(self.workspace, 1)["schedule"] if item["id"] == item_id)
+        self.assertEqual(row["canonical_end"], "2027-11-02T06:45:00+00:00")
+
+    def test_active_schedule_filters_without_deleting_history(self):
+        original = self.workspace.items(1, "schedule")
+        item_id = original[0]["id"]
+        flow.cancel_meeting(self.workspace, 1, {"id": item_id, "version": original[0]["version"], "confirmed": True})
+        rows = self.workspace.items(1, "schedule")
+        self.assertEqual([row["id"] for row in rows], [row["id"] for row in original])
+        self.assertNotIn(item_id, [row["id"] for row in flow.active_schedule(self.workspace, 1, rows)])
+
 
 if __name__ == "__main__":
     unittest.main()

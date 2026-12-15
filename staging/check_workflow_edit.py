@@ -788,6 +788,57 @@ def check_google_tasks_ui(browser, origin, mailbox):
     assert sent[0]["action"] == "create" and sent[0]["requestId"]
 
 
+def check_meeting_editor(browser, origin, mailbox):
+    page = sign_in(browser, origin, mailbox)
+    page.clock.set_fixed_time(datetime(2090, 5, 4, 8, tzinfo=timezone.utc))
+    page.locator("#schedule-tab").click()
+    page.locator("#calendar-today").click()
+    day = page.locator('.calendar-timeline[data-date="2090-05-04"]')
+    day.click(position={"x": 12, "y": 126})
+    modal = page.get_by_role("dialog")
+    start = modal.locator('[name="starts_at"]')
+    end = modal.locator('[name="ends_at"]')
+    expect(start).to_have_value("2090-05-04T10:30")
+    expect(end).to_have_value("2090-05-04T11:30")
+    end.fill("2090-05-04T12:15")
+    modal.get_by_role("combobox", name="Выбрать время: начало").select_option("23:45")
+    expect(end).to_have_value("2090-05-05T00:45")
+    start.fill("2090-05-04T11:07")
+    expect(end).to_have_value("2090-05-04T12:07")
+    modal.get_by_label("Название встречи").fill("Проверка перемещения")
+    capture_timezone(page, "01-meeting-editor")
+    modal.get_by_role("button", name="Сохранить").click()
+    card = page.locator(".calendar-event").filter(has_text="Проверка перемещения")
+    expect(card).to_have_count(1)
+
+    next_day = page.locator('.calendar-timeline[data-date="2090-05-05"]')
+    page.route("**/api/workspace/move_meeting", lambda route: route.fulfill(
+        status=409, json={"error": "Встреча уже изменилась."}))
+    card.drag_to(next_day, target_position={"x": 12, "y": 150})
+    expect(page.locator("#notice")).to_contain_text("Не удалось переместить встречу")
+    expect(day.locator(".calendar-event").filter(has_text="Проверка перемещения")).to_have_count(1)
+    page.unroute("**/api/workspace/move_meeting")
+    card.drag_to(next_day, target_position={"x": 12, "y": 150})
+    moved = next_day.locator(".calendar-event").filter(has_text="Проверка перемещения")
+    expect(moved).to_contain_text("11:00")
+    capture_timezone(page, "02-meeting-moved")
+    moved.click()
+    expect(modal).to_contain_text("2090-05-05 12:00")
+    modal.get_by_role("button", name="Отменить встречу", exact=True).click()
+    capture_timezone(page, "03-meeting-cancel")
+    modal.get_by_role("button", name="Подтвердить отмену").click()
+    expect(card).to_have_count(0)
+    page.locator("#cancelled-meetings summary").click()
+    page.get_by_role("button", name=re.compile("Проверка перемещения")).click()
+    expect(modal).to_contain_text("Встреча отменена")
+    modal.get_by_role("button", name="Закрыть").click()
+
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.locator("#create-meeting").click()
+    expect(modal.get_by_role("combobox", name="Выбрать время: окончание")).to_be_visible()
+    capture_timezone(page, "04-meeting-mobile")
+
+
 def check_provider_workflows(browser, origin, _mailbox, session):
     page = browser.new_page(ignore_https_errors=True, timezone_id="UTC", viewport={"width": 1648, "height": 928})
     page.context.add_cookies([{"name": "__Host-zina_session", "value": session, "url": origin,
@@ -924,6 +975,7 @@ def main():
     run_synthetic(check_calendar_regressions)
     run_synthetic(check_google_tasks_ui)
     run_synthetic(check_assignments_ui)
+    run_synthetic(check_meeting_editor)
     run_synthetic(check_provider_workflows, providers=True)
     print("PASS time zones, integration statuses, OAuth feedback, filters, editor and production calendar")
 

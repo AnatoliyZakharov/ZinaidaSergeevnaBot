@@ -1,6 +1,7 @@
 """Loopback-only HTTPS prototype and offline Telegram command harness."""
 import argparse
 import asyncio
+import hashlib
 import hmac
 import json
 import logging
@@ -450,7 +451,11 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
         table = request.match_info["table"]
         rows = workspace.items(account, table, query=request.query.get("q", ""),
                                status=request.query.get("status", ""))
-        return web.json_response({"items": visible_tasks(account, rows) if table == "tasks" else rows})
+        if table == "tasks":
+            rows = visible_tasks(account, rows)
+        elif neuroday:
+            rows = demo_workflows.active_schedule(workspace, account, rows)
+        return web.json_response({"items": rows})
 
     async def edit(request):
         data = await body(request)
@@ -471,6 +476,8 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
             raise Rejected(400, "Недопустимые параметры.")
         result = workspace.snapshot(account)
         result["tasks"] = visible_tasks(account, result["tasks"])
+        if neuroday:
+            result["schedule"] = demo_workflows.active_schedule(workspace, account, result["schedule"])
         return web.json_response(result)
 
     async def export(request):
@@ -828,11 +835,18 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
                 result["schedule"].extend(integrations.calendar_items(account, zone, **options))
                 result["schedule"].sort(key=lambda item: item["starts_at"])
 
+    async def workflow_meeting_end(request):
+        account, _, _ = authenticate(request)
+        if set(request.query) != {"start"} or len(request.query) != 1:
+            raise Rejected(400, "Укажите время начала встречи.")
+        zone = effective_preferences(request, account)["effectiveTimezone"]
+        return web.json_response(demo_workflows.meeting_end(request.query["start"], zone))
+
     async def workflow_command(request):
         data = await body(request)
         account, _, _ = authenticate(request, mutation=True)
         action = request.match_info["action"]
-        if action == "meeting":
+        if action in ("meeting", "move_meeting"):
             browser_zone = request.headers.get("X-Neuroday-Timezone")
             zone = effective_preferences(request, account)["effectiveTimezone"]
             expected = data.get("displayTimezone", zone)
@@ -843,7 +857,22 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
                 if expected != actual or zone != actual:
                     raise Rejected(409, "Часовой пояс изменился. Откройте редактор встречи заново.")
 
-            item_id = demo_workflows.meeting(workspace, account, data, display_timezone=zone, guard=confirm_timezone)
+            if action == "move_meeting":
+                item_id = demo_workflows.move_meeting(workspace, account, data, display_timezone=zone,
+                                                      guard=confirm_timezone)
+            else:
+                request_id = data.pop("requestId", None)
+                receipt = None
+                if request_id is not None:
+                    if (data.get("id") is not None or not isinstance(request_id, str)
+                            or not re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", request_id)):
+                        raise Rejected(400, "Недопустимый идентификатор создания встречи.")
+                    command_hash = hashlib.sha256(json.dumps([zone, data], sort_keys=True).encode()).hexdigest()
+                    receipt = (request_id, command_hash)
+                item_id = demo_workflows.meeting(workspace, account, data, display_timezone=zone,
+                                                 guard=confirm_timezone, receipt=receipt)
+        elif action == "cancel_meeting":
+            item_id = demo_workflows.cancel_meeting(workspace, account, data)
         else:
             if action != "create":
                 require_local_task(account, data.get("id"))
@@ -1068,7 +1097,8 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
         if mymeet_fixture is not None:
             app.router.add_post("/api/fixture/mymeet/import", fixture_mymeet_import)
         app.router.add_get("/api/workspace", workflow_snapshot)
-        app.router.add_post("/api/workspace/{action:meeting|create|edit|verify|delete|status}", workflow_command)
+        app.router.add_get("/api/workspace/meeting_end", workflow_meeting_end)
+        app.router.add_post("/api/workspace/{action:meeting|move_meeting|cancel_meeting|create|edit|verify|delete|status}", workflow_command)
         for image_name in ("img.png", "imgWindowControl.svg", "imgWindowControl1.svg",
                            "imgWindowControl2.svg", "imgIconHome.svg", "imgIconCalendar.svg",
                            "imgIconCheck.svg", "imgIconDoc.svg", "imgIconMoney.svg",

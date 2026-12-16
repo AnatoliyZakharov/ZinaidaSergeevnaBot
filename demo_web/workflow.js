@@ -277,8 +277,8 @@ function openMeeting(item) {
     row.append(element("strong", label), element("p", value || "—"));
     content.push(row);
   }
-  dialog(ended ? "Прошедшая встреча" : "Карточка встречи", content,
-         ended ? [] : item.fixtureEventId && state.calendarFixture && !item.all_day ? fixtureMeetingActions(item)
+  dialog(item.cancelled ? "Отменённая встреча" : ended ? "Прошедшая встреча" : "Карточка встречи", content,
+         item.cancelled || ended ? [] : item.fixtureEventId && state.calendarFixture && !item.all_day ? fixtureMeetingActions(item)
            : item.read_only ? [] : [control("Редактировать", () => showMeetingEditor(item))]);
 }
 
@@ -878,6 +878,15 @@ async function loadWorkflowSection(section, version) {
     if (section === "schedule") {
       state.calendarSync = Boolean(data.calendarSync);
       renderCalendar(data.schedule, data.birthdays, data.calendarTimezone);
+      const history = byId("cancelled-meetings");
+      const entries = (data.cancelledSchedule || []).filter(visibleSpace);
+      history.hidden = !entries.length;
+      byId("cancelled-meeting-list").replaceChildren(...entries.map(item => {
+        const row = element("li");
+        row.append(control(item.starts_at.replace("T", " ") + " · " + item.title,
+          () => openMeeting({...item, cancelled: true})));
+        return row;
+      }));
     }
     else if (section === "tasks") renderTasks();
     else if (section === "assignments") renderAssignments();

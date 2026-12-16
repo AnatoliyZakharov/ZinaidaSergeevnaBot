@@ -13,6 +13,9 @@ def prepare(workspace):
             event INTEGER PRIMARY KEY REFERENCES schedule(id) ON DELETE CASCADE,
             ends_at TEXT NOT NULL, attendees TEXT NOT NULL, venue TEXT NOT NULL,
             description TEXT NOT NULL)""")
+        db.execute("""CREATE TABLE IF NOT EXISTS demo_meeting_cancellations (
+            event INTEGER PRIMARY KEY REFERENCES schedule(id) ON DELETE CASCADE,
+            cancelled_at TEXT NOT NULL)""")
         db.execute("""CREATE TABLE IF NOT EXISTS demo_meeting_spaces (
             event INTEGER PRIMARY KEY REFERENCES schedule(id) ON DELETE CASCADE,
             visibility TEXT NOT NULL CHECK(visibility IN ('personal','work')))""")
@@ -69,9 +72,10 @@ def snapshot(workspace, account, *, guard=None, display_timezone=None):
         space = workspace.actor(db, account)["space"]
         schedule = [dict(row) for row in db.execute("""
             SELECT s.id,s.title,s.starts_at,s.version,d.ends_at,d.attendees,d.venue,d.description,
-                   COALESCE(ms.visibility,'personal') AS visibility
+                   COALESCE(ms.visibility,'personal') AS visibility,c.cancelled_at
             FROM schedule s LEFT JOIN demo_meeting_details d ON d.event=s.id
             LEFT JOIN demo_meeting_spaces ms ON ms.event=s.id
+            LEFT JOIN demo_meeting_cancellations c ON c.event=s.id
             WHERE s.space=? ORDER BY s.starts_at,s.id""", (space,))]
         if db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='demo_schedule_utc'").fetchone():
             canonical = {row["event"]: row for row in db.execute("""SELECT u.event,u.starts_at,u.ends_at
@@ -98,7 +102,16 @@ def snapshot(workspace, account, *, guard=None, display_timezone=None):
         protocols = [dict(row) for row in db.execute("""
             SELECT id,series,title,organizer,meeting_date FROM demo_protocols
             WHERE space=? ORDER BY meeting_date DESC,id""", (space,))]
-        return {"schedule": schedule, "tasks": tasks, "protocols": protocols}
+        cancelled = []
+        active = []
+        for event in schedule:
+            cancelled_at = event.pop("cancelled_at")
+            if cancelled_at:
+                event.update(cancelled_at=cancelled_at, read_only=True)
+                cancelled.append(event)
+            else:
+                active.append(event)
+        return {"schedule": active, "cancelledSchedule": cancelled, "tasks": tasks, "protocols": protocols}
 
 
 def row_for_update(db, table, space, item_id, version):
@@ -170,7 +183,7 @@ def meeting(workspace, account, data, *, receipt=None, guard=None, display_timez
             db.execute("INSERT INTO demo_meeting_spaces(event,visibility) VALUES(?,?)",
                        (item_id, visibility))
         else:
-            existing = row_for_update(db, "schedule", space, item_id, data.get("version"))
+            existing = _active_meeting(db, space, item_id, data.get("version"))
             detail = db.execute("SELECT ends_at FROM demo_meeting_details WHERE event=?", (item_id,)).fetchone()
             end_existing = detail["ends_at"] if detail else existing["starts_at"]
             if zone is not None:
@@ -203,6 +216,21 @@ def meeting(workspace, account, data, *, receipt=None, guard=None, display_timez
             db.execute("INSERT INTO demo_assistant_meeting_requests VALUES (?,?,?,?)",
                        (space, request_id, command_hash, item_id))
     return item_id
+
+
+def _active_meeting(db, space, item_id, version):
+    row = row_for_update(db, "schedule", space, item_id, version)
+    if db.execute("SELECT 1 FROM demo_meeting_cancellations WHERE event=?", (item_id,)).fetchone():
+        raise Rejected(409, "Встреча уже отменена.")
+    return row
+
+
+def active_schedule(workspace, account, rows):
+    with workspace.connect() as db:
+        space = workspace.actor(db, account)["space"]
+        excluded = {row[0] for row in db.execute("""SELECT s.id FROM schedule s
+            JOIN demo_meeting_cancellations c ON c.event=s.id WHERE s.space=?""", (space,))}
+    return [row for row in rows if row["id"] not in excluded]
 
 
 def task(workspace, account, action, data, *, receipt=None, guard=None):

@@ -347,10 +347,13 @@ function openMeeting(item) {
   if (item.organizer) content.push(element("p", "Организатор: " + item.organizer));
   const join = conferenceLink(item.join_url);
   if (join) content.push(join);
+  const calendarValues = [];
   for (const [label, value] of [["Участники", item.attendees], ["Место / сервис", item.venue],
     ["Описание", item.description], ["Связанные материалы", "Нет связанных материалов"]]) {
     const row = element("div");
-    row.append(element("strong", label), element("p", value || "—"));
+    const detail = element("p", value || "—");
+    row.append(element("strong", label), detail);
+    if (label === "Место / сервис" || label === "Описание") calendarValues.push(detail);
     content.push(row);
   }
   const cancel = control("Отменить встречу", () => confirmMeetingCancellation(item));
@@ -358,6 +361,16 @@ function openMeeting(item) {
   dialog(item.cancelled ? "Отменённая встреча" : ended ? "Прошедшая встреча" : "Карточка встречи", content,
          item.cancelled || ended ? [] : item.fixtureEventId && state.calendarFixture && !item.all_day ? fixtureMeetingActions(item)
            : item.read_only ? [] : [control("Редактировать", () => showMeetingEditor(item)), cancel]);
+  if (item.source === "Google Calendar" && !item.fixtureEventId) {
+    calendarValues[1].style.whiteSpace = "pre-wrap";
+    calendarValues.forEach(detail => { detail.textContent = "Загрузка…"; });
+    request("/api/workspace/google_calendar_event?" + new URLSearchParams({id: item.id})).then(({venue, description}) => {
+      calendarValues[0].textContent = venue || "—";
+      calendarValues[1].textContent = description || "—";
+    }).catch(() => {
+      calendarValues.forEach(detail => { detail.textContent = "Не удалось загрузить из Google Calendar."; });
+    });
+  }
 }
 
 function showTaskEditor() {

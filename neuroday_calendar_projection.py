@@ -154,6 +154,16 @@ def _window_events(db, space, include_received, view, week_start, now, zone):
     return selected.values()
 
 
+def provider_event_id(db, space, subject, calendar_id, public_id):
+    binding = _external_key("google-calendar-binding", subject, calendar_id)
+    checkpoint = _checkpoint(db, space, True)
+    if checkpoint is None or checkpoint["binding"] != binding:
+        return None
+    return next((row[0] for row in db.execute(
+        "SELECT provider_id FROM web_google_calendar_real_events WHERE space=?", (space,)
+    ) if _external_key("google-calendar", binding, row[0]) == public_id), None)
+
+
 def items(workspace, account, *, subject, calendar_id, display_timezone,
           include_received=False, guard=None, view=None, week_start=None, now=None, fixture_refs=False):
     """Return scoped events, optionally limited to a displayed day or week."""

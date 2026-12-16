@@ -123,7 +123,7 @@ class CalendarReadTransport:
         if calendar != PRIMARY:
             raise Rejected(403, "Доступно только чтение основного календаря.")
         event_id = _event_id(event_id, status=400)
-        return self._client.get(EVENTS + "/" + event_id + "?" + urlencode({"fields": EVENT_FIELDS}),
+        return self._client.get(EVENTS + "/" + event_id + "?" + urlencode({"fields": EVENT_FIELDS + ",location,status"}),
                                 self._authorize().access_token)
 
     @staticmethod

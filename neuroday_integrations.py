@@ -1,5 +1,6 @@
 """Account-scoped integrations for the isolated Neuroday Web workspace."""
 import asyncio
+from html.parser import HTMLParser
 import base64
 from datetime import datetime, timezone
 import hashlib
@@ -92,6 +93,27 @@ class GoogleTransport:
         except (ClientError, TimeoutError, ValueError):
             pass
         raise Rejected(502, "Google временно недоступен.")
+
+
+class CalendarDescription(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.parts = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag in {"br", "p", "div", "li"}:
+            self.parts.append("\n")
+
+    def handle_data(self, data):
+        self.parts.append(data)
+
+    @classmethod
+    def text(cls, value):
+        parser = cls()
+        if isinstance(value, str):
+            parser.feed(value[:16384])
+            parser.close()
+        return "".join(parser.parts).strip()
 
 
 class Integrations:
@@ -453,6 +475,34 @@ class Integrations:
         ), subject=subject, calendar_id="primary", include_received=True)
 
         return row, payload, adapter
+
+    async def google_calendar_event_details(self, account, session, public_id):
+        self.require_provider("google-calendar", account)
+        if not re.fullmatch(r"google-calendar:[0-9a-f]{64}", public_id):
+            raise Rejected(404, "Встреча не найдена.")
+        row = self._active_calendar(account)
+        if not self.calendar_read_enabled or not self.calendar_binding_matches(row):
+            raise Rejected(404, "Встреча не найдена.")
+        with self.workspace.connect() as db:
+            if not self._calendar_current(db, account, row["revision"], session):
+                raise Rejected(404, "Встреча не найдена.")
+            space = self.workspace.actor(db, account)["space"]
+            event_id = neuroday_calendar_projection.provider_event_id(
+                db, space, self.decrypt(row["subject"]), "primary", public_id)
+        if event_id is None:
+            raise Rejected(404, "Встреча не найдена.")
+        current, _, adapter = await self.verified_primary_calendar(account, session)
+        if current["revision"] != row["revision"]:
+            raise Rejected(409, "Подключение календаря изменилось.")
+        event = await asyncio.to_thread(adapter.transport.get_event, "primary", event_id)
+        with self.workspace.connect() as db:
+            if not self._calendar_current(db, account, row["revision"], session):
+                raise Rejected(409, "Подключение календаря изменилось.")
+        if event.get("id") != event_id or event.get("status") == "cancelled":
+            raise Rejected(404, "Встреча не найдена.")
+        venue = event.get("location")
+        return {"venue": venue[:1024] if isinstance(venue, str) else "",
+                "description": CalendarDescription.text(event.get("description"))}
 
     async def _sync_google_calendar(self, account, session):
         row, payload, adapter = await self.verified_primary_calendar(account, session)

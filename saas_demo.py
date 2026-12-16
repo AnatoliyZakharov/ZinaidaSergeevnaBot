@@ -835,6 +835,14 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
                 result["schedule"].extend(integrations.calendar_items(account, zone, **options))
                 result["schedule"].sort(key=lambda item: item["starts_at"])
 
+    async def google_calendar_event_details(request):
+        account, _, _ = authenticate(request)
+        session = request.cookies[COOKIE]
+        if set(request.query) != {"id"} or len(request.query) != 1:
+            raise Rejected(400, "Укажите встречу.")
+        result = await integrations.google_calendar_event_details(account, session, request.query["id"])
+        return web.json_response(result, headers={"Cache-Control": "no-store"})
+
     async def workflow_meeting_end(request):
         account, _, _ = authenticate(request)
         if set(request.query) != {"start"} or len(request.query) != 1:
@@ -1098,6 +1106,7 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
             app.router.add_post("/api/fixture/mymeet/import", fixture_mymeet_import)
         app.router.add_get("/api/workspace", workflow_snapshot)
         app.router.add_get("/api/workspace/meeting_end", workflow_meeting_end)
+        app.router.add_get("/api/workspace/google_calendar_event", google_calendar_event_details)
         app.router.add_post("/api/workspace/{action:meeting|move_meeting|cancel_meeting|create|edit|verify|delete|status}", workflow_command)
         for image_name in ("img.png", "imgWindowControl.svg", "imgWindowControl1.svg",
                            "imgWindowControl2.svg", "imgIconHome.svg", "imgIconCalendar.svg",

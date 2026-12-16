@@ -450,7 +450,11 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
         table = request.match_info["table"]
         rows = workspace.items(account, table, query=request.query.get("q", ""),
                                status=request.query.get("status", ""))
-        return web.json_response({"items": visible_tasks(account, rows) if table == "tasks" else rows})
+        if table == "tasks":
+            rows = visible_tasks(account, rows)
+        elif neuroday:
+            rows = demo_workflows.active_schedule(workspace, account, rows)
+        return web.json_response({"items": rows})
 
     async def edit(request):
         data = await body(request)
@@ -471,6 +475,8 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
             raise Rejected(400, "Недопустимые параметры.")
         result = workspace.snapshot(account)
         result["tasks"] = visible_tasks(account, result["tasks"])
+        if neuroday:
+            result["schedule"] = demo_workflows.active_schedule(workspace, account, result["schedule"])
         return web.json_response(result)
 
     async def export(request):

@@ -189,6 +189,12 @@ class ProjectionTest(unittest.TestCase):
         self.assertEqual(len(self.items()), 1)
         self.assertEqual(view(account=2), [])
         received = next(row for row in view() if row["organizer"])
+        from neuroday_calendar_projection import provider_event_id
+        with self.workspace.connect() as db:
+            owner_space = self.workspace.actor(db, 1)["space"]
+            other_space = self.workspace.actor(db, 2)["space"]
+            self.assertEqual(provider_event_id(db, owner_space, self.subject, self.calendar_id, received["id"]), "received")
+            self.assertIsNone(provider_event_id(db, other_space, self.subject, self.calendar_id, received["id"]))
         self.assertEqual(received["visibility"], "work")
         self.assertEqual(received["attendees"], "Гость")
         self.assertEqual(received["join_url"], "https://telemost.yandex.ru/j/342")

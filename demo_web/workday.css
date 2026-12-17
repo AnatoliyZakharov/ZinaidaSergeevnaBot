@@ -306,3 +306,8 @@
 .calendar-timeline { cursor: cell; }
 .calendar-event[draggable="true"] { cursor: grab; }
 @media (max-width: 420px) { .meeting-time-field { grid-template-columns: minmax(0, 1fr); } }
+
+.meeting-detail-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

@@ -330,6 +330,23 @@ function fixtureMeetingActions(item) {
       () => fixtureCalendarChange("cancel", payload)))];
 }
 
+function renderMeetingDetail(target, value) {
+  const text = value || "—";
+  target.replaceChildren();
+  target.classList.add("meeting-detail-text");
+  let offset = 0;
+  for (const match of text.matchAll(/https:\/\/[^\s<>"']+/g)) {
+    const url = match[0].replace(/[.,;:!?)}\]]+$/, "");
+    const link = conferenceLink(url);
+    if (!link) continue;
+    target.append(text.slice(offset, match.index));
+    link.textContent = url;
+    target.append(link);
+    offset = match.index + url.length;
+  }
+  target.append(text.slice(offset));
+}
+
 function openMeeting(item) {
   const now = new Date();
   const zone = state.calendarTimezone;
@@ -353,7 +370,10 @@ function openMeeting(item) {
     const row = element("div");
     const detail = element("p", value || "—");
     row.append(element("strong", label), detail);
-    if (label === "Место / сервис" || label === "Описание") calendarValues.push(detail);
+    if (label === "Место / сервис" || label === "Описание") {
+      renderMeetingDetail(detail, value);
+      calendarValues.push(detail);
+    }
     content.push(row);
   }
   const cancel = control("Отменить встречу", () => confirmMeetingCancellation(item));
@@ -362,11 +382,10 @@ function openMeeting(item) {
          item.cancelled || ended ? [] : item.fixtureEventId && state.calendarFixture && !item.all_day ? fixtureMeetingActions(item)
            : item.read_only ? [] : [control("Редактировать", () => showMeetingEditor(item)), cancel]);
   if (item.source === "Google Calendar" && !item.fixtureEventId) {
-    calendarValues[1].style.whiteSpace = "pre-wrap";
     calendarValues.forEach(detail => { detail.textContent = "Загрузка…"; });
     request("/api/workspace/google_calendar_event?" + new URLSearchParams({id: item.id})).then(({venue, description}) => {
-      calendarValues[0].textContent = venue || "—";
-      calendarValues[1].textContent = description || "—";
+      renderMeetingDetail(calendarValues[0], venue);
+      renderMeetingDetail(calendarValues[1], description);
     }).catch(() => {
       calendarValues.forEach(detail => { detail.textContent = "Не удалось загрузить из Google Calendar."; });
     });

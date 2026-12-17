@@ -17,7 +17,7 @@ from demo_core import Rejected, digest
 import neuroday_google_tasks
 from neuroday_tasks_sync import complete_snapshot
 import neuroday_calendar_projection
-from neuroday_google_calendar import OwnedCalendar, ProviderError
+from neuroday_google_calendar import OwnedCalendar, ProviderError, _video_url
 from neuroday_calendar_read_transport import CalendarOwnershipLost, CalendarReadTransport, VerifiedPrimary
 
 GOOGLE = {
@@ -99,10 +99,15 @@ class CalendarDescription(HTMLParser):
     def __init__(self):
         super().__init__()
         self.parts = []
+        self.links = []
 
     def handle_starttag(self, tag, attrs):
         if tag in {"br", "p", "div", "li"}:
             self.parts.append("\n")
+        if tag == "a":
+            link = _video_url(dict(attrs).get("href"))
+            if link:
+                self.links.append(link)
 
     def handle_data(self, data):
         self.parts.append(data)
@@ -113,7 +118,10 @@ class CalendarDescription(HTMLParser):
         if isinstance(value, str):
             parser.feed(value[:16384])
             parser.close()
-        return "".join(parser.parts).strip()
+        text = "".join(parser.parts).strip()
+        visible_urls = set(re.findall(r'https://[^\s<>"\']+', text))
+        missing = [link for link in dict.fromkeys(parser.links) if link not in visible_urls]
+        return "\n".join(filter(None, [text, *missing]))
 
 
 class Integrations:

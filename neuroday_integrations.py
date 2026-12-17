@@ -109,6 +109,10 @@ class CalendarDescription(HTMLParser):
             if link:
                 self.links.append(link)
 
+    def handle_endtag(self, tag):
+        if tag == "a":
+            self.parts.append(" ")
+
     def handle_data(self, data):
         self.parts.append(data)
 

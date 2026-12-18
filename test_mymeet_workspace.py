@@ -1180,3 +1180,60 @@ class TestPendingSaveAtomicity:
         assert "Не удалось сохранить" in final_msg or "setup_mymeet" in final_msg, (
             f"Ожидалось сообщение об ошибке, получено: {final_msg!r}"
         )
+
+
+# ---------------------------------------------------------------------------
+# PR #75: /setup_mymeet не раскрывает текст ответа MYmeet и сетевых исключений
+# ---------------------------------------------------------------------------
+_LEAK_MARK = "LEAK" + "_MARKER_VALUE_42"
+
+
+def _setup_update():
+    msg = AsyncMock()
+    edited = AsyncMock()
+    msg.reply_text = AsyncMock(return_value=edited)
+    update = MagicMock()
+    update.message = msg
+    update.effective_user.id = 55667788
+    ctx = MagicMock()
+    ctx.user_data = {"mymeet_setup": {"step": "mymeet_token"}}
+    return update, ctx, edited
+
+
+class TestSetupNoLeak:
+
+    def test_network_error_log_has_only_exception_type(self, caplog):
+        from mymeet_sync import verify_token_and_get_workspace
+        exc = requests.exceptions.InvalidHeader(f"Invalid header value X-API-KEY: {_LEAK_MARK}")
+        with patch("requests.get", side_effect=exc), caplog.at_level(logging.DEBUG):
+            with pytest.raises(requests.RequestException):
+                verify_token_and_get_workspace(_mk_tok("token_abcdef1234567890"))
+        assert _LEAK_MARK not in caplog.text
+        assert "InvalidHeader" in caplog.text
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("status", [500, 502, 429])
+    async def test_api_error_reply_has_no_response_body(self, status):
+        import main as m
+        from mymeet_sync import MymeetTokenError
+        update, ctx, edited = _setup_update()
+        err = MymeetTokenError(status, f"Ошибка API: {status} {_LEAK_MARK}")
+        with patch.object(m, "verify_token_and_get_workspace", side_effect=err), \
+             patch.object(m.db, "set_mymeet_setup_in_progress"):
+            assert await m._handle_mymeet_setup(
+                55667788, _mk_tok("token_abcdef1234567890"), update, ctx) is True
+        shown = " ".join(str(c) for c in edited.edit_text.call_args_list)
+        assert _LEAK_MARK not in shown
+        assert str(status) in shown
+        assert "mymeet_setup" not in ctx.user_data
+
+    @pytest.mark.asyncio
+    async def test_empty_token_reply(self):
+        import main as m
+        from mymeet_sync import MymeetTokenError
+        update, ctx, edited = _setup_update()
+        with patch.object(m, "verify_token_and_get_workspace", side_effect=MymeetTokenError(0, "x")), \
+             patch.object(m.db, "set_mymeet_setup_in_progress"):
+            await m._handle_mymeet_setup(55667788, _mk_tok("token_abcdef1234567890"), update, ctx)
+        shown = " ".join(str(c) for c in edited.edit_text.call_args_list)
+        assert "пуст" in shown

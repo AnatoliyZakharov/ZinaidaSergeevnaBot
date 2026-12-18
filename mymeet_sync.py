@@ -391,7 +391,7 @@ def verify_token_and_get_workspace(token: str) -> dict:
             timeout=15,
         )
     except requests.RequestException as exc:
-        logger.warning("verify_token_and_get_workspace: network error: %s", exc)
+        logger.warning("verify_token_and_get_workspace: network error: %s", type(exc).__name__)
         raise
     if resp.status_code == 401:
         raise MymeetTokenError(401, "Неверный API-токен (401 Unauthorized)")

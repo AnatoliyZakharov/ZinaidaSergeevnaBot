@@ -1348,7 +1348,12 @@ async def _handle_mymeet_setup(
                     "который не включает API-доступ. Обратись в поддержку mymeet.ai."
                 )
             else:
-                err_text = f"❌ Ошибка API: {mte}"
+                err_text = (
+                    f"❌ Ошибка MYmeet API (код {int(mte.status_code)}). "
+                    "Попробуй ещё раз позже."
+                    if mte.status_code
+                    else "❌ Токен не может быть пустым."
+                )
             await msg.edit_text(err_text, parse_mode="HTML")
             context.user_data.pop("mymeet_setup", None)
             db.set_mymeet_setup_in_progress(telegram_id, False)

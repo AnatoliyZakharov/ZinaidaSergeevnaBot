@@ -36,9 +36,14 @@ def digest(secret):
 _ID_FLOOR_TABLES = ("tasks", "schedule")
 
 
-# Existing databases lose the history of ids deleted before the floor existed:
-# SQLite may still hand out such an id. New ids start far above the current maximum.
+# Existing databases lose the history of ids deleted before the floor existed, so a
+# migration moves to a new generation: new ids start far above the current maximum and
+# all sessions and links are dropped. Requests prepared before the migration carry a
+# session/CSRF pair that no longer exists, so no stale id+version request can arrive.
 _ID_FLOOR_UPGRADE_GAP = 1_000_000
+_ID_FLOOR_GENERATION = 2
+_ID_FLOOR_MARKER = "__generation"
+_SQLITE_MAX_ID = 2**63 - 1
 
 
 def ensure_id_floor(db, *, fresh=False):
@@ -48,11 +53,24 @@ def ensure_id_floor(db, *, fresh=False):
     new rows take ids above it (next_id), and a trigger aborts any insert that would reuse one.
     fresh=True only for a database created in the same transaction (nothing was deleted yet).
     """
-    gap = 0 if fresh else _ID_FLOOR_UPGRADE_GAP
     db.execute("CREATE TABLE IF NOT EXISTS web_id_floor (tbl TEXT PRIMARY KEY, last INTEGER NOT NULL)")
+    marker = db.execute("SELECT last FROM web_id_floor WHERE tbl=?", (_ID_FLOOR_MARKER,)).fetchone()
+    if marker is None or marker[0] < _ID_FLOOR_GENERATION:
+        gap = 0 if fresh else _ID_FLOOR_UPGRADE_GAP
+        for table in _ID_FLOOR_TABLES:
+            top = db.execute(f"SELECT COALESCE(MAX(id), 0) FROM {table}").fetchone()[0]
+            known = db.execute("SELECT last FROM web_id_floor WHERE tbl=?", (table,)).fetchone()
+            floor = max(top, known[0] if known else 0) + gap
+            if floor >= _SQLITE_MAX_ID - 1:
+                raise RuntimeError("id range of the workspace is exhausted")
+            db.execute("""INSERT INTO web_id_floor VALUES (?, ?)
+                ON CONFLICT(tbl) DO UPDATE SET last=excluded.last""", (table, floor))
+        if not fresh:
+            db.execute("DELETE FROM sessions")
+            db.execute("DELETE FROM links")
+        db.execute("""INSERT INTO web_id_floor VALUES (?, ?)
+            ON CONFLICT(tbl) DO UPDATE SET last=excluded.last""", (_ID_FLOOR_MARKER, _ID_FLOOR_GENERATION))
     for table in _ID_FLOOR_TABLES:
-        db.execute(f"""INSERT OR IGNORE INTO web_id_floor
-            VALUES (?, (SELECT COALESCE(MAX(id), 0) FROM {table}) + ?)""", (table, gap))
         db.execute(f"""CREATE TRIGGER IF NOT EXISTS web_id_floor_{table}_delete AFTER DELETE ON {table}
             BEGIN
                 UPDATE web_id_floor SET last = MAX(last, OLD.id) WHERE tbl = '{table}';
@@ -67,11 +85,13 @@ def ensure_id_floor(db, *, fresh=False):
 def next_id(db, table):
     if table not in _ID_FLOOR_TABLES:
         raise ValueError(table)
-    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='web_id_floor'").fetchone() is None:
-        ensure_id_floor(db)
-    floor = db.execute("SELECT last FROM web_id_floor WHERE tbl=?", (table,)).fetchone()
+    ensure_id_floor(db)
+    floor = db.execute("SELECT last FROM web_id_floor WHERE tbl=?", (table,)).fetchone()[0]
     top = db.execute(f"SELECT COALESCE(MAX(id), 0) FROM {table}").fetchone()[0]
-    return max(top, floor[0] if floor else 0) + 1
+    value = max(top, floor) + 1
+    if value >= _SQLITE_MAX_ID:
+        raise RuntimeError("id range of the workspace is exhausted")
+    return value
 
 
 class Workspace:

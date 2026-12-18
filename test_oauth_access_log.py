@@ -118,13 +118,17 @@ def test_formatter_masks_oauth_query():
     for leak in (f"?%63ode={code}&st%61te={state}", f"%3Fcode%3D{code}%26state%3D{state}",
                  f"code={code}&grant_type=authorization_code&state={state}",
                  f"/cb;code={code};state={state}", f"?CODE={code}&amp;STATE={state}",
-                 f"?state={state}%2Fx&code={code}"):
+                 f"?state={state}%2Fx&code={code}",
+                 f"?%63ode=X%26{code}&state=Y%3B{state}"):
         r = logging.LogRecord("x", logging.INFO, __file__, 1, "%s", (leak,), None)
         masked = fmt.format(r)
         assert code not in masked and state not in masked, masked
     plain = logging.LogRecord("x", logging.INFO, __file__, 1,
                               "decode error state of sync, code 42", (), None)
     assert fmt.format(plain).endswith("decode error state of sync, code 42")
+    retry = logging.LogRecord("x", logging.INFO, __file__, 1,
+                              "retry code=503, state=ready, attempt 2", (), None)
+    assert fmt.format(retry).endswith("retry code=<redacted>, state=<redacted>, attempt 2")
 
 
 def test_malformed_request_not_leaked():
@@ -157,6 +161,7 @@ def test_malformed_request_not_leaked():
                 "Host: x\r\nBad Header Line\r\n\r\n",
                 f"GET /oauth/callback?code={code}&state={state}\x01 HTTP/1.1\r\n\r\n",
                 f"GET /oauth/callback?code={code}&state={state} HTTP/9.9\r\n\r\n",
+                f"GET /oauth/callback?%63ode=X%26{code}&state=Y%3B{state} HTTP/9.9\r\n\r\n",
                 f"GET /oauth/callback?%63ode={code}&st%61te={state} HTTP/9.9\r\n\r\n",
             ):
                 reader, writer = await asyncio.open_connection("127.0.0.1", port)
@@ -176,7 +181,7 @@ def test_malformed_request_not_leaked():
             logging.getLogger(n).setLevel(lv)
     out = buf.getvalue()
     # ошибки разбора действительно записаны (иначе тест ничего не доказывает)
-    assert out.count("Error handling request") >= 3, out
+    assert out.count("Error handling request") >= 4, out
     assert "Invalid char in url query" in out and "Invalid HTTP version" in out, out
     assert code not in out and state not in out, out
 

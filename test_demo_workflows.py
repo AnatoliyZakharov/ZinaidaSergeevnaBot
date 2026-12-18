@@ -1,3 +1,4 @@
+import sqlite3
 import tempfile
 import unittest
 from datetime import datetime, timedelta
@@ -160,3 +161,42 @@ class WorkflowTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DeletedIdReuseTest(unittest.TestCase):
+    """Codex MAJOR-1 (PR #77): a stale delete must not remove a new task that got the same id."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.workspace = Workspace(Path(self.tmp.name) / "w.sqlite")
+        self.workspace.initialize()
+        flow.prepare(self.workspace)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _create(self, title):
+        return flow.task(self.workspace, 1, "create", {"title": title})
+
+    def test_stale_delete_does_not_hit_new_task(self):
+        first = self._create("A")
+        flow.task(self.workspace, 1, "delete", {"id": first, "version": 1})
+        second = self._create("B")
+        self.assertNotEqual(first, second)
+        with self.assertRaises(Rejected):
+            flow.task(self.workspace, 1, "delete", {"id": first, "version": 1})
+        with self.workspace.connect() as db:
+            self.assertEqual(db.execute("SELECT title FROM tasks WHERE id=?", (second,)).fetchone()[0], "B")
+
+    def test_raw_insert_reusing_deleted_id_is_aborted(self):
+        first = self._create("A")
+        flow.task(self.workspace, 1, "delete", {"id": first, "version": 1})
+        with self.assertRaises(sqlite3.IntegrityError):
+            with self.workspace.connect(write=True) as db:
+                db.execute("INSERT INTO tasks(space,title,status,external_id) VALUES(1,'X','в работе','raw:x')")
+
+    def test_prepare_is_idempotent_and_keeps_floor(self):
+        first = self._create("A")
+        flow.task(self.workspace, 1, "delete", {"id": first, "version": 1})
+        flow.prepare(self.workspace)
+        self.assertGreater(self._create("B"), first)

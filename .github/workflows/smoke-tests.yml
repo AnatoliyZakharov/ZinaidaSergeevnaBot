@@ -32,6 +32,11 @@ jobs:
           # issue #32: настоящий oauthlib — тест granular consent («Scope has changed»)
           pip install --quiet google-auth-oauthlib==1.2.1
 
+      - name: Test isolated Web and Telegram workspace
+        run: |
+          pip install --quiet aiohttp==3.10.10
+          env -i PATH="$PATH" python -m unittest -v test_saas_demo
+
       - name: Run smoke tests
         run: python test_smoke.py
         env:

@@ -40,7 +40,7 @@ gh run list --workflow=deploy.yml --commit "$SHA" --json databaseId,status,concl
 
 Если run не найден в течение 5 минут после merge — статус `UNKNOWN` («deploy-run не запущен»).
 
-Ручная проверка текущего production без деплоя: `gh workflow run deploy.yml -f mode=monitor-only`. Такой run идёт в отдельной concurrency-группе `production-monitor-only`: он не вытесняет ожидающий push-деплой (группа `production-deploy`) и никогда не выполняет откат. Если он совпал по времени с деплоем, то увидит смену образа и вернёт `UNKNOWN`.
+Ручная проверка текущего production без деплоя: `gh workflow run deploy.yml -f mode=monitor-only` — единственный разрешённый агенту `workflow_dispatch`, только с `mode=monitor-only`. Такой run идёт в отдельной concurrency-группе `production-monitor-only`: он не вытесняет ожидающий push-деплой (группа `production-deploy`) и никогда не выполняет откат. Если он совпал по времени с деплоем, то увидит смену образа и вернёт `UNKNOWN`.
 
 ### 2. Дождаться завершения (не более 60 минут)
 
@@ -127,4 +127,4 @@ for r in json.load(sys.stdin)[:3]: print(r['Version'], r['Status'], r['CreatedAt
 - Только категории ошибок, классы исключений, счётчики и timestamps. Никакого текста логов.
 - `/data/bot.db` и volumes — никогда не трогать.
 - Второй экземпляр бота не запускать.
-- Не принимать решений о повторном деплое — это решение Product Owner/оркестратора.
+- Не принимать решений о повторном деплое и восстановлении — это решение Product Owner (`AGENTS.md`, «Наблюдение и откат»).

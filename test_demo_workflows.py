@@ -268,5 +268,62 @@ class IdFloorUpgradeTest(unittest.TestCase):
         flow.prepare(restored)
         self.assertGreater(flow.task(restored, 1, "create", {"title": "B"}), first)
 
+class IdFloorGenerationTest(unittest.TestCase):
+    """Codex на 376993e: база с порогом без поколения, сессии, переполнение."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.path = Path(self.tmp.name) / "w.sqlite"
+        self.workspace = Workspace(self.path)
+        self.workspace.initialize()
+        flow.prepare(self.workspace)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _session_count(self):
+        with self.workspace.connect() as db:
+            return db.execute("SELECT COUNT(*) FROM sessions").fetchone()[0]
+
+    def _issue_session(self):
+        with self.workspace.connect(write=True) as db:
+            Workspace.issue_session(db, 1)
+
+    def test_floor_without_generation_is_migrated(self):
+        # Состояние, которое оставил бы промежуточный код без поколения: порог = MAX(id),
+        # а удалённый ранее больший id не учтён.
+        first = flow.task(self.workspace, 1, "create", {"title": "A"})
+        with sqlite3.connect(self.path) as db:
+            db.execute("PRAGMA foreign_keys = ON")
+            db.execute("DROP TRIGGER web_id_floor_tasks_delete")
+            db.execute("DELETE FROM tasks WHERE id=?", (first,))
+            db.execute("DELETE FROM web_id_floor WHERE tbl='__generation'")
+            db.execute("UPDATE web_id_floor SET last=(SELECT MAX(id) FROM tasks) WHERE tbl='tasks'")
+        self._issue_session()
+        flow.prepare(self.workspace)
+        second = flow.task(self.workspace, 1, "create", {"title": "B"})
+        self.assertGreater(second, first + 1_000_000 - 1)
+        self.assertEqual(self._session_count(), 0)
+        with self.assertRaises(Rejected):
+            flow.task(self.workspace, 1, "delete", {"id": first, "version": 1})
+
+    def test_current_generation_keeps_sessions_and_floor(self):
+        self._issue_session()
+        with self.workspace.connect() as db:
+            before = dict(db.execute("SELECT tbl,last FROM web_id_floor").fetchall())
+        flow.prepare(self.workspace)
+        self.workspace.prepare_email_auth()
+        with self.workspace.connect() as db:
+            after = dict(db.execute("SELECT tbl,last FROM web_id_floor").fetchall())
+        self.assertEqual(before, after)
+        self.assertEqual(self._session_count(), 1)
+
+    def test_exhausted_id_range_is_rejected(self):
+        with sqlite3.connect(self.path) as db:
+            db.execute("UPDATE web_id_floor SET last=? WHERE tbl='tasks'", (2**63 - 1,))
+        with self.assertRaises(RuntimeError):
+            flow.task(self.workspace, 1, "create", {"title": "X"})
+
+
 if __name__ == "__main__":
     unittest.main()

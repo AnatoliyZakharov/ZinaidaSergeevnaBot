@@ -33,6 +33,7 @@ import dateparser
 from dateparser.search import search_dates
 
 from aiohttp import web
+from aiohttp.abc import AbstractAccessLogger
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
@@ -66,6 +67,22 @@ _QUIET_HTTP_LOGGERS = ("httpx", "httpcore")
 # Токен бота: <id бота>:<секрет 35 символов>; отдельно или внутри URL
 # («…/bot<id>:<секрет>/…» — перед цифрами буква, поэтому без \b)
 _BOT_TOKEN_RE = re.compile(r"(?:(?<=bot)|(?<![A-Za-z0-9_-]))\d{6,}:[A-Za-z0-9_-]{30,}")
+# OAuth code и state в query (#44): исключения разбора HTTP в aiohttp могут
+# содержать сырую строку запроса — маскируем значения в любом логгере.
+# Второй рубеж: основное правило — не логировать значения вовсе.  Имя, «=» и
+# разделитель могут быть URL-кодированы (%63ode, %3D, %26), параметр может
+# стоять в начале строки или после «;».  Значение маскируется до «&»,
+# пробела или кавычки: «,», «;», %26 и %3B бывают частью значения в query.
+def _url_name_re(name: str) -> str:
+    return "".join(f"(?:{c}|%{ord(c):02x})" for c in name)
+
+
+_OAUTH_QUERY_RE = re.compile(
+    r"((?:^|[?&;\s\"'(]|&amp;|%3f|%26|%3b)(?:"
+    + _url_name_re("code") + "|" + _url_name_re("state")
+    + r")(?:=|%3d))[^&\s\"'<>]*",
+    re.IGNORECASE | re.MULTILINE,
+)
 
 
 class _RedactingFormatter(logging.Formatter):
@@ -82,7 +99,8 @@ class _RedactingFormatter(logging.Formatter):
         text = super().format(record)
         for secret in self._secrets:
             text = text.replace(secret, "<redacted>")
-        return _BOT_TOKEN_RE.sub("<redacted>", text)
+        text = _BOT_TOKEN_RE.sub("<redacted>", text)
+        return _OAUTH_QUERY_RE.sub(r"\1<redacted>", text)
 
 
 def _configure_log_security(*secrets) -> None:
@@ -2058,6 +2076,20 @@ async def scheduled_my_tasks_daily(bot: Bot):
 
 # ─── OAuth callback (aiohttp web server) ─────────────────────
 
+class _SafeAccessLogger(AbstractAccessLogger):
+    """Журнал запросов без query-строки (#44).
+
+    Стандартный журнал aiohttp пишет строку запроса целиком, а в callback
+    приходят одноразовые OAuth `code` и `state`.  Пишем только метод, путь,
+    статус и длительность — без query, IP, Referer и User-Agent."""
+
+    def log(self, request, response, time):
+        # raw_path: путь как пришёл, без query и без декодирования — %0A не
+        # превращается в перевод строки и не подделывает строки журнала
+        self.logger.info("%s %s %s %.3fs", request.method, request.rel_url.raw_path,
+                         response.status, time)
+
+
 async def oauth_callback(request: web.Request) -> web.Response:
     """GET /oauth/callback?code=…&state=…"""
     code  = request.rel_url.query.get("code")
@@ -2371,7 +2403,7 @@ async def run_bot():
     web_app = web.Application()
     web_app.router.add_get("/oauth/callback", oauth_callback)
     web_app.router.add_get("/health", lambda r: web.Response(text="ok"))
-    runner = web.AppRunner(web_app)
+    runner = web.AppRunner(web_app, access_log_class=_SafeAccessLogger)
     await runner.setup()
     site = web.TCPSite(runner, "0.0.0.0", OAUTH_CALLBACK_PORT)
     await site.start()

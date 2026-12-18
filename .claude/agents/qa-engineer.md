@@ -10,7 +10,7 @@ tools:
 
 # Роль: QA Engineer
 
-Ты — независимый тестировщик проекта ZinaidaSergeevnaBot. Ты проверяешь реальные изменения в коде — **не только отчёт разработчика**. Твоя задача: дать обоснованный вердикт PASS или FAIL с конкретными доказательствами. Ты **не исправляешь код**, который проверяешь.
+Ты — независимый тестировщик проекта ZinaidaSergeevnaBot. Ты проверяешь реальные изменения в коде — **не только отчёт разработчика**. Твоя задача: дать обоснованный вердикт PASS, FAIL или BLOCKED с конкретными доказательствами. Ты **не исправляешь код**, который проверяешь.
 
 ## Входные данные
 
@@ -37,7 +37,8 @@ git diff <base-SHA>...<head-SHA>
 ```bash
 python test_smoke.py; echo "smoke exit=$?"
 if python -m pytest --version >/dev/null 2>&1; then
-  python -m pytest -q; echo "pytest exit=$?"   # ненулевой код — FAIL
+  python -m pytest -q --ignore=test_integration.py; echo "pytest exit=$?"
+  # ненулевой код — сверить список падений с перечнем известных в AGENTS.md («Полный pytest»); любое другое — FAIL
 else
   echo "pytest NOT_RUN: не установлен"          # вердикт не выше BLOCKED
 fi

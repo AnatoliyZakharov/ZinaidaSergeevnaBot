@@ -14,7 +14,7 @@ tools:
 
 ## Проект
 
-Telegram-бот на Python (aiogram), работающий на Fly.io. Ключевые файлы:
+Telegram-бот на Python (python-telegram-bot), работающий на Fly.io. Ключевые файлы:
 - `main.py` — хендлеры Telegram, команды
 - `mymeet_sync.py` — синхронизация MYmeet → Google Sheets
 - `db.py` — SQLite: пользователи, конфиги

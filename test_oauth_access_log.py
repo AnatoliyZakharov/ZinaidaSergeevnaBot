@@ -119,7 +119,8 @@ def test_formatter_masks_oauth_query():
                  f"code={code}&grant_type=authorization_code&state={state}",
                  f"/cb;code={code};state={state}", f"?CODE={code}&amp;STATE={state}",
                  f"?state={state}%2Fx&code={code}",
-                 f"?%63ode=X%26{code}&state=Y%3B{state}"):
+                 f"?%63ode=X%26{code}&state=Y%3B{state}",
+                 f"?code=X,{code}&state=Y;{state}"):
         r = logging.LogRecord("x", logging.INFO, __file__, 1, "%s", (leak,), None)
         masked = fmt.format(r)
         assert code not in masked and state not in masked, masked
@@ -128,7 +129,8 @@ def test_formatter_masks_oauth_query():
     assert fmt.format(plain).endswith("decode error state of sync, code 42")
     retry = logging.LogRecord("x", logging.INFO, __file__, 1,
                               "retry code=503, state=ready, attempt 2", (), None)
-    assert fmt.format(retry).endswith("retry code=<redacted>, state=<redacted>, attempt 2")
+    # запятая и «;» — часть значения: лучше замаскировать лишнее, чем оставить хвост
+    assert fmt.format(retry).endswith("retry code=<redacted> state=<redacted> attempt 2")
 
 
 def test_malformed_request_not_leaked():
@@ -162,6 +164,7 @@ def test_malformed_request_not_leaked():
                 f"GET /oauth/callback?code={code}&state={state}\x01 HTTP/1.1\r\n\r\n",
                 f"GET /oauth/callback?code={code}&state={state} HTTP/9.9\r\n\r\n",
                 f"GET /oauth/callback?%63ode=X%26{code}&state=Y%3B{state} HTTP/9.9\r\n\r\n",
+                f"GET /oauth/callback?code=X,{code}&state=Y;{state} HTTP/9.9\r\n\r\n",
                 f"GET /oauth/callback?%63ode={code}&st%61te={state} HTTP/9.9\r\n\r\n",
             ):
                 reader, writer = await asyncio.open_connection("127.0.0.1", port)
@@ -181,9 +184,44 @@ def test_malformed_request_not_leaked():
             logging.getLogger(n).setLevel(lv)
     out = buf.getvalue()
     # ошибки разбора действительно записаны (иначе тест ничего не доказывает)
-    assert out.count("Error handling request") >= 4, out
+    assert out.count("Error handling request") >= 5, out
     assert "Invalid char in url query" in out and "Invalid HTTP version" in out, out
     assert code not in out and state not in out, out
+
+
+def test_access_log_path_not_decoded():
+    """%0A в пути не превращается в перевод строки (подделка строк журнала)."""
+    app = web.Application()
+    buf = io.StringIO()
+    handler = logging.StreamHandler(buf)
+    log = logging.getLogger("aiohttp.access")
+    saved = log.level
+    log.addHandler(handler)
+    log.setLevel(logging.INFO)
+
+    async def run():
+        runner = web.AppRunner(app, access_log_class=_load_safe_logger())
+        await runner.setup()
+        site = web.TCPSite(runner, "127.0.0.1", 0)
+        await site.start()
+        port = site._server.sockets[0].getsockname()[1]
+        try:
+            reader, writer = await asyncio.open_connection("127.0.0.1", port)
+            writer.write(b"GET /x%0AFAKE%20LINE HTTP/1.1\r\nHost: x\r\n\r\n")
+            await writer.drain()
+            await reader.read(4096)
+            writer.close()
+            await writer.wait_closed()
+        finally:
+            await runner.cleanup()
+    try:
+        asyncio.run(run())
+    finally:
+        log.removeHandler(handler)
+        log.setLevel(saved)
+    out = buf.getvalue()
+    assert "GET /x%0AFAKE%20LINE " in out, out   # путь как пришёл, статус не важен
+    assert "\nFAKE" not in out, out
 
 
 TESTS = [
@@ -192,6 +230,7 @@ TESTS = [
     (test_runner_uses_safe_logger, "Логи #44: AppRunner использует безопасный журнал"),
     (test_auth_does_not_log_state, "Логи #44: auth.py не пишет значение state"),
     (test_formatter_masks_oauth_query, "Логи #44: форматтер маскирует code/state в сообщении и traceback"),
+    (test_access_log_path_not_decoded, "Логи #44: путь в access log не декодируется (нет подделки строк)"),
     (test_malformed_request_not_leaked, "Логи #44: запрос с ошибкой формата — без code/state в логах aiohttp"),
 ]
 

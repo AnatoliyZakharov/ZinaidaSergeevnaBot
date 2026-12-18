@@ -71,8 +71,8 @@ _BOT_TOKEN_RE = re.compile(r"(?:(?<=bot)|(?<![A-Za-z0-9_-]))\d{6,}:[A-Za-z0-9_-]
 # содержать сырую строку запроса — маскируем значения в любом логгере.
 # Второй рубеж: основное правило — не логировать значения вовсе.  Имя, «=» и
 # разделитель могут быть URL-кодированы (%63ode, %3D, %26), параметр может
-# стоять в начале строки или после «;».  Значение маскируется до настоящего
-# разделителя (& ; , пробел, кавычки): %26/%3B внутри значения его не обрывают.
+# стоять в начале строки или после «;».  Значение маскируется до «&»,
+# пробела или кавычки: «,», «;», %26 и %3B бывают частью значения в query.
 def _url_name_re(name: str) -> str:
     return "".join(f"(?:{c}|%{ord(c):02x})" for c in name)
 
@@ -80,7 +80,7 @@ def _url_name_re(name: str) -> str:
 _OAUTH_QUERY_RE = re.compile(
     r"((?:^|[?&;\s\"'(]|&amp;|%3f|%26|%3b)(?:"
     + _url_name_re("code") + "|" + _url_name_re("state")
-    + r")(?:=|%3d))[^&;,\s\"'<>]*",
+    + r")(?:=|%3d))[^&\s\"'<>]*",
     re.IGNORECASE | re.MULTILINE,
 )
 
@@ -2084,7 +2084,9 @@ class _SafeAccessLogger(AbstractAccessLogger):
     статус и длительность — без query, IP, Referer и User-Agent."""
 
     def log(self, request, response, time):
-        self.logger.info("%s %s %s %.3fs", request.method, request.path,
+        # raw_path: путь как пришёл, без query и без декодирования — %0A не
+        # превращается в перевод строки и не подделывает строки журнала
+        self.logger.info("%s %s %s %.3fs", request.method, request.rel_url.raw_path,
                          response.status, time)
 
 

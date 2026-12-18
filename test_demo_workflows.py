@@ -159,9 +159,6 @@ class WorkflowTests(unittest.TestCase):
         self.assertNotIn(item_id, [row["id"] for row in flow.active_schedule(self.workspace, 1, rows)])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class DeletedIdReuseTest(unittest.TestCase):
     """Codex MAJOR-1 (PR #77): a stale delete must not remove a new task that got the same id."""
@@ -200,3 +197,76 @@ class DeletedIdReuseTest(unittest.TestCase):
         flow.task(self.workspace, 1, "delete", {"id": first, "version": 1})
         flow.prepare(self.workspace)
         self.assertGreater(self._create("B"), first)
+
+
+class IdFloorUpgradeTest(unittest.TestCase):
+    """Codex на 50db250: старая база без web_id_floor, schedule, регистрация и копия."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.path = Path(self.tmp.name) / "w.sqlite"
+        self.workspace = Workspace(self.path)
+        self.workspace.initialize()
+        # Схема до PR #77: ни таблицы порога, ни триггеров.
+        with sqlite3.connect(self.path) as db:
+            for name in ("web_id_floor_tasks_delete", "web_id_floor_tasks_insert",
+                         "web_id_floor_schedule_delete", "web_id_floor_schedule_insert"):
+                db.execute(f"DROP TRIGGER {name}")
+            db.execute("DROP TABLE web_id_floor")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _old_insert_and_delete(self, table, values):
+        with sqlite3.connect(self.path) as db:
+            db.execute("PRAGMA foreign_keys = ON")
+            row_id = db.execute(f"INSERT INTO {table} VALUES (NULL, ?, ?, ?, ?, 1) RETURNING id",
+                                values).fetchone()[0]
+            db.execute(f"DELETE FROM {table} WHERE id=?", (row_id,))
+        return row_id
+
+    def test_task_deleted_before_upgrade_is_not_reused(self):
+        old = self._old_insert_and_delete("tasks", (1, "A", ST_IN_WORK, "old:a"))
+        flow.prepare(self.workspace)
+        new = flow.task(self.workspace, 1, "create", {"title": "B"})
+        self.assertNotEqual(old, new)
+        with self.assertRaises(Rejected):
+            flow.task(self.workspace, 1, "delete", {"id": old, "version": 1})
+        self.assertIn(new, [item["id"] for item in self.workspace.items(1, "tasks")])
+
+    def test_event_deleted_before_upgrade_is_not_reused(self):
+        old = self._old_insert_and_delete("schedule", (1, "A", "2027-01-10T10:00", "old:e"))
+        flow.prepare(self.workspace)
+        soon = datetime.now() + timedelta(days=1)
+        new = flow.meeting(self.workspace, 1, {
+            "title": "B", "starts_at": soon.isoformat(timespec="minutes"),
+            "ends_at": (soon + timedelta(hours=1)).isoformat(timespec="minutes"),
+            "attendees": "", "venue": "", "description": ""})
+        self.assertNotEqual(old, new)
+
+    def test_registration_on_old_base_without_workflows_prepare(self):
+        self.workspace.prepare_email_auth()
+        self.workspace.email_auth("new@example.test", "long-enough-password-1", register=True)
+        with self.workspace.connect() as db:
+            self.assertIsNotNone(db.execute("SELECT 1 FROM web_id_floor WHERE tbl='tasks'").fetchone())
+
+    def test_next_id_creates_floor_lazily(self):
+        from demo_core import next_id
+        with self.workspace.connect(write=True) as db:
+            self.assertGreater(next_id(db, "tasks"), 1_000_000)
+
+    def test_floor_survives_copy_and_restore(self):
+        from staging.backup import copy_workspace
+        flow.prepare(self.workspace)
+        first = flow.task(self.workspace, 1, "create", {"title": "A"})
+        flow.task(self.workspace, 1, "delete", {"id": first, "version": 1})
+        backup = Path(self.tmp.name) / "b.sqlite"
+        restored_path = Path(self.tmp.name) / "r.sqlite"
+        copy_workspace(self.path, backup)
+        copy_workspace(backup, restored_path, restore=True)
+        restored = Workspace(restored_path)
+        flow.prepare(restored)
+        self.assertGreater(flow.task(restored, 1, "create", {"title": "B"}), first)
+
+if __name__ == "__main__":
+    unittest.main()

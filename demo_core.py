@@ -36,16 +36,23 @@ def digest(secret):
 _ID_FLOOR_TABLES = ("tasks", "schedule")
 
 
-def ensure_id_floor(db):
+# Existing databases lose the history of ids deleted before the floor existed:
+# SQLite may still hand out such an id. New ids start far above the current maximum.
+_ID_FLOOR_UPGRADE_GAP = 1_000_000
+
+
+def ensure_id_floor(db, *, fresh=False):
     """Never reuse ids of deleted tasks/events: a stale id+version request must not hit a new row.
 
     SQLite reuses the largest deleted INTEGER PRIMARY KEY. Deletions raise a per-table floor,
     new rows take ids above it (next_id), and a trigger aborts any insert that would reuse one.
+    fresh=True only for a database created in the same transaction (nothing was deleted yet).
     """
+    gap = 0 if fresh else _ID_FLOOR_UPGRADE_GAP
     db.execute("CREATE TABLE IF NOT EXISTS web_id_floor (tbl TEXT PRIMARY KEY, last INTEGER NOT NULL)")
     for table in _ID_FLOOR_TABLES:
-        db.execute(f"INSERT OR IGNORE INTO web_id_floor VALUES (?, (SELECT COALESCE(MAX(id), 0) FROM {table}))",
-                   (table,))
+        db.execute(f"""INSERT OR IGNORE INTO web_id_floor
+            VALUES (?, (SELECT COALESCE(MAX(id), 0) FROM {table}) + ?)""", (table, gap))
         db.execute(f"""CREATE TRIGGER IF NOT EXISTS web_id_floor_{table}_delete AFTER DELETE ON {table}
             BEGIN
                 UPDATE web_id_floor SET last = MAX(last, OLD.id) WHERE tbl = '{table}';
@@ -60,6 +67,8 @@ def ensure_id_floor(db):
 def next_id(db, table):
     if table not in _ID_FLOOR_TABLES:
         raise ValueError(table)
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='web_id_floor'").fetchone() is None:
+        ensure_id_floor(db)
     floor = db.execute("SELECT last FROM web_id_floor WHERE tbl=?", (table,)).fetchone()
     top = db.execute(f"SELECT COALESCE(MAX(id), 0) FROM {table}").fetchone()[0]
     return max(top, floor[0] if floor else 0) + 1
@@ -155,7 +164,7 @@ class Workspace:
                     db.execute("INSERT INTO schedule VALUES (?, ?, ?, ?, ?, 1)",
                                (actor * 100 + suffix, actor, f"{title} · {name}",
                                 f"2026-12-0{suffix + 2}T10:00", f"fixture:event:{suffix}"))
-            ensure_id_floor(db)
+            ensure_id_floor(db, fresh=True)
 
     @staticmethod
     def actor(db, account):
@@ -177,6 +186,7 @@ class Workspace:
                     verifier BLOB NOT NULL
                 )
             """)
+            ensure_id_floor(db)
 
     def email_auth(self, email, password, *, register=False, previous_token=None):
         address = email.strip().lower() if isinstance(email, str) else ""

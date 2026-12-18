@@ -233,7 +233,7 @@ def exchange_code(code: str, state: str) -> Optional[OAuthResult]:
     """
     telegram_id = db.pop_oauth_state(state)
     if not telegram_id:
-        logger.warning("OAuth: неизвестный или просроченный state=%s", state)
+        logger.warning("OAuth: неизвестный или просроченный state")
         return None
 
     flow = Flow.from_client_config(

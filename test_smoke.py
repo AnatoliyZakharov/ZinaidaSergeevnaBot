@@ -1628,6 +1628,9 @@ if __name__ == "__main__":
     # issue #33: токен бота не попадает в логи (httpx INFO, traceback)
     from test_log_security import TESTS as _LOG_SECURITY_TESTS
     tests += _LOG_SECURITY_TESTS
+    # issue #44: OAuth code/state не попадают в access log и auth.py
+    from test_oauth_access_log import TESTS as _OAUTH_LOG_TESTS
+    tests += _OAUTH_LOG_TESTS
     # issue #46: продуктовая аналитика /analytics
     from test_analytics import TESTS as _ANALYTICS_TESTS
     tests += _ANALYTICS_TESTS

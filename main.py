@@ -33,6 +33,7 @@ import dateparser
 from dateparser.search import search_dates
 
 from aiohttp import web
+from aiohttp.abc import AbstractAccessLogger
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
@@ -2058,6 +2059,18 @@ async def scheduled_my_tasks_daily(bot: Bot):
 
 # ─── OAuth callback (aiohttp web server) ─────────────────────
 
+class _SafeAccessLogger(AbstractAccessLogger):
+    """Журнал запросов без query-строки (#44).
+
+    Стандартный журнал aiohttp пишет строку запроса целиком, а в callback
+    приходят одноразовые OAuth `code` и `state`.  Пишем только метод, путь,
+    статус и длительность — без query, IP, Referer и User-Agent."""
+
+    def log(self, request, response, time):
+        self.logger.info("%s %s %s %.3fs", request.method, request.path,
+                         response.status, time)
+
+
 async def oauth_callback(request: web.Request) -> web.Response:
     """GET /oauth/callback?code=…&state=…"""
     code  = request.rel_url.query.get("code")
@@ -2371,7 +2384,7 @@ async def run_bot():
     web_app = web.Application()
     web_app.router.add_get("/oauth/callback", oauth_callback)
     web_app.router.add_get("/health", lambda r: web.Response(text="ok"))
-    runner = web.AppRunner(web_app)
+    runner = web.AppRunner(web_app, access_log_class=_SafeAccessLogger)
     await runner.setup()
     site = web.TCPSite(runner, "0.0.0.0", OAUTH_CALLBACK_PORT)
     await site.start()

@@ -35,10 +35,10 @@ tools:
 
 ```bash
 SHA=<merge-commit-sha>
-gh run list --workflow=deploy.yml --commit "$SHA" --json databaseId,status,conclusion,url,event --limit 5
+gh run list --workflow=deploy.yml --commit "$SHA" --branch main --event push --json databaseId,status,conclusion,url,event,headSha --limit 5
 ```
 
-Если run не найден в течение 5 минут после merge — статус `UNKNOWN` («deploy-run не запущен»).
+Учитывается только run с `event=push`, веткой `main` и `headSha` == merge SHA. Run `workflow_dispatch` (`monitor-only`) не подтверждает выкладку. Если такого run нет в течение 5 минут после merge или их несколько — статус `UNKNOWN`.
 
 Ручная проверка текущего production без деплоя: `gh workflow run deploy.yml -f mode=monitor-only` — единственный разрешённый агенту `workflow_dispatch`, только с `mode=monitor-only`. Такой run идёт в отдельной concurrency-группе `production-monitor-only`: он не вытесняет ожидающий push-деплой (группа `production-deploy`) и никогда не выполняет откат. Если он совпал по времени с деплоем, то увидит смену образа и вернёт `UNKNOWN`.
 
@@ -89,17 +89,18 @@ for r in json.load(sys.stdin)[:3]: print(r['Version'], r['Status'], r['CreatedAt
 - `HEALTHY` в артефакте → версия на машинах == merge-SHA (или релиз совпадает с `new.release`), digest совпадает с `new.digest`, state `started`, checks `passing`.
 - `ROLLED_BACK` → версия на машинах == `previous.sha`, digest == `previous.digest`, state `started`.
 - Любое противоречие артефакта и текущего состояния (например, артефакт `HEALTHY`, а машина на другом образе или checks `critical`) → `UNKNOWN` с описанием противоречия.
-- flyctl недоступен → итог не выше статуса артефакта, но `HEALTHY` допустим только если артефакт `HEALTHY` и run завершён успешно; отметить «перепроверка Fly не выполнена».
+- Локальный flyctl недоступен (дополнительная перепроверка не выполнена) → итог не выше статуса артефакта; `HEALTHY` допустим только если артефакт `HEALTHY`, run завершён успешно и проверки внутри workflow (Fly, импорт модулей) прошли; в отчёте отметить «локальная перепроверка Fly не выполнена».
+- Недоступность Fly или ssh **внутри workflow** (обязательная проверка) → `UNKNOWN`.
 
 ### 5. Итоговый статус
 
 | Статус | Когда |
 |---|---|
-| `HEALTHY` | артефакт `HEALTHY`, run `success`, перепроверка Fly согласована |
+| `HEALTHY` | артефакт `HEALTHY`, run `success`, локальная перепроверка Fly согласована или не выполнялась (с пометкой) |
 | `DEGRADED` | артефакт `DEGRADED` (1 рестарт, отдельные падения health check, `[ERROR]` в логах без FATAL) |
 | `FAILED` | артефакт `FAILED`: новая версия сломана, автооткат запрещён условиями или не удался — **срочно** уведомить Product Owner |
 | `ROLLED_BACK` | артефакт `ROLLED_BACK` и Fly подтверждает предыдущую версию — релиз не выпущен, нужен fix |
-| `UNKNOWN` | нет run/артефакта, таймаут, противоречия, недоступность Fly/ssh, нехватка данных, проверка импорта без однозначного результата (`module_check: inconclusive`, например `KeyError` — FAILED только при `ModuleNotFoundError`/`ImportError`/`SyntaxError`) |
+| `UNKNOWN` | нет run/артефакта, таймаут, противоречия, недоступность Fly/ssh внутри workflow, нехватка данных, проверка импорта без однозначного результата (`module_check: inconclusive`, например `KeyError` — FAILED только при `ModuleNotFoundError`/`ImportError`/`SyntaxError`) |
 
 Если достоверных данных нет — **запрещено** объявлять релиз успешным.
 

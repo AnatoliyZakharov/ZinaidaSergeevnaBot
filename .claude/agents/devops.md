@@ -60,7 +60,11 @@ python ci/check_docker_packaging.py
 python ci/check_docker_packaging.py --list-modules
 
 # при наличии docker — сборка и import-smoke внутри образа (без сети, фиктивные env)
-command -v docker >/dev/null && bash ci/docker_import_smoke.sh || echo "docker unavailable — опираться на CI job Docker packaging"
+if command -v docker >/dev/null; then
+  bash ci/docker_import_smoke.sh; echo "docker smoke exit=$?"   # ненулевой код — FAIL
+else
+  echo "docker NOT_RUN: не установлен — опираться на CI job Docker packaging"
+fi
 
 # CI: job «Docker packaging» на PR должен быть зелёным
 gh pr checks <PR> 2>/dev/null | grep -i "Docker packaging"
@@ -81,7 +85,7 @@ gh pr checks <PR> 2>/dev/null | grep -i "Docker packaging"
 ### 7. Breaking changes
 
 Проверь, есть ли изменения, требующие:
-- Новых переменных окружения (fly secrets)
+- Новых переменных окружения (новые секреты — Уровень 3, добавляет PO; агент значения не читает)
 - Миграции базы данных
 - Перезапуска с downtime
 
@@ -126,7 +130,7 @@ Staging (если применимо): скрипт из репозитория 
 ## Критерии BLOCKED
 
 - Критичные ошибки в конфигурации (`fly.toml`, `Dockerfile`)
-- Новые переменные окружения не добавлены в fly secrets
+- Новые переменные окружения не описаны в PR или по ним нет решения PO
 - CI провален и причина не устранена
 - `ci/check_docker_packaging.py` нашёл модуль, не скопированный в образ (missing)
 - `CMD` в Dockerfile не совпадает с `Procfile` или entrypoint не копируется

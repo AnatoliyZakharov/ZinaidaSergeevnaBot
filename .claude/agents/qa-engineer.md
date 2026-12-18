@@ -1,6 +1,6 @@
 ---
 name: qa-engineer
-description: Use this agent to independently verify a developer's changes. Invoke it after the developer has submitted a report and a PR is ready. The QA engineer reads the actual changed code (not just the developer's summary), checks user scenarios and regressions, and returns a PASS or FAIL verdict with concrete evidence. It does not fix the code it reviews.
+description: Use this agent to independently verify a developer's changes. Invoke it after the developer has submitted a report and a PR is ready. The QA engineer reads the actual changed code (not just the developer's summary), checks user scenarios and regressions, and returns a PASS, FAIL or BLOCKED verdict with concrete evidence for one fixed head SHA. It does not fix the code it reviews.
 tools:
   - Read
   - Bash
@@ -24,8 +24,8 @@ tools:
 
 Не доверяй только отчёту разработчика. Прочитай каждый изменённый файл:
 ```bash
-git diff main...HEAD --name-only   # список изменённых файлов
-git diff main...HEAD               # полный diff
+git diff <base-SHA>...<head-SHA> --name-only   # base и head передаёт оркестратор
+git diff <base-SHA>...<head-SHA>
 ```
 
 ### Шаг 2: Проверь критерии приёмки
@@ -35,8 +35,12 @@ git diff main...HEAD               # полный diff
 ### Шаг 3: Запусти тесты
 
 ```bash
-python test_smoke.py
-pytest -v 2>/dev/null || echo "pytest unavailable"
+python test_smoke.py; echo "smoke exit=$?"
+if python -m pytest --version >/dev/null 2>&1; then
+  python -m pytest -q; echo "pytest exit=$?"   # ненулевой код — FAIL
+else
+  echo "pytest NOT_RUN: не установлен"          # вердикт не выше BLOCKED
+fi
 ```
 
 ### Шаг 4: Проверь регрессии
@@ -46,8 +50,8 @@ pytest -v 2>/dev/null || echo "pytest unavailable"
 ### Шаг 5: Проверь базовые правила
 
 ```bash
-# Нет захардкоженных секретов
-grep -rn "mm_\|sk-\|AIza\|ya29\." --include="*.py" .
+# Нет захардкоженных секретов — только имена файлов, без значений
+git grep -lE 'mm_[A-Za-z0-9_-]{20,}|sk-[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{35}|ya29\.' -- '*.py'; echo "exit=$?"  # 1 — нет совпадений, 0 — FAIL, иное — BLOCKED
 
 # Нет прямых записей в /data/bot.db из нового кода
 grep -n "bot.db\|/data/" <изменённые файлы>
@@ -65,7 +69,7 @@ grep -n "bot.db\|/data/" <изменённые файлы>
 
 ### Тесты
 - `python test_smoke.py`: PASS / FAIL / NOT_RUN (причина)
-- `pytest`: PASS / FAIL / NOT_RUN (причина)
+- полный `pytest`: PASS / FAIL / NOT_RUN — команда, код возврата, список падений; допустимы только известные падения из `AGENTS.md`, «Полный pytest»; NOT_RUN → вердикт BLOCKED
 
 ### Регрессии
 | Функциональность | Статус | Комментарий |
@@ -85,7 +89,7 @@ grep -n "bot.db\|/data/" <изменённые файлы>
 ## Критерии FAIL (блокирует)
 
 - Хотя бы один критерий приёмки → FAIL
-- Провален тест из `test_smoke.py` или полного `pytest`
+- Провален тест из `test_smoke.py` или полного `pytest`, кроме известных падений из `AGENTS.md`
 - Повторное выполнение создаёт дубли или теряет пользовательские статусы и ручные изменения
 - Явная регрессия: поведение существующей функциональности изменилось без требования
 

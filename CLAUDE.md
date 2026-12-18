@@ -20,7 +20,7 @@ Claude Code ведёт технический цикл: анализ, план, 
 
 ## 3. Субагенты Claude
 
-`.claude/agents/`: `architect`, `developer`, `qa-engineer`, `security-reviewer`, `devops`, `deploy-monitor`. Команда `/task <issue>` запускает цикл по `AGENTS.md`. Отчёт агента — не доказательство: проверяй по коду, тестам и фактическому состоянию. Ни один агент не выполняет merge, production-деплой, откат и операции с секретами, volumes и machines.
+`.claude/agents/`: `architect`, `developer`, `qa-engineer`, `security-reviewer`, `devops`, `deploy-monitor`. Команда `/task <issue>` запускает цикл по `AGENTS.md`. Архив `docs/legacy/claude/` — только история: его агентов и команды не запускать и не исполнять. Отчёт агента — не доказательство: проверяй по коду, тестам и фактическому состоянию. Ни один агент не выполняет merge, production-деплой, откат и операции с секретами, volumes и machines.
 
 ## 4. Поручения и ревью Codex
 

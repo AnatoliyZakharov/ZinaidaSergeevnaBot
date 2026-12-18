@@ -33,6 +33,38 @@ def digest(secret):
     return hashlib.sha256(secret.encode()).hexdigest()
 
 
+_ID_FLOOR_TABLES = ("tasks", "schedule")
+
+
+def ensure_id_floor(db):
+    """Never reuse ids of deleted tasks/events: a stale id+version request must not hit a new row.
+
+    SQLite reuses the largest deleted INTEGER PRIMARY KEY. Deletions raise a per-table floor,
+    new rows take ids above it (next_id), and a trigger aborts any insert that would reuse one.
+    """
+    db.execute("CREATE TABLE IF NOT EXISTS web_id_floor (tbl TEXT PRIMARY KEY, last INTEGER NOT NULL)")
+    for table in _ID_FLOOR_TABLES:
+        db.execute(f"INSERT OR IGNORE INTO web_id_floor VALUES (?, (SELECT COALESCE(MAX(id), 0) FROM {table}))",
+                   (table,))
+        db.execute(f"""CREATE TRIGGER IF NOT EXISTS web_id_floor_{table}_delete AFTER DELETE ON {table}
+            BEGIN
+                UPDATE web_id_floor SET last = MAX(last, OLD.id) WHERE tbl = '{table}';
+            END""")
+        db.execute(f"""CREATE TRIGGER IF NOT EXISTS web_id_floor_{table}_insert AFTER INSERT ON {table}
+            WHEN NEW.id <= COALESCE((SELECT last FROM web_id_floor WHERE tbl = '{table}'), 0)
+            BEGIN
+                SELECT RAISE(ABORT, 'id of a deleted row must not be reused');
+            END""")
+
+
+def next_id(db, table):
+    if table not in _ID_FLOOR_TABLES:
+        raise ValueError(table)
+    floor = db.execute("SELECT last FROM web_id_floor WHERE tbl=?", (table,)).fetchone()
+    top = db.execute(f"SELECT COALESCE(MAX(id), 0) FROM {table}").fetchone()[0]
+    return max(top, floor[0] if floor else 0) + 1
+
+
 class Workspace:
     """A separate SQLite database with no external integrations or credentials."""
 
@@ -123,6 +155,7 @@ class Workspace:
                     db.execute("INSERT INTO schedule VALUES (?, ?, ?, ?, ?, 1)",
                                (actor * 100 + suffix, actor, f"{title} · {name}",
                                 f"2026-12-0{suffix + 2}T10:00", f"fixture:event:{suffix}"))
+            ensure_id_floor(db)
 
     @staticmethod
     def actor(db, account):
@@ -171,10 +204,10 @@ class Workspace:
                                    (account,)).fetchone()[0]
                 db.execute("INSERT INTO demo_email_credentials VALUES (?, ?, ?, ?)",
                            (address, account, salt, verifier))
-                db.execute("INSERT INTO tasks (space, title, status, external_id) VALUES (?, ?, ?, ?)",
-                           (space, "Сверить план недели", ST_IN_WORK, "sample:task"))
-                db.execute("INSERT INTO schedule (space, title, starts_at, external_id) VALUES (?, ?, ?, ?)",
-                           (space, "Утреннее планирование", "2026-12-03T10:00", "sample:event"))
+                db.execute("INSERT INTO tasks (id, space, title, status, external_id) VALUES (?, ?, ?, ?, ?)",
+                           (next_id(db, "tasks"), space, "Сверить план недели", ST_IN_WORK, "sample:task"))
+                db.execute("INSERT INTO schedule (id, space, title, starts_at, external_id) VALUES (?, ?, ?, ?, ?)",
+                           (next_id(db, "schedule"), space, "Утреннее планирование", "2026-12-03T10:00", "sample:event"))
             else:
                 if row is None or not secrets.compare_digest(verifier, row["verifier"]):
                     raise Rejected(401, "Адрес или пароль не подошёл.")

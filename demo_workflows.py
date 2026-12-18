@@ -3,7 +3,7 @@ from datetime import date, datetime, timedelta, timezone
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
-from demo_core import Rejected, STATUSES
+from demo_core import Rejected, STATUSES, ensure_id_floor, next_id
 from my_tasks import ST_DONE, ST_IN_WORK, ST_UNVERIFIED
 
 
@@ -40,6 +40,7 @@ def prepare(workspace):
             PRIMARY KEY(space,request_id))""")
         db.execute("""CREATE TABLE IF NOT EXISTS demo_fixtures_seeded (
             account INTEGER PRIMARY KEY REFERENCES accounts(id))""")
+        ensure_id_floor(db)
 
 
 def text(value, *, maximum=160, required=False):
@@ -185,8 +186,8 @@ def meeting(workspace, account, data, *, receipt=None, guard=None, display_timez
             if visibility not in ("personal", "work"):
                 raise Rejected(400, "Недопустимый контекст.")
             item_id = db.execute("""
-                INSERT INTO schedule(space,title,starts_at,external_id) VALUES(?,?,?,?) RETURNING id""",
-                (space, title, start, "neuroday:" + uuid4().hex)).fetchone()[0]
+                INSERT INTO schedule(id,space,title,starts_at,external_id) VALUES(?,?,?,?,?) RETURNING id""",
+                (next_id(db, "schedule"), space, title, start, "neuroday:" + uuid4().hex)).fetchone()[0]
             db.execute("INSERT INTO demo_meeting_spaces(event,visibility) VALUES(?,?)",
                        (item_id, visibility))
         else:
@@ -348,8 +349,8 @@ def task(workspace, account, action, data, *, receipt=None, guard=None):
             raise Rejected(409, "Эту задачу нельзя подтвердить как импорт MYmeet.")
         if row is None:
             item_id = db.execute("""
-                INSERT INTO tasks(space,title,status,external_id) VALUES(?,?,?,?) RETURNING id""",
-                (space, title, ST_IN_WORK, "neuroday:" + uuid4().hex)).fetchone()[0]
+                INSERT INTO tasks(id,space,title,status,external_id) VALUES(?,?,?,?,?) RETURNING id""",
+                (next_id(db, "tasks"), space, title, ST_IN_WORK, "neuroday:" + uuid4().hex)).fetchone()[0]
         else:
             db.execute("UPDATE tasks SET title=?,status=?,version=version+1 WHERE space=? AND id=?",
                        (title, ST_IN_WORK if action == "verify" else row["status"], space, item_id))
@@ -390,7 +391,7 @@ def seed(workspace, account, *, now=None):
             if protocol is None:
                 continue
             task_id = db.execute("""
-                INSERT INTO tasks(space,title,status,external_id) VALUES(?,?,?,?) RETURNING id""",
-                (space, task_title, ST_UNVERIFIED, f"fixture:protocol:{protocol[0]}")).fetchone()[0]
+                INSERT INTO tasks(id,space,title,status,external_id) VALUES(?,?,?,?,?) RETURNING id""",
+                (next_id(db, "tasks"), space, task_title, ST_UNVERIFIED, f"fixture:protocol:{protocol[0]}")).fetchone()[0]
             db.execute("INSERT INTO demo_task_details(task,due,assigner,source,visibility,protocol) VALUES(?,?,?,?,?,?)",
                        (task_id, "", "", "MYmeet", "work", protocol[0]))

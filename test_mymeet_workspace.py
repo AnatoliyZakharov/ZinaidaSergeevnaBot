@@ -422,8 +422,13 @@ class TestManualSyncDecryption:
         mock_context = MagicMock()
         mock_context.user_data = {}
 
-        with patch("db.get_user", side_effect=db_mod.get_user),              patch("db.upsert_user", side_effect=db_mod.upsert_user),              patch("mymeet_sync.sync_to_sheets_async", side_effect=fake_sync):
-            import main as main_mod
+        import main as main_mod
+        with (
+            patch.object(main_mod.db, "get_user", side_effect=db_mod.get_user),
+            patch.object(main_mod.db, "upsert_user", side_effect=db_mod.upsert_user),
+            patch.object(main_mod, "_get_gcal_organizer_data", return_value={}),
+            patch.object(main_mod, "sync_to_sheets_async", side_effect=fake_sync),
+        ):
             await main_mod.cmd_sync_mymeet(mock_update, mock_context)
 
         # Проверяем: токен расшифрован и соответствует оригиналу
@@ -456,8 +461,13 @@ class TestManualSyncDecryption:
         mock_context.user_data = {}
         mock_context.args = ["30"]
 
-        with patch("db.get_user", side_effect=db_mod.get_user),              patch("db.upsert_user", side_effect=db_mod.upsert_user),              patch("mymeet_sync.sync_to_sheets_async", side_effect=fake_sync):
-            import main as main_mod
+        import main as main_mod
+        with (
+            patch.object(main_mod.db, "get_user", side_effect=db_mod.get_user),
+            patch.object(main_mod.db, "upsert_user", side_effect=db_mod.upsert_user),
+            patch.object(main_mod, "_get_gcal_organizer_data", return_value={}),
+            patch.object(main_mod, "sync_to_sheets_async", side_effect=fake_sync),
+        ):
             await main_mod.cmd_sync_mymeet_full(mock_update, mock_context)
 
         assert captured.get("token") == _mk_tok("real_token_abcdef1234567"), \

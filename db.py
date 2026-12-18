@@ -652,23 +652,16 @@ def save_mymeet_pending(telegram_id: int, token: str, ws_id: str) -> None:
         crypto.CryptoError — шифрование не удалось.
         RuntimeError — данные не подтвердились после коммита (диск, БД).
     """
-    import logging as _diag_log
-    _diag = _diag_log.getLogger(__name__)
-    _diag.error(
-        "DIAG save_mymeet_pending: telegram_id=%s type=%s bool_ws_id=%s bool_token=%s db_path=%s",
-        telegram_id, type(telegram_id).__name__, bool(ws_id), bool(token), str(DB_PATH),
-    )
     encrypted_token = _crypto.encrypt_token(token)
     with _lock:
         conn = _connect()
-        cur = conn.execute(
+        conn.execute(
             "UPDATE users "
             "SET mymeet_pending_token = ?, mymeet_pending_ws_id = ?, "
             "mymeet_setup_in_progress = 1 "
             "WHERE telegram_id = ?",
             (encrypted_token, ws_id, telegram_id),
         )
-        rowcount = cur.rowcount
         conn.commit()
         verify = conn.execute(
             "SELECT mymeet_pending_token, mymeet_pending_ws_id, mymeet_setup_in_progress "
@@ -676,18 +669,9 @@ def save_mymeet_pending(telegram_id: int, token: str, ws_id: str) -> None:
             (telegram_id,),
         ).fetchone()
         conn.close()
-    _diag.error(
-        "DIAG save_mymeet_pending: rowcount=%s verify_none=%s v0_bool=%s v1_bool=%s v2_bool=%s",
-        rowcount,
-        verify is None,
-        bool(verify[0]) if verify is not None else "N/A",
-        bool(verify[1]) if verify is not None else "N/A",
-        bool(verify[2]) if verify is not None else "N/A",
-    )
     if not verify or not verify[0] or not verify[1] or not verify[2]:
         raise RuntimeError(
-            "save_mymeet_pending: данные не подтвердились после записи "
-            f"(telegram_id={telegram_id})"
+            "save_mymeet_pending: данные не подтвердились после записи"
         )
 
 
@@ -708,17 +692,11 @@ def get_mymeet_pending(telegram_id: int) -> Optional[tuple]:
         if _crypto.is_encrypted(raw_token):
             decrypted = _crypto.decrypt_token(raw_token)
         else:
-            _log.warning(
-                "get_mymeet_pending: незашифрованный pending-токен для telegram_id=%s",
-                telegram_id,
-            )
+            _log.warning("MYmeet setup pending token is not encrypted")
             return None
         return (decrypted, ws_id)
     except CryptoDecryptError:
-        _log.error(
-            "get_mymeet_pending: не удалось расшифровать pending-токен для telegram_id=%s",
-            telegram_id,
-        )
+        _log.error("MYmeet setup pending token could not be decrypted")
         return None
 
 # ─── «Мои задачи» (my_tasks.py) ──────────────────────────────

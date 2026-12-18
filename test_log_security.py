@@ -29,7 +29,7 @@ def _load_log_config():
         warnings.simplefilter("ignore", SyntaxWarning)
         tree = ast.parse(src)
     names = {"_RedactingFormatter", "_configure_log_security"}
-    assigns = {"LOG_FORMAT", "_QUIET_HTTP_LOGGERS", "_BOT_TOKEN_RE"}
+    assigns = {"LOG_FORMAT", "_QUIET_HTTP_LOGGERS", "_BOT_TOKEN_RE", "_OAUTH_QUERY_RE"}
     nodes = [n for n in tree.body
              if (isinstance(n, (ast.ClassDef, ast.FunctionDef)) and n.name in names)
              or (isinstance(n, ast.Assign) and any(

@@ -95,11 +95,88 @@ def test_auth_does_not_log_state():
     assert 'logger.warning("OAuth: неизвестный или просроченный state")' in src
 
 
+def _redacting_formatter():
+    from test_log_security import _load_log_config
+    ns = _load_log_config()
+    return ns["_RedactingFormatter"](ns["LOG_FORMAT"])
+
+
+def test_formatter_masks_oauth_query():
+    """Сообщение и traceback: значения code/state маскируются, прочее цело."""
+    fmt = _redacting_formatter()
+    code, state = secrets.token_urlsafe(24), secrets.token_urlsafe(24)
+    url = f"GET /oauth/callback?code={code}&state={state}&scope=calendar HTTP/1.1"
+    try:
+        raise ValueError(f"Bad request line: {url!r}")
+    except ValueError:
+        import sys
+        rec = logging.LogRecord("aiohttp.server", logging.ERROR, __file__, 1,
+                                "Error handling request %s", (url,), sys.exc_info())
+    out = fmt.format(rec)
+    assert code not in out and state not in out, out
+    assert out.count("code=<redacted>") == 2 and "scope=calendar" in out, out
+    plain = logging.LogRecord("x", logging.INFO, __file__, 1,
+                              "decode error state of sync, code 42", (), None)
+    assert fmt.format(plain).endswith("decode error state of sync, code 42")
+
+
+def test_malformed_request_not_leaked():
+    """Реальный AppRunner: запрос с ошибкой формата, логи aiohttp на DEBUG
+    через корневой обработчик с форматтером main.py — без code/state."""
+    code, state = secrets.token_urlsafe(24), secrets.token_urlsafe(24)
+    buf = io.StringIO()
+    handler = logging.StreamHandler(buf)
+    handler.setFormatter(_redacting_formatter())
+    root = logging.getLogger()
+    saved_root = root.level
+    names = ("aiohttp.server", "aiohttp.web", "aiohttp.access", "asyncio")
+    saved = {n: logging.getLogger(n).level for n in names}
+    root.addHandler(handler)
+    root.setLevel(logging.DEBUG)
+    for n in names:
+        logging.getLogger(n).setLevel(logging.DEBUG)
+    app = web.Application()
+    app.router.add_get("/oauth/callback", lambda r: web.Response(text="ok"))
+
+    async def run():
+        runner = web.AppRunner(app, access_log_class=_load_safe_logger())
+        await runner.setup()
+        site = web.TCPSite(runner, "127.0.0.1", 0)
+        await site.start()
+        port = site._server.sockets[0].getsockname()[1]
+        try:
+            for raw in (
+                f"GET /oauth/callback?code={code}&state={state} HTTP/1.1\r\n"
+                "Host: x\r\nBad Header Line\r\n\r\n",
+                f"GET /oauth/callback?code={code}&state={state}\x01 HTTP/1.1\r\n\r\n",
+                f"GET /oauth/callback?code={code}&state={state} HTTP/9.9\r\n\r\n",
+            ):
+                reader, writer = await asyncio.open_connection("127.0.0.1", port)
+                writer.write(raw.encode("latin-1"))
+                await writer.drain()
+                await reader.read(4096)
+                writer.close()
+                await writer.wait_closed()
+        finally:
+            await runner.cleanup()
+    try:
+        asyncio.run(run())
+    finally:
+        root.removeHandler(handler)
+        root.setLevel(saved_root)
+        for n, lv in saved.items():
+            logging.getLogger(n).setLevel(lv)
+    out = buf.getvalue()
+    assert code not in out and state not in out, out
+
+
 TESTS = [
     (test_default_access_log_leaks, "Логи #44: контроль — стандартный access log пишет query"),
     (test_safe_access_log_has_no_query, "Логи #44: access log без code и state"),
     (test_runner_uses_safe_logger, "Логи #44: AppRunner использует безопасный журнал"),
     (test_auth_does_not_log_state, "Логи #44: auth.py не пишет значение state"),
+    (test_formatter_masks_oauth_query, "Логи #44: форматтер маскирует code/state в сообщении и traceback"),
+    (test_malformed_request_not_leaked, "Логи #44: запрос с ошибкой формата — без code/state в логах aiohttp"),
 ]
 
 

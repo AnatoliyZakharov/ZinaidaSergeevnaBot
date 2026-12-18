@@ -31,6 +31,8 @@ jobs:
           pip install --quiet pyyaml
           # issue #32: настоящий oauthlib — тест granular consent («Scope has changed»)
           pip install --quiet google-auth-oauthlib==1.2.1
+          # issue #44: реальный aiohttp AppRunner — OAuth code/state не попадают в логи
+          pip install --quiet aiohttp==3.10.10
 
       - name: Run smoke tests
         run: python test_smoke.py

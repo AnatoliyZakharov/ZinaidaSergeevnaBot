@@ -67,6 +67,9 @@ _QUIET_HTTP_LOGGERS = ("httpx", "httpcore")
 # Токен бота: <id бота>:<секрет 35 символов>; отдельно или внутри URL
 # («…/bot<id>:<секрет>/…» — перед цифрами буква, поэтому без \b)
 _BOT_TOKEN_RE = re.compile(r"(?:(?<=bot)|(?<![A-Za-z0-9_-]))\d{6,}:[A-Za-z0-9_-]{30,}")
+# OAuth code и state в query (#44): исключения разбора HTTP в aiohttp могут
+# содержать сырую строку запроса — маскируем значения в любом логгере
+_OAUTH_QUERY_RE = re.compile(r"((?:[?&]|&amp;)(?:code|state)=)[^&\s\"'<>]+", re.IGNORECASE)
 
 
 class _RedactingFormatter(logging.Formatter):
@@ -83,7 +86,8 @@ class _RedactingFormatter(logging.Formatter):
         text = super().format(record)
         for secret in self._secrets:
             text = text.replace(secret, "<redacted>")
-        return _BOT_TOKEN_RE.sub("<redacted>", text)
+        text = _BOT_TOKEN_RE.sub("<redacted>", text)
+        return _OAUTH_QUERY_RE.sub(r"\1<redacted>", text)
 
 
 def _configure_log_security(*secrets) -> None:

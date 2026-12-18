@@ -68,8 +68,20 @@ _QUIET_HTTP_LOGGERS = ("httpx", "httpcore")
 # («…/bot<id>:<секрет>/…» — перед цифрами буква, поэтому без \b)
 _BOT_TOKEN_RE = re.compile(r"(?:(?<=bot)|(?<![A-Za-z0-9_-]))\d{6,}:[A-Za-z0-9_-]{30,}")
 # OAuth code и state в query (#44): исключения разбора HTTP в aiohttp могут
-# содержать сырую строку запроса — маскируем значения в любом логгере
-_OAUTH_QUERY_RE = re.compile(r"((?:[?&]|&amp;)(?:code|state)=)[^&\s\"'<>]+", re.IGNORECASE)
+# содержать сырую строку запроса — маскируем значения в любом логгере.
+# Второй рубеж: основное правило — не логировать значения вовсе.  Имя, «=» и
+# разделитель могут быть URL-кодированы (%63ode, %3D, %26), параметр может
+# стоять в начале строки или после «;».
+def _url_name_re(name: str) -> str:
+    return "".join(f"(?:{c}|%{ord(c):02x})" for c in name)
+
+
+_OAUTH_QUERY_RE = re.compile(
+    r"((?:^|[?&;\s\"'(]|&amp;|%3f|%26|%3b)(?:"
+    + _url_name_re("code") + "|" + _url_name_re("state")
+    + r")(?:=|%3d))[^&;\s\"'<>%]*(?:%(?!26|3b)[0-9a-f]{2}[^&;\s\"'<>%]*)*",
+    re.IGNORECASE | re.MULTILINE,
+)
 
 
 class _RedactingFormatter(logging.Formatter):

@@ -443,6 +443,10 @@ class _DescriptionLinks(HTMLParser):
             self.lists[tag] -= 1
         # A browser ignores a stray </div>, </li>, </ul> or </ol>, so those never reset
         # the run; </p> (a stray one becomes an empty <p>) and </br> always break the line.
+        if self.in_anchor and tag in ("p", "div", "li", "ul", "ol"):
+            # Closing a block from inside <a> moves the rest of the caption to a new line
+            # (and lets a browser rebuild the anchor): take nothing.
+            self.rejected = True
         if tag in ("p", "br"):
             if self.in_anchor:
                 self.caption.append("\n")

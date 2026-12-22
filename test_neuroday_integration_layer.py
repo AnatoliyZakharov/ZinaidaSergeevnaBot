@@ -486,6 +486,12 @@ class CalendarHiddenMarkupTest(unittest.TestCase):
             "<b>x</b >https://telemost.yandex.ru/j/195",
             '<a href="&nbsp;https://telemost.yandex.ru/j/196">Join</a>',
             '<a href=" https://telemost.yandex.ru/j/197">Join</a>',
+            '<a href="https://example.org/">https://telemost.yandex.ru/j/198</a>',
+            '<a href="https://example.org/">Join https://telemost.yandex.ru/j/199 now</a>',
+            "https://telemost.yandex.ru/j/200<span>456</span>",
+            "https://telemost.yandex.ru/j/201<b>4</b> x",
+            'https://telemost.yandex.ru/j/202"x',
+            "https://telemost.yandex.ru/j/203&nbsp;x",
             '<html-blob>Повестка<!-- https://telemost.yandex.ru/j/164</html-blob>',
             '<a href="https://telemost.yandex.ru/j/165"><!--x</a>',
             '</ https://telemost.yandex.ru/j/166',
@@ -600,6 +606,14 @@ class CalendarHiddenMarkupTest(unittest.TestCase):
         # No wrap opportunity before the link (&nbsp;): its position is not guaranteed.
         self.assertIsNone(self.join_url("ссылка&nbsp;https://telemost.yandex.ru/j/3"))
 
+
+    def test_bare_url_ends_at_a_visible_boundary(self):
+        url = "https://telemost.yandex.ru/j/7"
+        for description in (url, url + " далее", url + "<br>x", "<p>" + url + "</p>x",
+                            url + "<b> x</b>", "<div>" + url + "</div>", url + "<p>x</p>",
+                            '<a href="%s">Войти</a>' % url):
+            with self.subTest(description=description):
+                self.assertEqual(self.join_url(description), url)
 
     def test_location_link_is_used_as_plain_text(self):
         def join(**fields):
@@ -718,10 +732,12 @@ class TelemostLinkSafetyTest(unittest.TestCase):
 
     def test_description_html_cannot_inject_a_join_link(self):
         cases = {
-            '<a href="javascript:alert(1)">https://telemost.yandex.ru/j/1</a>': "https://telemost.yandex.ru/j/1",
+            # The browser opens the href, not the caption: a URL in the caption is never taken.
+            '<a href="javascript:alert(1)">https://telemost.yandex.ru/j/1</a>': None,
             "&lt;script&gt;https://telemost.yandex.ru.evil.test/j/9&lt;/script&gt;": None,
-            # The attribute payload is cut off: only the exact, quote-free link survives.
-            '<b>x</b> https://telemost.yandex.ru/j/5"onmouseover=x': "https://telemost.yandex.ru/j/5",
+            # The visible address runs on past the quote: not the same link, nothing is taken.
+            '<b>x</b> https://telemost.yandex.ru/j/5"onmouseover=x': None,
+            '<b>x</b> https://telemost.yandex.ru/j/5 "onmouseover=x': "https://telemost.yandex.ru/j/5",
             # Any attribute outside the allowlist disables links from the description.
             '<img src=x onerror=alert(1)> https://telemost.yandex.ru/j/5': None,
             "https://evil.test/?u=https://telemost.yandex.ru/j/7": None,

@@ -360,7 +360,14 @@ class _DescriptionLinks(HTMLParser):
         self.anchor = None       # href of an open <a> awaiting visible text
         self.run = 0             # length of the current run without a wrap opportunity
         self.last = None         # last non-space character since the last line start
+        self.in_anchor = False   # inside <a>: its caption text is never a link of its own
+        self.tail = None         # bare URL ending a text fragment, awaiting what follows
         self.links = []
+
+    def _settle_tail(self, accept):
+        if self.tail is not None and accept:
+            self.links.append(self.tail)
+        self.tail = None
 
     def handle_starttag(self, tag, attrs):
         allowed = self._ATTRS.get(tag, set())
@@ -373,7 +380,9 @@ class _DescriptionLinks(HTMLParser):
                 self.rejected = True
         if tag in self._BLOCK:
             self.run, self.last = 0, None        # a block boundary always starts a new line
+            self._settle_tail(True)              # ...and so ends the URL before it
         if tag == "a":
+            self.in_anchor = True
             href = next((value for name, value in attrs if name == "href"), None)  # first wins
             # Only a link that starts where a line can wrap (after an ordinary space, at
             # the start or at a block boundary) is guaranteed to begin at a line's left
@@ -388,12 +397,14 @@ class _DescriptionLinks(HTMLParser):
             self.rejected = True
         elif tag == "a":
             self.anchor = None
+            self.in_anchor = False
         elif tag in self.lists and self.lists[tag]:
             self.lists[tag] -= 1
         # A browser ignores a stray </div>, </li>, </ul> or </ol>, so those never reset
         # the run; </p> (a stray one becomes an empty <p>) and </br> always break the line.
         if tag in ("p", "br"):
             self.run, self.last = 0, None
+            self._settle_tail(True)
 
     def handle_decl(self, decl):
         self.rejected = True
@@ -415,6 +426,9 @@ class _DescriptionLinks(HTMLParser):
         if self._BIDI.search(data):
             self.rejected = True                 # visual order would differ from text order
             return
+        # A URL that ended the previous fragment is whole only if this one starts with a
+        # space: "…/j/123<span>456</span>" reads as one longer address.
+        self._settle_tail(data[:1] in tuple(self._SPACE))
         found = []                               # (position, link) in text order
         wraps = set()                            # positions right after a wrap opportunity
         for index, char in enumerate(data):
@@ -435,10 +449,19 @@ class _DescriptionLinks(HTMLParser):
             if self.run > self.MAX_RUN:
                 self.rejected = True
                 return
-        # A bare URL counts only where a line can wrap right before it (see handle_starttag).
-        found.extend((match.start(), match.group())
-                     for match in re.finditer(r'https://[^\s<>"\']+', data) if match.start() in wraps)
+        # A bare URL counts only where a line can wrap right before it (see handle_starttag)
+        # and where it visibly ends: at an ASCII space, or at a fragment end settled later.
+        # Text inside <a> is its caption; the browser opens the href, never that text.
+        tail = None
+        for match in re.finditer(r'https://[^\s<>"\']+', data):
+            if self.in_anchor or match.start() not in wraps:
+                continue
+            if match.end() == len(data):
+                tail = match.group()
+            elif data[match.end()] in self._SPACE:
+                found.append((match.start(), match.group()))
         self.links.extend(link for _, link in sorted(found, key=lambda item: item[0]))
+        self.tail = tail
 
     # CPython's HTMLParser is quadratic on many unterminated tags (CVE-2025-6069, fixed
     # only in recent patch releases). Real descriptions have far fewer tags; above the
@@ -466,6 +489,7 @@ class _DescriptionLinks(HTMLParser):
             if "<" in parser.rawdata:
                 return []
             parser.close()
+            parser._settle_tail(True)            # the end of the text ends the URL
         except Exception:
             # The stdlib parser can raise on hostile markup (e.g. "<![x") with the input
             # quoted in the message. Fail closed and never let that text escape.

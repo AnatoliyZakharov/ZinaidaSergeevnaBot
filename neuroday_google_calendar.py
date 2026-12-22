@@ -400,6 +400,10 @@ class _DescriptionLinks(HTMLParser):
             self.lists[tag] += 1
             if sum(self.lists.values()) > self.MAX_LIST_DEPTH:
                 self.rejected = True
+        if tag in self._BLOCK and tag != "br" and self.in_anchor:
+            # A block inside <a> changes where a browser closes the anchor (an open <ul>
+            # shields it from </a>): the stdlib cannot follow, so take nothing.
+            self.rejected = True
         if tag in self._BLOCK:
             self.run, self.last = 0, None        # a block boundary always starts a new line
             self._settle_tail(True)              # ...and so ends the URL before it
@@ -506,7 +510,8 @@ class _DescriptionLinks(HTMLParser):
     # ignores quotes, a browser does not) is rejected as well.
     _NOT_EDITOR_MARKUP = re.compile(r"<[!?]|</(?![A-Za-z])|</[A-Za-z][A-Za-z0-9-]*[^A-Za-z0-9>-]")
 
-    _CHARREF = re.compile(r"&#[xX]?[0-9A-Fa-f]{1,8};?")
+    # The same shapes html.unescape decodes (decimal digits, or x and hex digits).
+    _CHARREF = re.compile(r"&#(?:[0-9]+|[xX][0-9A-Fa-f]+);?")
 
     @classmethod
     def extract(cls, value):
@@ -517,7 +522,10 @@ class _DescriptionLinks(HTMLParser):
             return []
         # The stdlib drops numeric references to control and non-characters ("&#1;"), a
         # browser keeps them: "…/j/1&#1;11" would yield a link nobody sees.
-        if any(not html.unescape(match.group()) for match in cls._CHARREF.finditer(value)):
+        try:
+            if any(not html.unescape(match.group()) for match in cls._CHARREF.finditer(value)):
+                return []
+        except ValueError:                       # e.g. a reference with over 4300 digits
             return []
         parser = cls()
         try:

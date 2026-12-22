@@ -323,11 +323,18 @@ class _DescriptionLinks(HTMLParser):
 
     Comments, <script>/<style> bodies, elements marked ``hidden`` or styled
     ``display:none``/``visibility:hidden`` (fail closed, see _VISIBLE), and all other attributes are ignored, so
-    hidden markup cannot substitute the displayed conference link. An unclosed hidden
-    element hides the rest of the description (fail closed).
+    hidden markup cannot substitute the displayed conference link.
+
+    Fail closed: the HTML tree-building algorithm (implied end tags, adoption agency) is
+    not emulated. Once any hidden element starts, the rest of the description counts as
+    hidden, whatever closing tags follow.
     """
 
-    _HIDDEN_TAGS = {"script", "style", "template", "noscript", "head", "title"}
+    _RAW_TEXT = {"script", "style"}
+    # Elements whose content a browser does not render by default.
+    _HIDDEN_TAGS = {"script", "style", "template", "noscript", "head", "title", "dialog",
+                    "details", "select", "datalist", "iframe", "object", "audio", "video",
+                    "canvas", "noembed", "noframes", "textarea", "frameset", "math", "svg"}
     _VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta",
              "param", "source", "track", "wbr"}
     # Fail closed: an element counts as hidden unless every declaration of a property that
@@ -388,11 +395,12 @@ class _DescriptionLinks(HTMLParser):
 
     def __init__(self):
         super().__init__(convert_charrefs=True)
-        self.stack = []          # (tag, hides)
+        self.hidden = False      # latched: never cleared once a hidden element starts
+        self.raw = None          # inside <script>/<style>: raw text up to the exact end tag
         self.links = []
 
     def _hidden(self):
-        return any(hides for _, hides in self.stack)
+        return self.hidden or self.raw is not None
 
     def handle_starttag(self, tag, attrs):
         values = {}
@@ -400,17 +408,23 @@ class _DescriptionLinks(HTMLParser):
             values.setdefault(name, value)      # HTML keeps the first of duplicate attributes
         # Valueless attributes (<span aria-hidden>) arrive as None. Every duplicate of
         # aria-hidden/style is checked as well (fail closed).
-        hides = (tag in self._HIDDEN_TAGS or "hidden" in values
+        hides = ("hidden" in values
                  or any(name == "aria-hidden" and (value or "").strip().lower() != "false"
                         for name, value in attrs)
                  or any(name == "style" and self._style_hides(value or "")
                         for name, value in attrs))
-        if tag == "a" and not hides and not self._hidden():
+        if tag in self._RAW_TEXT:
+            # The stdlib parser treats these bodies as raw text up to the exact end tag, as a
+            # browser does, so their end can be trusted: hidden while open, no latch.
+            self.raw = tag
+        elif tag in self._HIDDEN_TAGS:
+            hides = True
+        if hides:
+            self.hidden = True
+        if tag == "a" and not self._hidden():
             href = values.get("href")
             if isinstance(href, str):
                 self.links.append(href.strip())
-        if tag not in self._VOID:
-            self.stack.append((tag, hides))
 
     def handle_startendtag(self, tag, attrs):
         # HTML ignores the slash on non-void elements: <span style="display:none"/> stays
@@ -418,10 +432,8 @@ class _DescriptionLinks(HTMLParser):
         self.handle_starttag(tag, attrs)
 
     def handle_endtag(self, tag):
-        for index in range(len(self.stack) - 1, -1, -1):
-            if self.stack[index][0] == tag:
-                del self.stack[index:]
-                return
+        if tag == self.raw:
+            self.raw = None
 
     def handle_data(self, data):
         if not self._hidden():

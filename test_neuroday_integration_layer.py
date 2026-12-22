@@ -438,14 +438,23 @@ class CalendarHiddenMarkupTest(unittest.TestCase):
             '<span style="opacity:0.5"><span style="opacity:0.5">https://telemost.yandex.ru/j/141</span></span>',
             '<span style="font-size:0.5em">https://telemost.yandex.ru/j/142</span>',
             '<span style="font-size:smaller">https://telemost.yandex.ru/j/143</span>',
+            '<p><div hidden></p>https://telemost.yandex.ru/j/144</div>',
+            '<dialog>https://telemost.yandex.ru/j/145</dialog>',
+            '<details><summary>x</summary>https://telemost.yandex.ru/j/146</details>',
+            '<span hidden></span>https://telemost.yandex.ru/j/147',
             '<span style="font-family:\'a;display:none\'">https://telemost.yandex.ru/j/133</span>',
             "<div hidden><p>unclosed https://telemost.yandex.ru/j/102",
         )
         for markup in hidden:
             with self.subTest(markup=markup):
                 self.assertIsNone(self.join_url("Описание " + markup))
-        for markup in hidden[:-1]:
+        for markup in hidden:
             with self.subTest(before_visible=markup):
+                # Fail closed: after a hidden element nothing is taken; never the hidden link.
+                self.assertIn(self.join_url(markup + " Ссылка: https://telemost.yandex.ru/j/999"),
+                              (None, "https://telemost.yandex.ru/j/999"))
+        for markup in hidden[:5]:      # comments, script/style bodies and attributes do not latch
+            with self.subTest(after_non_element=markup):
                 self.assertEqual(self.join_url(markup + " Ссылка: https://telemost.yandex.ru/j/999"),
                                  "https://telemost.yandex.ru/j/999")
         self.assertEqual(self.join_url("<p>a<br>b <img src=x> https://telemost.yandex.ru/j/5</p>"),

@@ -449,6 +449,10 @@ class CalendarHiddenMarkupTest(unittest.TestCase):
             '<style/><script></script>https://telemost.yandex.ru/j/152</style>',
             '<style>.x{display:none}</style><a class="x" href="https://telemost.yandex.ru/j/153">Войти</a>',
             '<div style="content-visibility:hidden">https://telemost.yandex.ru/j/154</div>',
+            '<progress>https://telemost.yandex.ru/j/155</progress>',
+            '<div popover><a href="https://telemost.yandex.ru/j/156">Войти</a></div>',
+            '<a href="https://telemost.yandex.ru/j/157">\u3164\u2800</a>',
+            '<span class="x">https://telemost.yandex.ru/j/158</span>',
             '<span style="font-family:\'a;display:none\'">https://telemost.yandex.ru/j/133</span>',
             "<div hidden><p>unclosed https://telemost.yandex.ru/j/102",
         )
@@ -460,7 +464,7 @@ class CalendarHiddenMarkupTest(unittest.TestCase):
                 # Fail closed: after a hidden element nothing is taken; never the hidden link.
                 self.assertIn(self.join_url(markup + " Ссылка: https://telemost.yandex.ru/j/999"),
                               (None, "https://telemost.yandex.ru/j/999"))
-        for markup in (hidden[0], hidden[3], hidden[4]):   # comments and attributes do not latch
+        for markup in (hidden[0], hidden[3]):   # comments and plain images do not disable links
             with self.subTest(after_non_element=markup):
                 self.assertEqual(self.join_url(markup + " Ссылка: https://telemost.yandex.ru/j/999"),
                                  "https://telemost.yandex.ru/j/999")
@@ -469,12 +473,23 @@ class CalendarHiddenMarkupTest(unittest.TestCase):
         for style in ("font-size:1.2em", "display:block", "color:red", "content-visibility:hidden"):
             with self.subTest(any_style_hides=style):
                 self.assertIsNone(self.join_url(f'<span style="{style}">https://telemost.yandex.ru/j/6</span>'))
-        self.assertEqual(self.join_url('<span style="">https://telemost.yandex.ru/j/7</span>'),
-                         "https://telemost.yandex.ru/j/7")
+        self.assertIsNone(self.join_url('<span style="">https://telemost.yandex.ru/j/7</span>'))
+        for markup in ('<a href="https://telemost.yandex.ru/j/14"><font color="#fff">join</font></a>',
+                       '<a class="hide" href="https://telemost.yandex.ru/j/15">join</a>',
+                       '<a href="https://telemost.yandex.ru/j/16">\u115f\uffa0\u1160</a>'):
+            with self.subTest(allowlist=markup):
+                self.assertIsNone(self.join_url(markup))
+        self.assertEqual(self.join_url('<html-blob><p><b>Встреча</b></p><ul><li><a href="https://telemost.yandex.ru/j/17" '
+                                       'target="_blank">Подключиться</a></li></ul><br><img src="x" alt="logo"></html-blob>'),
+                         "https://telemost.yandex.ru/j/17")
         # An <a href> counts only with visible text inside it.
         self.assertIsNone(self.join_url('<a href="https://telemost.yandex.ru/j/8"></a>'))
         self.assertIsNone(self.join_url('<a href="https://telemost.yandex.ru/j/8"> </a>'))
         self.assertIsNone(self.join_url('<a href="https://telemost.yandex.ru/j/8">\u200b\u00a0\u2060</a>'))
+        # A style or class arriving after the link still disables the whole description.
+        self.assertIsNone(self.join_url('<a class="x" href="https://telemost.yandex.ru/j/12">Войти</a>'
+                                        '<style>.x{display:none}</style>'))
+        self.assertIsNone(self.join_url('https://telemost.yandex.ru/j/13 <span style="x">y</span>'))
         self.assertEqual(self.join_url('<a href="https://telemost.yandex.ru/j/9"></a>'
                                        '<a href="https://telemost.yandex.ru/j/10">Войти</a>'),
                          "https://telemost.yandex.ru/j/10")
@@ -632,7 +647,9 @@ class TelemostLinkSafetyTest(unittest.TestCase):
             '<a href="javascript:alert(1)">https://telemost.yandex.ru/j/1</a>': "https://telemost.yandex.ru/j/1",
             "&lt;script&gt;https://telemost.yandex.ru.evil.test/j/9&lt;/script&gt;": None,
             # The attribute payload is cut off: only the exact, quote-free link survives.
-            '<img src=x onerror=alert(1)> https://telemost.yandex.ru/j/5"onmouseover=x': "https://telemost.yandex.ru/j/5",
+            '<img src=x> https://telemost.yandex.ru/j/5"onmouseover=x': "https://telemost.yandex.ru/j/5",
+            # Any attribute outside the allowlist disables links from the description.
+            '<img src=x onerror=alert(1)> https://telemost.yandex.ru/j/5': None,
             "https://evil.test/?u=https://telemost.yandex.ru/j/7": None,
         }
         for description, expected in cases.items():

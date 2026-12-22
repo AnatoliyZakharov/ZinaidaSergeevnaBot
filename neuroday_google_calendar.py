@@ -13,7 +13,6 @@ import secrets
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from html.parser import HTMLParser
-import unicodedata
 from threading import RLock
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -322,61 +321,58 @@ def _video_url(url):
 class _DescriptionLinks(HTMLParser):
     """Conference candidates only from what a reader sees: visible text and <a href>.
 
-    Fail closed, without emulating CSS or the HTML tree-building algorithm: an element
-    is hidden if it is one a browser does not render by default (script, style, dialog,
-    ...), carries ``hidden`` or ``aria-hidden`` (anything but "false"), or has any
-    non-empty ``style`` attribute. Once a hidden element starts, the rest of the
-    description counts as hidden, whatever closing tags follow. Comments and all other
-    attributes are ignored. An <a href> counts only once visible text appears inside it.
-    A visible link may then be missed (it stays in the description for the reader); a
-    hidden one can never substitute the displayed conference link.
+    Allowlist, fail closed: links are taken only from a description made entirely of the
+    plain markup Google Calendar's own editor produces (_TAGS with only the _ATTRS attributes).
+    Any other tag, any other attribute (style, class, hidden, popover, ...), or any
+    declaration or processing instruction anywhere in the description - also after a
+    link - means no link is taken from the description at all. Without styling every
+    remaining element renders its text, so neither CSS nor the HTML tree-building
+    algorithm has to be emulated. An <a href> counts only once letters or digits appear
+    inside it. A visible link may be missed (it stays in the description for the
+    reader); a hidden one can never substitute the displayed conference link.
     """
 
-    _HIDDEN_TAGS = {"script", "style", "template", "noscript", "head", "title", "dialog",
-                    "details", "select", "datalist", "iframe", "object", "audio", "video",
-                    "canvas", "noembed", "noframes", "textarea", "frameset", "math", "svg"}
+    _TAGS = {"a", "b", "strong", "i", "em", "u", "s", "strike", "br", "p", "div", "span",
+             "ul", "ol", "li", "sub", "sup", "html-blob", "img"}
+    _ATTRS = {"a": {"href", "target", "rel"}, "img": {"src", "alt", "width", "height"}}
+    # Letters and digits that always draw a glyph (no fillers such as U+3164 or U+2800).
+    _VISIBLE = re.compile(r"[A-Za-z0-9\u0400-\u045f]")
 
     def __init__(self):
         super().__init__(convert_charrefs=True)
-        self.hidden = False      # latched: never cleared once a hidden element starts
+        self.rejected = False
         self.anchor = None       # href of an open <a> awaiting visible text
         self.links = []
 
     def handle_starttag(self, tag, attrs):
-        if self.hidden:
-            return
-        values = {}
-        for name, value in attrs:
-            values.setdefault(name, value)      # HTML keeps the first of duplicate attributes
-        # Valueless attributes (<span aria-hidden>) arrive as None; every duplicate counts.
-        if (tag in self._HIDDEN_TAGS or "hidden" in values
-                or any(name == "aria-hidden" and (value or "").strip().lower() != "false"
-                       for name, value in attrs)
-                or any(name == "style" and (value or "").strip() for name, value in attrs)):
-            self.hidden = True
-            self.anchor = None
+        allowed = self._ATTRS.get(tag, set())
+        if tag not in self._TAGS or any(name not in allowed for name, _ in attrs):
+            self.rejected = True
             return
         if tag == "a":
-            href = values.get("href")
+            href = next((value for name, value in attrs if name == "href"), None)  # first wins
             self.anchor = href.strip() if isinstance(href, str) else None
 
     def handle_startendtag(self, tag, attrs):
-        # HTML ignores the slash on non-void elements: <span style="x"/> stays open.
         self.handle_starttag(tag, attrs)
 
     def handle_endtag(self, tag):
-        if tag == "a":
+        if tag not in self._TAGS:
+            self.rejected = True
+        elif tag == "a":
             self.anchor = None
 
-    @staticmethod
-    def _visible_char(ch):
-        # Zero-width and other format characters (Cf), separators and controls draw nothing.
-        return ch.isprintable() and not ch.isspace() and unicodedata.category(ch) not in ("Cf", "Mn", "Me")
+    def handle_decl(self, decl):
+        self.rejected = True
+
+    def unknown_decl(self, data):
+        self.rejected = True
+
+    def handle_pi(self, data):
+        self.rejected = True
 
     def handle_data(self, data):
-        if self.hidden or not any(self._visible_char(ch) for ch in data):
-            return
-        if self.anchor is not None:
+        if self.anchor is not None and self._VISIBLE.search(data):
             self.links.append(self.anchor)
             self.anchor = None
         self.links.extend(re.findall(r'https://[^\s<>"\']+', data))
@@ -398,7 +394,7 @@ class _DescriptionLinks(HTMLParser):
             # The stdlib parser can raise on hostile markup (e.g. "<![x") with the input
             # quoted in the message. Fail closed and never let that text escape.
             return []
-        return parser.links
+        return [] if parser.rejected else parser.links
 
 
 def _meeting_details(item):

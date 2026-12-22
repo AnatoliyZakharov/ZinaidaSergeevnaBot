@@ -369,6 +369,7 @@ class _DescriptionLinks(HTMLParser):
 
     # A caption is either the href itself or plain words: no character that could make it
     # read as an address (".", "/", ":", look-alikes, invisible format characters).
+    _STRICT_TAG = re.compile(r"<[A-Za-z][A-Za-z0-9-]*[ \t\n\r\f]*/?>")
     _STRICT_A = re.compile(r'<a(?:[ \t\n\r\f]+(?:href|target|rel)="[^"&<>=]*")*[ \t\n\r\f]*>')
     _CAPTION_PUNCT = " \t\n\r\f-\u2013\u2014!?()\u00ab\u00bb\"',"
 
@@ -393,6 +394,13 @@ class _DescriptionLinks(HTMLParser):
         self.tail = None
 
     def handle_starttag(self, tag, attrs):
+        # Every start tag must be in the editor's plain shape, which the stdlib and a
+        # browser tokenize alike; otherwise they may disagree on where the tag ends
+        # ("<a href==\"x target='\">…" swallows the rest in a browser): take nothing.
+        raw = self.get_starttag_text() or ""
+        if not (self._STRICT_A if tag == "a" else self._STRICT_TAG).fullmatch(raw):
+            self.rejected = True
+            return
         allowed = self._ATTRS.get(tag, set())
         if tag not in self._TAGS or any(name not in allowed for name, _ in attrs):
             self.rejected = True
@@ -418,11 +426,7 @@ class _DescriptionLinks(HTMLParser):
             # edge, so no preceding text of any width can push it off-screen.
             # Character references in attributes decode differently in the stdlib and a
             # browser (e.g. "&#1;" vanishes here, the browser keeps it): take no such href.
-            # Only the editor's own shape (double-quoted values, ASCII spaces) is tokenized
-            # the same way by both: "href==…" or unquoted values are not.
-            raw = self.get_starttag_text() or ""
-            strict = self._STRICT_A.fullmatch(raw) is not None
-            self.anchor = href if isinstance(href, str) and self.run == 0 and strict else None
+            self.anchor = href if isinstance(href, str) and self.run == 0 else None
 
     def handle_startendtag(self, tag, attrs):
         self.handle_starttag(tag, attrs)

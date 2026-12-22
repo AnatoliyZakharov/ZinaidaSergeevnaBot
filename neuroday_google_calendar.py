@@ -344,45 +344,6 @@ class _DescriptionLinks(HTMLParser):
         "opacity": _GLOBAL,
     }
     _NUMBER = re.compile(r"([0-9]{1,6}(?:\.[0-9]{1,6})?|\.[0-9]{1,6})(px|pt|em|rem|%|)")
-    _CLOSE = {")": "(", "]": "[", "}": "{"}
-
-    @classmethod
-    def _declarations(cls, style):
-        """Split inline CSS like a browser: comments, ';' and escapes are honoured outside
-        strings; ';' inside (), [] or {} does not end a declaration."""
-        parts, current, quote, depth, index = [], [], None, 0, 0
-        while index < len(style):
-            char = style[index]
-            if char == "\\":
-                current.append(style[index:index + 2])     # an escape is never a delimiter
-                index += 2
-                continue
-            if quote:
-                current.append(char)
-                if char == quote or char in "\n\r\f":   # a newline ends a bad string, as in CSS
-                    quote = None
-            elif char in "\"'":
-                quote = char
-                current.append(char)
-            elif style.startswith("/*", index):
-                end = style.find("*/", index + 2)
-                index = len(style) if end < 0 else end + 2
-                continue
-            elif char in "([{":
-                depth += 1
-                current.append(char)
-            elif char in cls._CLOSE:
-                depth = max(depth - 1, 0)
-                current.append(char)
-            elif char == ";" and depth == 0:
-                parts.append("".join(current))
-                current = []
-            else:
-                current.append(char)
-            index += 1
-        parts.append("".join(current))
-        return parts
-
     @classmethod
     def _visible_value(cls, key, value):
         if value in cls._VISIBLE[key]:
@@ -399,14 +360,28 @@ class _DescriptionLinks(HTMLParser):
 
     @classmethod
     def _style_hides(cls, style):
-        for part in cls._declarations(style):
+        # Deliberately naive and linear: every ';' starts a candidate declaration (a real
+        # declaration always starts after a top-level ';', so none is missed; quotes,
+        # brackets and comments only add candidates). Any escape, or a comment in a
+        # property name, hides. Over-hiding is accepted, under-hiding is not.
+        if "\\" in style:
+            return True
+        for part in style.split(";"):
             name, colon, value = part.partition(":")
-            key = re.sub(r"\s+", "", name).lower()
-            if colon and key in cls._VISIBLE:
-                value = value.strip().lower()
-                value = re.sub(r"\s*!\s*important$", "", value)
-                if not cls._visible_value(key, value):
-                    return True
+            if not colon:
+                continue
+            key = name.strip().lower()
+            if "/*" in key or "*/" in key:
+                return True
+            if key not in cls._VISIBLE:
+                continue
+            value = value.strip().lower()
+            if value.endswith("important"):
+                head = value[:-len("important")].rstrip()
+                if head.endswith("!"):
+                    value = head[:-1].rstrip()
+            if not cls._visible_value(key, value):
+                return True
         return False
 
     def __init__(self):

@@ -425,6 +425,11 @@ class CalendarHiddenMarkupTest(unittest.TestCase):
             '<span style="font-size:calc(0px)">https://telemost.yandex.ru/j/126</span>',
             '<span style="visibility:hidden;visibility:bogus">https://telemost.yandex.ru/j/127</span>',
             '<span style="opacity:0;opacity:1">https://telemost.yandex.ru/j/128</span>',
+            '<span style="background:url(a[b);display:none">https://telemost.yandex.ru/j/129</span>',
+            '<span style="displ\\61 y:none">https://telemost.yandex.ru/j/130</span>',
+            '<span style="disp\\lay:none">https://telemost.yandex.ru/j/131</span>',
+            '<span style="dis/**/play:none">https://telemost.yandex.ru/j/132</span>',
+            '<span style="font-family:\'a;display:none\'">https://telemost.yandex.ru/j/133</span>',
             "<div hidden><p>unclosed https://telemost.yandex.ru/j/102",
         )
         for markup in hidden:
@@ -437,11 +442,10 @@ class CalendarHiddenMarkupTest(unittest.TestCase):
         self.assertEqual(self.join_url("<p>a<br>b <img src=x> https://telemost.yandex.ru/j/5</p>"),
                          "https://telemost.yandex.ru/j/5")
         for style in ("font-size:0.9em", "font-size: 10px", "display:block", "color:none",
-                      "visibility:visible", "font-size:0.5rem", "/*;display:none;*/display:block",
-                      "color:red/* display:none", "font-family:'display:none'",
-                      "content:';display:none'", "--x:fn(;display:none;)", "--x:[;display:none;]",
-                      "--x:{;display:none;}", "background:url(a;display:none)", "font-size:small",
-                      "opacity:0.8", "opacity:80%", "display: inline-block !important"):
+                      "visibility:visible", "font-size:0.5rem", "color:red/* display:none",
+                      "font-size:small", "opacity:0.8", "opacity:80%",
+                      "display: inline-block !important", "display:block ! important",
+                      "font-family:'Segoe UI',sans-serif;font-size:0.875rem"):
             with self.subTest(visible_style=style):
                 self.assertEqual(self.join_url(f'<span style="{style}">https://telemost.yandex.ru/j/6</span>'),
                                  "https://telemost.yandex.ru/j/6")
@@ -461,7 +465,7 @@ class CalendarHiddenMarkupTest(unittest.TestCase):
         import time
         from neuroday_google_calendar import _DescriptionLinks
         started = time.monotonic()
-        for style in ("/*;" * 10000, "'" * 30000, ";display:none" * 2500, "a:" + "\\'" * 15000,
+        for style in ("display:a" + " " * 30000 + "b", "display:block!" + " " * 30000 + "x", "/*;" * 10000, "'" * 30000, ";display:none" * 2500, "a:" + "\\'" * 15000,
                       "(" * 30000, "\\" * 30000, "display:" + "a," * 10000,
                       "display:" + "a" * 30000 + "!", "font-size:" + "1" * 30000 + "x",
                       "opacity:" + "1" * 30000 + "x", "font-size:calc(" + "(" * 30000):

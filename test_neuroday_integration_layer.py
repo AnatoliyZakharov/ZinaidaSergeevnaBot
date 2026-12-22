@@ -415,6 +415,16 @@ class CalendarHiddenMarkupTest(unittest.TestCase):
             '<span style="display:\\6e one">https://telemost.yandex.ru/j/117</span>',
             '<span style="font-size:.0">https://telemost.yandex.ru/j/118</span>',
             '<span style="opacity:0">https://telemost.yandex.ru/j/119</span>',
+            # fail closed: overrides, unknown, signed or computed values all count as hidden
+            '<span style="display:none;display:block">https://telemost.yandex.ru/j/120</span>',
+            '<span style="font-size:0;font-size:bogus">https://telemost.yandex.ru/j/121</span>',
+            '<span style="display:none;display:b lock">https://telemost.yandex.ru/j/122</span>',
+            '<span style="opacity:+0">https://telemost.yandex.ru/j/123</span>',
+            '<span style="opacity:-1">https://telemost.yandex.ru/j/124</span>',
+            '<span style="opacity:0.001">https://telemost.yandex.ru/j/125</span>',
+            '<span style="font-size:calc(0px)">https://telemost.yandex.ru/j/126</span>',
+            '<span style="visibility:hidden;visibility:bogus">https://telemost.yandex.ru/j/127</span>',
+            '<span style="opacity:0;opacity:1">https://telemost.yandex.ru/j/128</span>',
             "<div hidden><p>unclosed https://telemost.yandex.ru/j/102",
         )
         for markup in hidden:
@@ -428,11 +438,10 @@ class CalendarHiddenMarkupTest(unittest.TestCase):
                          "https://telemost.yandex.ru/j/5")
         for style in ("font-size:0.9em", "font-size: 10px", "display:block", "color:none",
                       "visibility:visible", "font-size:0.5rem", "/*;display:none;*/display:block",
-                      "display:none;display:block", "color:red/* display:none",
-                      "font-family:'display:none'", "content:';display:none'",
-                      "--x:fn(;display:none;)", "background:url(a;display:none)",
-                      "font-size:calc(1em + 2px)", "font-size:small", "opacity:0.8",
-                      "opacity:0;opacity:1"):
+                      "color:red/* display:none", "font-family:'display:none'",
+                      "content:';display:none'", "--x:fn(;display:none;)", "--x:[;display:none;]",
+                      "--x:{;display:none;}", "background:url(a;display:none)", "font-size:small",
+                      "opacity:0.8", "opacity:80%", "display: inline-block !important"):
             with self.subTest(visible_style=style):
                 self.assertEqual(self.join_url(f'<span style="{style}">https://telemost.yandex.ru/j/6</span>'),
                                  "https://telemost.yandex.ru/j/6")

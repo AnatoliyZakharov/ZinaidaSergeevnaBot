@@ -322,7 +322,7 @@ class _DescriptionLinks(HTMLParser):
     """Conference candidates only from what a reader sees: visible text and <a href>.
 
     Comments, <script>/<style> bodies, elements marked ``hidden`` or styled
-    ``display:none``/``visibility:hidden``, and all other attributes are ignored, so
+    ``display:none``/``visibility:hidden`` (fail closed, see _VISIBLE), and all other attributes are ignored, so
     hidden markup cannot substitute the displayed conference link. An unclosed hidden
     element hides the rest of the description (fail closed).
     """
@@ -330,23 +330,26 @@ class _DescriptionLinks(HTMLParser):
     _HIDDEN_TAGS = {"script", "style", "template", "noscript", "head", "title"}
     _VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta",
              "param", "source", "track", "wbr"}
-    _ZERO_OPACITY = re.compile(r"(?:0+(?:\.0*)?|\.0+)%?")
-    _ZERO_SIZE = re.compile(r"(?:0+(?:\.0*)?|\.0+)(?:[a-z%]+)?")
-    # Only valid values may override an earlier declaration, as in a browser.
-    _VALID = {
-        "display": re.compile(r"[a-z-]+"),          # simple classes only: no nested quantifiers
-        "visibility": re.compile(r"visible|hidden|collapse|inherit|initial|unset|revert(?:-layer)?"),
-        "opacity": re.compile(r"(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)%?|inherit|initial|unset|revert(?:-layer)?"),
-        "font-size": re.compile(r"(?:(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[a-z]+|%)?|[a-z-]+|(?:calc|min|max|clamp|var)\(.+\))"),
+    # Fail closed: an element counts as hidden unless every declaration of a property that
+    # can hide it carries a value from this strict list of plainly visible values. The CSS
+    # cascade is not emulated, so "display:none;display:block" is treated as hidden too (a
+    # visible link is then merely not picked up; a hidden one can never be).
+    _GLOBAL = {"inherit", "initial", "unset", "revert", "revert-layer"}
+    _VISIBLE = {
+        "display": {"block", "inline", "inline-block", "flex", "inline-flex", "grid", "inline-grid",
+                    "table", "table-row", "table-cell", "list-item", "contents", "flow-root"} | _GLOBAL,
+        "visibility": {"visible"} | _GLOBAL,
+        "font-size": {"xx-small", "x-small", "small", "medium", "large", "x-large", "xx-large",
+                      "xxx-large", "smaller", "larger"} | _GLOBAL,
+        "opacity": _GLOBAL,
     }
-    _DISPLAY = {"none", "block", "inline", "inline-block", "flex", "inline-flex", "grid", "inline-grid",
-                "table", "table-row", "table-cell", "list-item", "contents", "flow-root", "run-in",
-                "inherit", "initial", "unset", "revert", "revert-layer"}
+    _NUMBER = re.compile(r"([0-9]{1,6}(?:\.[0-9]{1,6})?|\.[0-9]{1,6})(px|pt|em|rem|%|)")
+    _CLOSE = {")": "(", "]": "[", "}": "{"}
 
-    @staticmethod
-    def _declarations(style):
+    @classmethod
+    def _declarations(cls, style):
         """Split inline CSS like a browser: comments, ';' and escapes are honoured outside
-        strings, ';' inside parentheses does not end a declaration."""
+        strings; ';' inside (), [] or {} does not end a declaration."""
         parts, current, quote, depth, index = [], [], None, 0, 0
         while index < len(style):
             char = style[index]
@@ -365,10 +368,10 @@ class _DescriptionLinks(HTMLParser):
                 end = style.find("*/", index + 2)
                 index = len(style) if end < 0 else end + 2
                 continue
-            elif char == "(":
+            elif char in "([{":
                 depth += 1
                 current.append(char)
-            elif char == ")":
+            elif char in cls._CLOSE:
                 depth = max(depth - 1, 0)
                 current.append(char)
             elif char == ";" and depth == 0:
@@ -381,32 +384,30 @@ class _DescriptionLinks(HTMLParser):
         return parts
 
     @classmethod
-    def _cascade(cls, style):
-        result = {}
-        for part in cls._declarations(style):
-            name, colon, value = part.partition(":")
-            key = re.sub(r"\s+", "", name).lower()
-            if not colon or key not in cls._VALID:
-                continue
-            value = re.sub(r"\s+", "", value).lower()
-            if "\\" in value:
-                return {key: {"display": "none", "visibility": "hidden"}.get(key, "0")}
-            important = value.endswith("!important")
-            value = value.removesuffix("!important")
-            if not cls._VALID[key].fullmatch(value):
-                continue                                        # invalid declarations are dropped
-            if key == "display" and value not in cls._DISPLAY:
-                continue
-            if important or not result.get(key, ("", False))[1]:
-                result[key] = (value, important)               # last valid wins unless earlier !important
-        return {key: value for key, (value, _) in result.items()}
+    def _visible_value(cls, key, value):
+        if value in cls._VISIBLE[key]:
+            return True
+        number = cls._NUMBER.fullmatch(value)
+        if not number:
+            return False
+        amount, unit = float(number.group(1)), number.group(2)
+        if key == "opacity":
+            return unit in ("", "%") and amount >= (10 if unit == "%" else 0.1)
+        if key == "font-size":
+            return unit != "" and amount >= {"px": 6, "pt": 5, "%": 40}.get(unit, 0.4)
+        return False
 
     @classmethod
     def _style_hides(cls, style):
-        values = cls._cascade(style)
-        return (values.get("display") == "none" or values.get("visibility") in ("hidden", "collapse")
-                or bool(cls._ZERO_SIZE.fullmatch(values.get("font-size", "x")))
-                or cls._ZERO_OPACITY.fullmatch(values.get("opacity", "x")) is not None)
+        for part in cls._declarations(style):
+            name, colon, value = part.partition(":")
+            key = re.sub(r"\s+", "", name).lower()
+            if colon and key in cls._VISIBLE:
+                value = value.strip().lower()
+                value = re.sub(r"\s*!\s*important$", "", value)
+                if not cls._visible_value(key, value):
+                    return True
+        return False
 
     def __init__(self):
         super().__init__(convert_charrefs=True)

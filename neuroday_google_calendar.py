@@ -369,6 +369,7 @@ class _DescriptionLinks(HTMLParser):
 
     # A caption is either the href itself or plain words: no character that could make it
     # read as an address (".", "/", ":", look-alikes, invisible format characters).
+    _STRICT_A = re.compile(r'<a(?:[ \t\n\r\f]+(?:href|target|rel)="[^"&<>=]*")*[ \t\n\r\f]*>')
     _CAPTION_PUNCT = " \t\n\r\f-\u2013\u2014!?()\u00ab\u00bb\"',"
 
     def _close_caption(self):
@@ -417,8 +418,11 @@ class _DescriptionLinks(HTMLParser):
             # edge, so no preceding text of any width can push it off-screen.
             # Character references in attributes decode differently in the stdlib and a
             # browser (e.g. "&#1;" vanishes here, the browser keeps it): take no such href.
-            raw = self.get_starttag_text() or "&"
-            self.anchor = href if isinstance(href, str) and self.run == 0 and "&" not in raw else None
+            # Only the editor's own shape (double-quoted values, ASCII spaces) is tokenized
+            # the same way by both: "href==…" or unquoted values are not.
+            raw = self.get_starttag_text() or ""
+            strict = self._STRICT_A.fullmatch(raw) is not None
+            self.anchor = href if isinstance(href, str) and self.run == 0 and strict else None
 
     def handle_startendtag(self, tag, attrs):
         self.handle_starttag(tag, attrs)

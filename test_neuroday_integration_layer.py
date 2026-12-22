@@ -453,7 +453,9 @@ class CalendarHiddenMarkupTest(unittest.TestCase):
         from neuroday_google_calendar import _DescriptionLinks
         started = time.monotonic()
         for style in ("/*;" * 10000, "'" * 30000, ";display:none" * 2500, "a:" + "\\'" * 15000,
-                      "(" * 30000, "\\" * 30000, "display:" + "a," * 10000):
+                      "(" * 30000, "\\" * 30000, "display:" + "a," * 10000,
+                      "display:" + "a" * 30000 + "!", "font-size:" + "1" * 30000 + "x",
+                      "opacity:" + "1" * 30000 + "x", "font-size:calc(" + "(" * 30000):
             _DescriptionLinks._style_hides(style)
         self.assertLess(time.monotonic() - started, 1.0)
 

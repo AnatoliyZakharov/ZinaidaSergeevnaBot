@@ -334,10 +334,10 @@ class _DescriptionLinks(HTMLParser):
     _ZERO_SIZE = re.compile(r"(?:0+(?:\.0*)?|\.0+)(?:[a-z%]+)?")
     # Only valid values may override an earlier declaration, as in a browser.
     _VALID = {
-        "display": re.compile(r"[a-z-]+(?:,?[a-z-]+)*"),
+        "display": re.compile(r"[a-z-]+"),          # simple classes only: no nested quantifiers
         "visibility": re.compile(r"visible|hidden|collapse|inherit|initial|unset|revert(?:-layer)?"),
-        "opacity": re.compile(r"[0-9]*\.?[0-9]+%?|inherit|initial|unset|revert(?:-layer)?"),
-        "font-size": re.compile(r"(?:[0-9]*\.?[0-9]+(?:[a-z]+|%)?|[a-z-]+|(?:calc|min|max|clamp|var)\(.+\))"),
+        "opacity": re.compile(r"(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)%?|inherit|initial|unset|revert(?:-layer)?"),
+        "font-size": re.compile(r"(?:(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[a-z]+|%)?|[a-z-]+|(?:calc|min|max|clamp|var)\(.+\))"),
     }
     _DISPLAY = {"none", "block", "inline", "inline-block", "flex", "inline-flex", "grid", "inline-grid",
                 "table", "table-row", "table-cell", "list-item", "contents", "flow-root", "run-in",

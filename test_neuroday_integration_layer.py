@@ -402,6 +402,7 @@ class CalendarHiddenMarkupTest(unittest.TestCase):
             '<span style="display:/**/none">https://telemost.yandex.ru/j/104</span>',
             '<span style="DISPLAY : NONE !important">https://telemost.yandex.ru/j/105</span>',
             '<span style="font-size: 0px">https://telemost.yandex.ru/j/106</span>',
+            """<span style="font-family:'/*';display:none">https://telemost.yandex.ru/j/107</span>""",
             "<div hidden><p>unclosed https://telemost.yandex.ru/j/102",
         )
         for markup in hidden:
@@ -430,11 +431,17 @@ class CalendarHiddenMarkupTest(unittest.TestCase):
                 text = CalendarDescription.text(description)
                 self.assertIn("https://telemost.yandex.ru/j/7", text)
 
-    def test_crashing_markup_raises_in_stdlib_but_not_here(self):
+    def test_injected_parser_failure_is_contained_in_both_parsers(self):
+        # Independent of the CPython patch level: force the parser to fail with input in the message.
         from html.parser import HTMLParser
-        with self.assertRaises(Exception):
-            HTMLParser().feed("<![" + SECRET + "[x")             # the hazard being guarded
-        self.assertIsNone(self.join_url("https://telemost.yandex.ru/j/7 <![" + SECRET + "[x"))
+        from neuroday_integrations import CalendarDescription
+
+        def explode(parser, data):
+            raise AssertionError("unknown status keyword " + data)
+        with patch.object(HTMLParser, "feed", explode):
+            self.assertIsNone(self.join_url("https://telemost.yandex.ru/j/7 " + SECRET))
+            text = CalendarDescription.text("<b>https://telemost.yandex.ru/j/7</b> " + SECRET)
+        self.assertIn("https://telemost.yandex.ru/j/7", text)
 
     def test_pathological_markup_is_bounded_in_time(self):
         # Security MINOR on 46dd5e9: stdlib HTMLParser is quadratic on "<a <a <a ...".

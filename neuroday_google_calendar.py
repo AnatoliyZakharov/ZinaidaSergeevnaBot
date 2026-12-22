@@ -337,8 +337,11 @@ class _DescriptionLinks(HTMLParser):
     def _style_hides(cls, style):
         # Normalise CSS: drop comments and all whitespace, lower-case, then match whole
         # declarations so "font-size:0.9em" stays visible and "display:/**/none" hides.
-        compact = re.sub(r"\s+", "", re.sub(r"/\*.*?(?:\*/|$)", "", style, flags=re.DOTALL)).lower()
-        return bool(cls._HIDDEN_STYLE.search(compact))
+        # Check both with and without comments removed: a "/*" inside a quoted value must
+        # not swallow a later display:none (fail closed when either reading hides).
+        raw = re.sub(r"\s+", "", style).lower()
+        stripped = re.sub(r"\s+", "", re.sub(r"/\*.*?(?:\*/|$)", "", style, flags=re.DOTALL)).lower()
+        return any(cls._HIDDEN_STYLE.search(value) for value in (raw, stripped))
 
     def __init__(self):
         super().__init__(convert_charrefs=True)

@@ -378,7 +378,7 @@ class _DescriptionLinks(HTMLParser):
             # Only a link that starts where a line can wrap (after an ordinary space, at
             # the start or at a block boundary) is guaranteed to begin at a line's left
             # edge, so no preceding text of any width can push it off-screen.
-            self.anchor = href.strip() if isinstance(href, str) and self.run == 0 else None
+            self.anchor = href if isinstance(href, str) and self.run == 0 else None
 
     def handle_startendtag(self, tag, attrs):
         self.handle_starttag(tag, attrs)

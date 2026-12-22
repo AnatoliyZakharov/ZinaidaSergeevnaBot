@@ -19,6 +19,7 @@ import demo_core
 from demo_core import Rejected, Workspace, ensure_id_floor
 import demo_workflows as flow
 import neuroday_google_tasks
+from my_tasks import ST_CANCELLED, ST_DONE, ST_IN_WORK
 import neuroday_mymeet_projection
 import neuroday_speechkit
 import neuroday_task_ingest as ingest
@@ -229,6 +230,188 @@ class GenerationMigrationTest(_WorkspaceCase):
         self.assertEqual(floors, before_floors)            # tasks floor was not raised either
         self.assertNotIn("__generation", floors)
         self.assertEqual((sessions, links), (1, 1))
+
+
+class GoogleTasksManualStatusTest(_WorkspaceCase):
+    """Codex MAJOR on 2a95362: a status set in Neuroday is a manual change like title/due."""
+
+    def setUp(self):
+        super().setUp()
+        neuroday_google_tasks.prepare(self.workspace)
+        self.item = {"_listId": "test-list", "id": "task", "title": "Из Google", "status": "needsAction",
+                     "updated": "2026-12-01T10:00:00Z"}
+
+    def page(self, *, complete=False, **changes):
+        return neuroday_google_tasks.project(self.workspace, 1, "subject", [dict(self.item, **changes)],
+                                             complete=complete)
+
+    def row(self):
+        return next(row for row in flow.snapshot(self.workspace, 1)["tasks"] if row["source"] == "Google Tasks")
+
+    def mark_done(self):
+        task = self.row()
+        flow.task(self.workspace, 1, "status", {"id": task["id"], "version": task["version"], "status": ST_DONE})
+
+    def test_manual_done_survives_fresh_deletion_in_google(self):
+        self.page()
+        self.mark_done()
+        result = self.page(complete=True, deleted=True, updated="2026-12-02T10:00:00Z")
+        self.assertEqual(result["cancelled"], 0)
+        self.assertEqual(self.row()["status"], ST_DONE)
+
+    def test_untouched_task_is_still_cancelled_by_fresh_deletion(self):
+        self.page()
+        self.assertEqual(self.page(complete=True, deleted=True, updated="2026-12-02T10:00:00Z")["cancelled"], 1)
+        self.assertEqual(self.row()["status"], ST_CANCELLED)
+
+    def test_manual_status_survives_remote_temporarily_matching_value(self):
+        self.page()
+        self.mark_done()
+        self.page(status="completed", updated="2026-12-02T10:00:00Z")   # Google briefly agrees
+        self.page(status="needsAction", updated="2026-12-03T10:00:00Z")  # then reopens
+        self.assertEqual(self.row()["status"], ST_DONE)
+
+    def test_remote_status_still_flows_when_user_did_not_touch_it(self):
+        self.page()
+        self.page(status="completed", updated="2026-12-02T10:00:00Z")
+        self.assertEqual(self.row()["status"], ST_DONE)
+        self.page(status="needsAction", updated="2026-12-03T10:00:00Z")
+        self.assertEqual(self.row()["status"], ST_IN_WORK)
+
+
+class MymeetMalformedProtocolTest(_WorkspaceCase):
+    """Codex MAJOR on 2a95362: the shared parser swallows errors; Web must not commit a partial protocol."""
+
+    def setUp(self):
+        super().setUp()
+        neuroday_mymeet_projection.prepare(self.workspace)
+        self.meeting = {"id": "meeting", "calendarEventId": "event", "name": "Совещание",
+                        "startTime": "2026-12-04T10:00:00Z"}
+        self.own = {"id": "event", "organizer": {"self": True}}
+        self.good = {"id": "t1", "task": "Первое", "due_date": "2026-12-08"}
+
+    def protocol(self, items=None, **entity):
+        return {"followup_v2": {"templates": [{"entities": [
+            {"name": "tasks", "html_text": items if items is not None else [], **entity}]}]}}
+
+    def run_import(self, protocol):
+        return neuroday_mymeet_projection.project(self.workspace, 1, "subject", self.meeting, self.own,
+                                                  Mock(return_value=protocol))
+
+    def test_corrupted_item_in_the_middle_rejects_whole_protocol_without_writes(self):
+        before = (self.max_task_id(), len(flow.snapshot(self.workspace, 1)["tasks"]))
+        broken = (
+            self.protocol([self.good, "not-an-object", {"id": "t3", "task": "Третье"}]),
+            self.protocol([self.good, {"id": "t2", "task": 42}]),
+            self.protocol([self.good, {"id": "t2", "task": "x", "assignee": {"speaker": 7}}]),
+            self.protocol([self.good, {"id": "t2", "task": "x", "deadline": ["2026-12-09"]}]),
+            self.protocol(html_text='[{"id": "t1", "task": "a"}, '),
+            self.protocol(html_text='{"id": "t1"}'),
+            self.protocol(html_text={"id": "t1"}),
+            {"followup_v2": None},
+            {"followup_v2": {"templates": {"entities": []}}},
+            {"followup_v2": {"templates": [{"entities": ["tasks"]}]}},
+        )
+        for protocol in broken:
+            with self.subTest(protocol=protocol), self.assertRaises(Rejected) as caught:
+                self.run_import(protocol)
+            self.assertEqual(caught.exception.status, 502)
+        self.assertEqual((self.max_task_id(), len(flow.snapshot(self.workspace, 1)["tasks"])), before)
+        with self.workspace.connect() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM web_mymeet_protocol_source").fetchone()[0], 0)
+
+    def test_valid_protocol_with_json_text_and_items_without_id_still_imports(self):
+        import json
+        items = [self.good, {"id": "t2", "task": "Второе", "assignee": "Строкой"}, {"task": "Без ID"}]
+        self.assertEqual(self.run_import(self.protocol(html_text=json.dumps(items)))["tasks_created"], 2)
+
+
+class CalendarHiddenMarkupTest(unittest.TestCase):
+    """Codex MINOR on 2a95362: only visible text and <a href> can provide the conference link."""
+
+    def join_url(self, description):
+        return normalize(event("e", description=description), include_received=True).details.join_url
+
+    def test_hidden_markup_cannot_substitute_the_conference(self):
+        hidden = (
+            "<!-- https://telemost.yandex.ru/j/111 -->",
+            "<script>var u='https://telemost.yandex.ru/j/222'</script>",
+            "<style>a{background:url(https://telemost.yandex.ru/j/333)}</style>",
+            '<img alt="https://telemost.yandex.ru/j/444" src="x">',
+            '<span data-u="https://telemost.yandex.ru/j/555"></span>',
+        )
+        for markup in hidden:
+            with self.subTest(markup=markup):
+                self.assertIsNone(self.join_url("Описание " + markup))
+        self.assertEqual(self.join_url(hidden[1] + " Ссылка: https://telemost.yandex.ru/j/999"),
+                         "https://telemost.yandex.ru/j/999")
+
+    def test_visible_text_and_anchor_href_are_used(self):
+        self.assertEqual(self.join_url("Подключайтесь https://telemost.yandex.ru/j/1"),
+                         "https://telemost.yandex.ru/j/1")
+        self.assertEqual(self.join_url('<a href="https://telemost.yandex.ru/j/2">войти</a>'),
+                         "https://telemost.yandex.ru/j/2")
+        self.assertEqual(self.join_url("ссылка&nbsp;https://telemost.yandex.ru/j/3"),
+                         "https://telemost.yandex.ru/j/3")
+
+
+class IntegrationsHardeningTest(unittest.IsolatedAsyncioTestCase):
+    """Security MINOR on 2a95362: bounded Google responses, mirror cleared regardless of the read flag."""
+
+    async def test_google_transport_rejects_oversized_and_malformed_bodies(self):
+        from neuroday_integrations import MAX_RESPONSE_BYTES, GoogleTransport
+
+        async def huge(request):
+            return web.Response(body=b'{"a":"' + b"x" * (MAX_RESPONSE_BYTES + 10) + b'"}',
+                                content_type="application/json")
+
+        async def broken(request):
+            return web.Response(text="RESPONSE-BODY-CANARY", content_type="application/json")
+
+        async def small(request):
+            return web.json_response({"sub": "ok"})
+
+        app = web.Application()
+        for path, handler in (("/huge", huge), ("/broken", broken), ("/small", small)):
+            app.router.add_get(path, handler)
+        server = TestServer(app)
+        await server.start_server()
+        self.addAsyncCleanup(server.close)
+        transport = GoogleTransport()
+        self.assertEqual(await transport.request(str(server.make_url("/small")), token="t"), {"sub": "ok"})
+        for path in ("/huge", "/broken"):
+            with self.subTest(path=path), self.assertRaises(Rejected) as caught:
+                await transport.request(str(server.make_url(path)), token=SECRET)
+            self.assertEqual(caught.exception.status, 502)
+            self.assertNotIn(SECRET, _exception_text(caught.exception))
+            self.assertNotIn("RESPONSE-BODY-CANARY", _exception_text(caught.exception))
+
+    def test_calendar_disconnect_clears_mirror_even_when_reading_is_off(self):
+        import os
+        from cryptography.fernet import Fernet
+        import neuroday_calendar_projection
+        from neuroday_integrations import Integrations
+
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        workspace = Workspace(Path(directory.name) / "workspace.sqlite")
+        workspace.initialize()
+        neuroday_calendar_projection.prepare(workspace)
+        with workspace.connect(write=True) as db:
+            for space in (1, 2):
+                db.execute("INSERT INTO web_google_calendar_real_sync VALUES (?, 'b', 'c', 1)", (space,))
+                db.execute("INSERT INTO web_google_calendar_real_events VALUES (?, 'e', ?)",
+                           (space, '{"attendees": ["person@example.test"]}'))
+        env = {"NEURODAY_GOOGLE_OIDC_APPROVED": "1", "NEURODAY_GOOGLE_CLIENT_ID": "synthetic-client",
+               "NEURODAY_GOOGLE_CLIENT_SECRET": "synthetic-secret",
+               "NEURODAY_INTEGRATIONS_KEY": Fernet.generate_key().decode()}
+        with patch.dict(os.environ, env, clear=True):
+            integrations = Integrations(workspace, "https://neuroday.example.test", transport=Mock())
+        self.assertFalse(integrations.calendar_read_enabled)
+        integrations.disconnect(1, "google-calendar")
+        with workspace.connect() as db:
+            spaces = [row[0] for row in db.execute("SELECT space FROM web_google_calendar_real_events")]
+        self.assertEqual(spaces, [2])                    # only the disconnecting space is cleared
 
 
 class TelemostLinkSafetyTest(unittest.TestCase):
@@ -443,6 +626,19 @@ class ProductionBotIsolationTest(unittest.TestCase):
         for name in self.BOT_FILES:
             with self.subTest(file=name):
                 self.assertFalse(self.imports(ROOT / name) & web_modules)
+
+    def test_dockerfile_copies_only_an_explicit_list_of_bot_files(self):
+        # Codex MINOR on 2a95362: catches "COPY . ." or globs, not just module names.
+        allowed = {"requirements.txt", *self.BOT_FILES}
+        copies = [line.split()[1:-1] for line in (ROOT / "Dockerfile").read_text(encoding="utf-8").splitlines()
+                  if line.strip().upper().startswith(("COPY ", "ADD "))]
+        self.assertTrue(copies)
+        for sources in copies:
+            for source in sources:
+                with self.subTest(source=source):
+                    self.assertNotIn(source.lstrip("-").split("=")[0], ("", ".", "./"))
+                    self.assertFalse(set(source) & set("*?[") or source.endswith("/"))
+                    self.assertIn(source, allowed)
 
     def test_docker_image_and_entrypoints_do_not_ship_web_modules(self):
         for name in ("Dockerfile", "Procfile", "fly.toml"):

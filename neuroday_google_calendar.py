@@ -12,6 +12,7 @@ import re
 import secrets
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
+from html.parser import HTMLParser
 from threading import RLock
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -317,6 +318,44 @@ def _video_url(url):
     return None
 
 
+class _DescriptionLinks(HTMLParser):
+    """Conference candidates only from what a reader sees: visible text and <a href>.
+
+    Comments, <script>/<style> bodies and other attributes are ignored, so hidden
+    markup cannot substitute the displayed conference link.
+    """
+
+    _HIDDEN = {"script", "style", "template", "noscript", "head", "title"}
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.hidden = 0
+        self.links = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag in self._HIDDEN:
+            self.hidden += 1
+        elif tag == "a" and not self.hidden:
+            href = dict(attrs).get("href")
+            if isinstance(href, str):
+                self.links.append(href.strip())
+
+    def handle_endtag(self, tag):
+        if tag in self._HIDDEN and self.hidden:
+            self.hidden -= 1
+
+    def handle_data(self, data):
+        if not self.hidden:
+            self.links.extend(re.findall(r'https://[^\s<>"\']+', data))
+
+    @classmethod
+    def extract(cls, value):
+        parser = cls()
+        parser.feed(value)
+        parser.close()
+        return parser.links
+
+
 def _meeting_details(item):
     attendees = item.get("attendees")
     names = tuple(dict.fromkeys(filter(None, map(_participant, attendees[:50])))) if isinstance(attendees, list) else ()
@@ -328,7 +367,7 @@ def _meeting_details(item):
                        if isinstance(entry, dict) and entry.get("entryPointType") == "video")
     description = item.get("description")
     if isinstance(description, str):
-        options.extend(re.findall(r'https://[^\s<>"\']+', html.unescape(description[:32768])))
+        options.extend(_DescriptionLinks.extract(description[:32768]))
     link = next((safe for value in options if (safe := _video_url(value)) is not None), None)
     return MeetingDetails(_participant(item.get("organizer")), names, link)
 

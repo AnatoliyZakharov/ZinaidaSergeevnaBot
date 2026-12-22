@@ -56,6 +56,58 @@ def telegram_task(*, bot_id, bound_actor, private_chat, sender, update_id, title
             "title": title.strip(), "source": "Telegram", "status": ST_IN_WORK}
 
 
+
+def _complete_protocol_tasks(protocol):
+    """Parse every task item or reject the whole protocol.
+
+    The shared bot parser ``mymeet_payload._extract_tasks`` swallows any error and
+    returns the tasks gathered so far. A malformed item in the middle would then be
+    committed as a silently incomplete import, so Web validates the exact shape the
+    parser walks and checks that nothing was dropped. The bot module is unchanged.
+    """
+    bad = Rejected(502, "MYmeet вернул протокол в неожиданном формате.")
+    followup = protocol.get("followup_v2", {})
+    templates = followup.get("templates", []) if isinstance(followup, dict) else None
+    if not isinstance(templates, list):
+        raise bad
+    expected = 0
+    for template in templates:
+        entities = template.get("entities", []) if isinstance(template, dict) else None
+        if not isinstance(entities, list):
+            raise bad
+        for entity in entities:
+            if not isinstance(entity, dict):
+                raise bad
+            if entity.get("name") != "tasks":
+                continue
+            raw = entity.get("html_text", [])
+            if isinstance(raw, list):
+                items = raw
+            elif isinstance(raw, str) or raw is None:
+                try:
+                    items = json.loads(raw or "[]")
+                except (ValueError, RecursionError):
+                    raise bad from None
+            else:
+                raise bad
+            if not isinstance(items, list):
+                raise bad
+            for item in items:
+                if not isinstance(item, dict):
+                    raise bad
+                assignee = item.get("assignee") or item.get("responsible") or {}
+                if isinstance(assignee, dict) and not isinstance(assignee.get("speaker", ""), str):
+                    raise bad
+                for fields in (("task", "name", "text"), ("deadline", "due_date")):
+                    value = next((item.get(field) for field in fields if item.get(field)), "")
+                    if not isinstance(value, str):
+                        raise bad
+            expected += len(items)
+    parsed = _extract_tasks(protocol)
+    if len(parsed) != expected:
+        raise bad
+    return parsed
+
 def mymeet_protocol(meeting, owned_event, fetch_protocol, *, assigned_only=False):
     """Fetch and normalize one owned meeting with an exact primary-calendar match.
 
@@ -93,7 +145,7 @@ def mymeet_protocol(meeting, owned_event, fetch_protocol, *, assigned_only=False
         raise Rejected(502, "MYmeet вернул протокол в неожиданном формате.")
 
     tasks = {}
-    for task in _extract_tasks(protocol):
+    for task in _complete_protocol_tasks(protocol):
         task_id = task["id"]
         task_title = _clean(task["name"])
         if not task_title or type(task_id) not in (str, int) or not 1 <= len(str(task_id)) <= 256:

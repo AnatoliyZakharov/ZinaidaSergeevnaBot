@@ -22,7 +22,7 @@ def prepare(workspace):
             title TEXT NOT NULL, due TEXT NOT NULL, status TEXT NOT NULL,
             PRIMARY KEY (space, external_id))""")
         columns = {row["name"] for row in db.execute("PRAGMA table_info(web_google_task_source)")}
-        for column in ("manual_title", "manual_due"):
+        for column in ("manual_title", "manual_due", "manual_status"):
             if column not in columns:
                 db.execute(f"ALTER TABLE web_google_task_source ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0")
         db.execute("""CREATE INDEX IF NOT EXISTS web_google_task_source_provider
@@ -549,6 +549,13 @@ def cancel_task(db, space, key, updated):
     previous = task_source(db, space, key)
     if previous is None or previous["task"] is None or updated <= previous["updated"]:
         return False
+    local = db.execute("SELECT status FROM tasks WHERE space=? AND id=?", (space, previous["task"])).fetchone()
+    manual = local is not None and (bool(previous["manual_status"]) or local["status"] != previous["status"])
+    if manual:
+        # A status the user set in Neuroday (e.g. done) survives deletion in Google Tasks.
+        db.execute("""UPDATE web_google_task_source SET updated=?,status=?,manual_status=1
+            WHERE space=? AND external_id=?""", (updated, ST_CANCELLED, space, key))
+        return False
     db.execute("""UPDATE tasks SET status=?,version=version+1
         WHERE space=? AND id=? AND status<>?""", (ST_CANCELLED, space, previous["task"], ST_CANCELLED))
     db.execute("""UPDATE web_google_task_source SET updated=?,status=?
@@ -597,14 +604,17 @@ def apply_task(db, space, key, values, previous, *, overridden=()):
         WHERE t.id=? AND t.space=?""", (task_id, space)).fetchone()
     manual_title = "title" not in overridden and (bool(previous["manual_title"]) or local["title"] != previous["title"])
     manual_due = "due" not in overridden and (bool(previous["manual_due"]) or local["due"] != previous["due"])
+    manual_status = "status" not in overridden and (
+        bool(previous["manual_status"]) or local["status"] != previous["status"])
     merged = (local["title"] if manual_title else title,
               local["due"] if manual_due else due,
-              status if "status" in overridden or local["status"] == previous["status"] else local["status"])
+              local["status"] if manual_status else status)
     if merged != tuple(local):
         db.execute("UPDATE tasks SET title=?,status=?,version=version+1 WHERE id=? AND space=?",
                    (merged[0], merged[2], task_id, space))
         db.execute("UPDATE demo_task_details SET due=? WHERE task=?", (merged[1], task_id))
     db.execute("""UPDATE web_google_task_source SET list_id=?,provider_id=?,parent_id=?,position=?,email_link=?,
-        updated=?,title=?,due=?,status=?,manual_title=?,manual_due=? WHERE space=? AND external_id=?""",
-        (*values, manual_title, manual_due, space, key))
+        updated=?,title=?,due=?,status=?,manual_title=?,manual_due=?,manual_status=?
+        WHERE space=? AND external_id=?""",
+        (*values, manual_title, manual_due, manual_status, space, key))
     return "updated"

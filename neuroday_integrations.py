@@ -1,5 +1,6 @@
 """Account-scoped integrations for the isolated Neuroday Web workspace."""
 import asyncio
+import json
 from html.parser import HTMLParser
 import base64
 from datetime import datetime, timezone
@@ -35,6 +36,8 @@ CALLBACK = "/api/integrations/google/callback"
 STATE_TTL = 300
 CALLBACK_COOKIES = {provider: "__Host-neuroday_" + provider for provider in GOOGLE}
 USERINFO = "https://openidconnect.googleapis.com/v1/userinfo"
+# Same cap as the Calendar and MYmeet clients: a provider cannot exhaust memory.
+MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 
 
 def google_scopes(provider):
@@ -89,8 +92,13 @@ class GoogleTransport:
                         if isinstance(body, dict) and body.get("error") == "invalid_grant":
                             raise Rejected(409, "Google отозвал доступ. Подключите сервис повторно.")
                     if response.status == 200:
-                        return await response.json()
-        except (ClientError, TimeoutError, ValueError):
+                        body = bytearray()
+                        async for chunk in response.content.iter_chunked(65536):
+                            body.extend(chunk)
+                            if len(body) > MAX_RESPONSE_BYTES:
+                                raise ValueError
+                        return json.loads(body)
+        except (ClientError, TimeoutError, ValueError, RecursionError):
             pass
         raise Rejected(502, "Google временно недоступен.")
 
@@ -703,7 +711,10 @@ class Integrations:
         if provider == "google-calendar":
             self.calendar_sync_errors.discard(account)
         with self.workspace.connect(write=True) as db:
-            if provider == "google-calendar" and self.calendar_read_enabled:
+            # Clear the mirror (it holds attendee names and emails) even if reading was
+            # switched off after a sync: the flag must not keep personal data behind.
+            if provider == "google-calendar" and db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='web_google_calendar_sync'").fetchone():
                 neuroday_calendar_projection.disconnect(db, self.workspace.actor(db, account)["space"])
             db.execute("DELETE FROM web_google_state WHERE account=? AND provider=?", (account, provider))
             db.execute("DELETE FROM web_google_connections WHERE account=? AND provider=?", (account, provider))

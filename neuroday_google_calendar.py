@@ -447,7 +447,9 @@ class _DescriptionLinks(HTMLParser):
     MAX_LENGTH = 32768
     # Comments, declarations, processing instructions and bogus end tags: never produced by
     # the Calendar editor, and the stdlib and a browser disagree on where they end.
-    _NOT_EDITOR_MARKUP = re.compile(r"<[!?]|</(?![A-Za-z])")
+    # An end tag with anything after its name (the stdlib ends it at the first ">" and
+    # ignores quotes, a browser does not) is rejected as well.
+    _NOT_EDITOR_MARKUP = re.compile(r"<[!?]|</(?![A-Za-z])|</[A-Za-z][A-Za-z0-9-]*[^A-Za-z0-9>-]")
 
     @classmethod
     def extract(cls, value):

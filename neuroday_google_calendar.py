@@ -358,7 +358,8 @@ class _DescriptionLinks(HTMLParser):
         # tag or together with an outer element: these counts never fall below its depth.
         self.lists = {"ul": 0, "ol": 0}
         self.anchor = None       # href of an open <a> awaiting visible text
-        self.run = 0             # length of the current run without an ASCII space
+        self.run = 0             # length of the current run without a wrap opportunity
+        self.last = None         # last non-space character since the last line start
         self.links = []
 
     def handle_starttag(self, tag, attrs):
@@ -371,7 +372,7 @@ class _DescriptionLinks(HTMLParser):
             if sum(self.lists.values()) > self.MAX_LIST_DEPTH:
                 self.rejected = True
         if tag in self._BLOCK:
-            self.run = 0                         # a block boundary always starts a new line
+            self.run, self.last = 0, None        # a block boundary always starts a new line
         if tag == "a":
             href = next((value for name, value in attrs if name == "href"), None)  # first wins
             # Only a link that starts where a line can wrap (after an ordinary space, at
@@ -392,7 +393,7 @@ class _DescriptionLinks(HTMLParser):
         # A browser ignores a stray </div>, </li>, </ul> or </ol>, so those never reset
         # the run; </p> (a stray one becomes an empty <p>) and </br> always break the line.
         if tag in ("p", "br"):
-            self.run = 0
+            self.run, self.last = 0, None
 
     def handle_decl(self, decl):
         self.rejected = True
@@ -403,25 +404,41 @@ class _DescriptionLinks(HTMLParser):
     def handle_pi(self, data):
         self.rejected = True
 
+    @staticmethod
+    def _breaks_after(char):
+        # UAX #14 forbids a break after spaces that follow e.g. an opening bracket (LB14);
+        # only spaces after letters, digits and closing or sentence punctuation count as a
+        # wrap opportunity before a link (whose first character is always a letter).
+        return char.isalnum() or char in ".,;:!?)]}\u00bb\"'-\u2013\u2014\u2026"
+
     def handle_data(self, data):
         if self._BIDI.search(data):
             self.rejected = True                 # visual order would differ from text order
             return
-        starts_line = self.run == 0
-        for char in data:
+        found = []                               # (position, link) in text order
+        wraps = set()                            # positions right after a wrap opportunity
+        for index, char in enumerate(data):
+            if self.run == 0:
+                wraps.add(index)
             if self.anchor is not None and self._VISIBLE.match(char):
                 # The anchor's first visible letter must itself start where a line can wrap;
                 # otherwise padding inside the anchor could push its caption off-screen.
                 if self.run == 0:
-                    self.links.append(self.anchor)
+                    found.append((index, self.anchor))
                 self.anchor = None
-            self.run = 0 if char in self._SPACE else self.run + 1
+            if char in self._SPACE and (self.last is None or self._breaks_after(self.last)):
+                self.run = 0
+            else:
+                self.run += 1
+                if char not in self._SPACE:
+                    self.last = char
             if self.run > self.MAX_RUN:
                 self.rejected = True
                 return
         # A bare URL counts only where a line can wrap right before it (see handle_starttag).
-        self.links.extend(match.group() for match in re.finditer(r'https://[^\s<>"\']+', data)
-                          if (data[match.start() - 1] in self._SPACE if match.start() else starts_line))
+        found.extend((match.start(), match.group())
+                     for match in re.finditer(r'https://[^\s<>"\']+', data) if match.start() in wraps)
+        self.links.extend(link for _, link in sorted(found, key=lambda item: item[0]))
 
     # CPython's HTMLParser is quadratic on many unterminated tags (CVE-2025-6069, fixed
     # only in recent patch releases). Real descriptions have far fewer tags; above the

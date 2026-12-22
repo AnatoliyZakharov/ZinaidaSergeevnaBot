@@ -330,20 +330,33 @@ class _DescriptionLinks(HTMLParser):
     _HIDDEN_TAGS = {"script", "style", "template", "noscript", "head", "title"}
     _VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta",
              "param", "source", "track", "wbr"}
-    _ZERO_SIZE = re.compile(r"0+(?:\.0+)?(?:[a-z%]+)?")
+    _ZERO_OPACITY = re.compile(r"(?:0+(?:\.0*)?|\.0+)%?")
+    _ZERO_SIZE = re.compile(r"(?:0+(?:\.0*)?|\.0+)(?:[a-z%]+)?")
+    # Only valid values may override an earlier declaration, as in a browser.
+    _VALID = {
+        "display": re.compile(r"[a-z-]+(?:,?[a-z-]+)*"),
+        "visibility": re.compile(r"visible|hidden|collapse|inherit|initial|unset|revert(?:-layer)?"),
+        "opacity": re.compile(r"[0-9]*\.?[0-9]+%?|inherit|initial|unset|revert(?:-layer)?"),
+        "font-size": re.compile(r"(?:[0-9]*\.?[0-9]+(?:[a-z]+|%)?|[a-z-]+|(?:calc|min|max|clamp|var)\(.+\))"),
+    }
+    _DISPLAY = {"none", "block", "inline", "inline-block", "flex", "inline-flex", "grid", "inline-grid",
+                "table", "table-row", "table-cell", "list-item", "contents", "flow-root", "run-in",
+                "inherit", "initial", "unset", "revert", "revert-layer"}
 
     @staticmethod
     def _declarations(style):
-        """Split inline CSS like a browser: comments and ';' count only outside strings."""
-        parts, current, quote, index = [], [], None, 0
+        """Split inline CSS like a browser: comments, ';' and escapes are honoured outside
+        strings, ';' inside parentheses does not end a declaration."""
+        parts, current, quote, depth, index = [], [], None, 0, 0
         while index < len(style):
             char = style[index]
+            if char == "\\":
+                current.append(style[index:index + 2])     # an escape is never a delimiter
+                index += 2
+                continue
             if quote:
                 current.append(char)
-                if char == "\\" and index + 1 < len(style):
-                    current.append(style[index + 1])
-                    index += 1
-                elif char == quote:
+                if char == quote or char in "\n\r\f":   # a newline ends a bad string, as in CSS
                     quote = None
             elif char in "\"'":
                 quote = char
@@ -352,30 +365,48 @@ class _DescriptionLinks(HTMLParser):
                 end = style.find("*/", index + 2)
                 index = len(style) if end < 0 else end + 2
                 continue
-            elif char == ";":
+            elif char == "(":
+                depth += 1
+                current.append(char)
+            elif char == ")":
+                depth = max(depth - 1, 0)
+                current.append(char)
+            elif char == ";" and depth == 0:
                 parts.append("".join(current))
                 current = []
             else:
                 current.append(char)
             index += 1
         parts.append("".join(current))
+        return parts
+
+    @classmethod
+    def _cascade(cls, style):
         result = {}
-        for part in parts:
+        for part in cls._declarations(style):
             name, colon, value = part.partition(":")
-            if colon:
-                value = re.sub(r"\s+", "", value).lower()
-                important = value.endswith("!important")
-                value = value.removesuffix("!important")
-                key = re.sub(r"\s+", "", name).lower()
-                if important or not result.get(key, ("", False))[1]:
-                    result[key] = (value, important)   # the last declaration wins unless an earlier one is !important
+            key = re.sub(r"\s+", "", name).lower()
+            if not colon or key not in cls._VALID:
+                continue
+            value = re.sub(r"\s+", "", value).lower()
+            if "\\" in value:
+                return {key: {"display": "none", "visibility": "hidden"}.get(key, "0")}
+            important = value.endswith("!important")
+            value = value.removesuffix("!important")
+            if not cls._VALID[key].fullmatch(value):
+                continue                                        # invalid declarations are dropped
+            if key == "display" and value not in cls._DISPLAY:
+                continue
+            if important or not result.get(key, ("", False))[1]:
+                result[key] = (value, important)               # last valid wins unless earlier !important
         return {key: value for key, (value, _) in result.items()}
 
     @classmethod
     def _style_hides(cls, style):
-        values = cls._declarations(style)
-        return (values.get("display") == "none" or values.get("visibility") == "hidden"
-                or bool(cls._ZERO_SIZE.fullmatch(values.get("font-size", "x"))))
+        values = cls._cascade(style)
+        return (values.get("display") == "none" or values.get("visibility") in ("hidden", "collapse")
+                or bool(cls._ZERO_SIZE.fullmatch(values.get("font-size", "x")))
+                or cls._ZERO_OPACITY.fullmatch(values.get("opacity", "x")) is not None)
 
     def __init__(self):
         super().__init__(convert_charrefs=True)

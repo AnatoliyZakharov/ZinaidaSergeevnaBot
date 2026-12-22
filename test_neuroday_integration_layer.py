@@ -403,6 +403,9 @@ class CalendarHiddenMarkupTest(unittest.TestCase):
             '<span style="DISPLAY : NONE !important">https://telemost.yandex.ru/j/105</span>',
             '<span style="font-size: 0px">https://telemost.yandex.ru/j/106</span>',
             """<span style="font-family:'/*';display:none">https://telemost.yandex.ru/j/107</span>""",
+            """<span style="font-family:'/*';display:/**/none">https://telemost.yandex.ru/j/108</span>""",
+            """<span style='font-family:"a\\"/*";display:none'>https://telemost.yandex.ru/j/109</span>""",
+            '<span style="display:none!important;display:block">https://telemost.yandex.ru/j/110</span>',
             "<div hidden><p>unclosed https://telemost.yandex.ru/j/102",
         )
         for markup in hidden:
@@ -415,7 +418,9 @@ class CalendarHiddenMarkupTest(unittest.TestCase):
         self.assertEqual(self.join_url("<p>a<br>b <img src=x> https://telemost.yandex.ru/j/5</p>"),
                          "https://telemost.yandex.ru/j/5")
         for style in ("font-size:0.9em", "font-size: 10px", "display:block", "color:none",
-                      "visibility:visible", "font-size:0.5rem"):
+                      "visibility:visible", "font-size:0.5rem", "/*;display:none;*/display:block",
+                      "display:none;display:block", "color:red/* display:none",
+                      "font-family:'display:none'", "content:';display:none'"):
             with self.subTest(visible_style=style):
                 self.assertEqual(self.join_url(f'<span style="{style}">https://telemost.yandex.ru/j/6</span>'),
                                  "https://telemost.yandex.ru/j/6")
@@ -430,6 +435,14 @@ class CalendarHiddenMarkupTest(unittest.TestCase):
                 self.assertIn(self.join_url(description), (None, "https://telemost.yandex.ru/j/7"))
                 text = CalendarDescription.text(description)
                 self.assertIn("https://telemost.yandex.ru/j/7", text)
+
+    def test_css_scan_is_linear(self):
+        import time
+        from neuroday_google_calendar import _DescriptionLinks
+        started = time.monotonic()
+        for style in ("/*;" * 10000, "'" * 30000, ";display:none" * 2500, "a:" + "\\'" * 15000):
+            _DescriptionLinks._style_hides(style)
+        self.assertLess(time.monotonic() - started, 1.0)
 
     def test_injected_parser_failure_is_contained_in_both_parsers(self):
         # Independent of the CPython patch level: force the parser to fail with input in the message.

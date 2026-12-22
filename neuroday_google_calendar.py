@@ -330,18 +330,52 @@ class _DescriptionLinks(HTMLParser):
     _HIDDEN_TAGS = {"script", "style", "template", "noscript", "head", "title"}
     _VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta",
              "param", "source", "track", "wbr"}
-    _HIDDEN_STYLE = re.compile(
-        r"(?:^|;)(?:display:none|visibility:hidden|font-size:0+(?:\.0+)?(?:[a-z%]+)?)(?:!important)?(?:;|$)")
+    _ZERO_SIZE = re.compile(r"0+(?:\.0+)?(?:[a-z%]+)?")
+
+    @staticmethod
+    def _declarations(style):
+        """Split inline CSS like a browser: comments and ';' count only outside strings."""
+        parts, current, quote, index = [], [], None, 0
+        while index < len(style):
+            char = style[index]
+            if quote:
+                current.append(char)
+                if char == "\\" and index + 1 < len(style):
+                    current.append(style[index + 1])
+                    index += 1
+                elif char == quote:
+                    quote = None
+            elif char in "\"'":
+                quote = char
+                current.append(char)
+            elif style.startswith("/*", index):
+                end = style.find("*/", index + 2)
+                index = len(style) if end < 0 else end + 2
+                continue
+            elif char == ";":
+                parts.append("".join(current))
+                current = []
+            else:
+                current.append(char)
+            index += 1
+        parts.append("".join(current))
+        result = {}
+        for part in parts:
+            name, colon, value = part.partition(":")
+            if colon:
+                value = re.sub(r"\s+", "", value).lower()
+                important = value.endswith("!important")
+                value = value.removesuffix("!important")
+                key = re.sub(r"\s+", "", name).lower()
+                if important or not result.get(key, ("", False))[1]:
+                    result[key] = (value, important)   # the last declaration wins unless an earlier one is !important
+        return {key: value for key, (value, _) in result.items()}
 
     @classmethod
     def _style_hides(cls, style):
-        # Normalise CSS: drop comments and all whitespace, lower-case, then match whole
-        # declarations so "font-size:0.9em" stays visible and "display:/**/none" hides.
-        # Check both with and without comments removed: a "/*" inside a quoted value must
-        # not swallow a later display:none (fail closed when either reading hides).
-        raw = re.sub(r"\s+", "", style).lower()
-        stripped = re.sub(r"\s+", "", re.sub(r"/\*.*?(?:\*/|$)", "", style, flags=re.DOTALL)).lower()
-        return any(cls._HIDDEN_STYLE.search(value) for value in (raw, stripped))
+        values = cls._declarations(style)
+        return (values.get("display") == "none" or values.get("visibility") == "hidden"
+                or bool(cls._ZERO_SIZE.fullmatch(values.get("font-size", "x"))))
 
     def __init__(self):
         super().__init__(convert_charrefs=True)

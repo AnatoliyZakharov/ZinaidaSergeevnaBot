@@ -413,6 +413,8 @@ class _DescriptionLinks(HTMLParser):
             # A block inside <a> changes where a browser closes the anchor (an open <ul>
             # shields it from </a>): the stdlib cannot follow, so take nothing.
             self.rejected = True
+        if tag == "br" and self.in_anchor:
+            self.caption.append("\n")            # a forced break splits what the caption shows
         if tag in self._BLOCK:
             self.run, self.last = 0, None        # a block boundary always starts a new line
             self._settle_tail(True)              # ...and so ends the URL before it
@@ -442,6 +444,8 @@ class _DescriptionLinks(HTMLParser):
         # A browser ignores a stray </div>, </li>, </ul> or </ol>, so those never reset
         # the run; </p> (a stray one becomes an empty <p>) and </br> always break the line.
         if tag in ("p", "br"):
+            if self.in_anchor:
+                self.caption.append("\n")
             self.run, self.last = 0, None
             self._settle_tail(True)
 

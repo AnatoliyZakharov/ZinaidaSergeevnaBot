@@ -482,6 +482,11 @@ def _meeting_details(item):
     if isinstance(entries, list):
         options.extend(entry.get("uri") for entry in entries[:12]
                        if isinstance(entry, dict) and entry.get("entryPointType") == "video")
+    # "Location" is plain text; escaped, it goes through the same visibility rules
+    # (Bidi, wrap points, run length) and is preferred over the free-form description.
+    location = item.get("location")
+    if isinstance(location, str):
+        options.extend(_DescriptionLinks.extract(html.escape(location, quote=False)))
     description = item.get("description")
     if isinstance(description, str):
         options.extend(_DescriptionLinks.extract(description))

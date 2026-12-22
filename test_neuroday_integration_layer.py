@@ -601,6 +601,28 @@ class CalendarHiddenMarkupTest(unittest.TestCase):
         self.assertIsNone(self.join_url("ссылка&nbsp;https://telemost.yandex.ru/j/3"))
 
 
+    def test_location_link_is_used_as_plain_text(self):
+        def join(**fields):
+            return normalize(event("e", **fields), include_received=True).details.join_url
+        url = "https://telemost.yandex.ru/j/41"
+        self.assertEqual(join(location=url), url)
+        self.assertEqual(join(location="Переговорная 3, " + url), url)
+        # Location wins over the description; markup in location is just text.
+        self.assertEqual(join(location=url, description="https://telemost.yandex.ru/j/42"), url)
+        self.assertEqual(join(location='<a href="https://telemost.yandex.ru/j/43">x</a>'), None)
+        self.assertEqual(join(location="Офис & онлайн: https://telemost.yandex.ru/j/44"),
+                         "https://telemost.yandex.ru/j/44")
+        # The same visibility rules apply: no wrap point, Bidi, an over-long run.
+        for location in ("Комната" + url, "\u202e " + url, "W" * 290 + "( " + url, "W" * 400 + " " + url):
+            with self.subTest(location=location[:40]):
+                self.assertIsNone(join(location=location))
+        # A broken location does not hide the description's link.
+        self.assertEqual(join(location="\u202e", description="https://telemost.yandex.ru/j/45"),
+                         "https://telemost.yandex.ru/j/45")
+        self.assertIsNone(join(location=None))
+        self.assertIsNone(join(location=["https://telemost.yandex.ru/j/46"]))
+
+
 class IntegrationsHardeningTest(unittest.IsolatedAsyncioTestCase):
     """Security MINOR on 2a95362: bounded Google responses, mirror cleared regardless of the read flag."""
 

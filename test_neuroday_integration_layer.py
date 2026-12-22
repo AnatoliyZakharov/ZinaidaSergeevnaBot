@@ -488,6 +488,8 @@ class CalendarHiddenMarkupTest(unittest.TestCase):
             '<a href=" https://telemost.yandex.ru/j/197">Join</a>',
             '<a href="https://example.org/">https://telemost.yandex.ru/j/198</a>',
             '<a href="https://example.org/">Join https://telemost.yandex.ru/j/199 now</a>',
+            '<a href="https://telemost.yandex.ru/j/111">https://telemost.yandex.ru/j/222</a>',
+            '<a href="https://telemost.yandex.ru/j/112">Войти https://telemost.yandex.ru/j/223</a>',
             "https://telemost.yandex.ru/j/200<span>456</span>",
             "https://telemost.yandex.ru/j/201<b>4</b> x",
             'https://telemost.yandex.ru/j/202"x',

@@ -361,6 +361,7 @@ class _DescriptionLinks(HTMLParser):
         self.run = 0             # length of the current run without a wrap opportunity
         self.last = None         # last non-space character since the last line start
         self.in_anchor = False   # inside <a>: its caption text is never a link of its own
+        self.anchor_href = None  # href of the open <a>, to compare with a URL in its caption
         self.tail = None         # bare URL ending a text fragment, awaiting what follows
         self.links = []
 
@@ -383,6 +384,7 @@ class _DescriptionLinks(HTMLParser):
             self._settle_tail(True)              # ...and so ends the URL before it
         if tag == "a":
             self.in_anchor = True
+            self.anchor_href = next((value for name, value in attrs if name == "href"), None)
             href = next((value for name, value in attrs if name == "href"), None)  # first wins
             # Only a link that starts where a line can wrap (after an ordinary space, at
             # the start or at a block boundary) is guaranteed to begin at a line's left
@@ -454,7 +456,13 @@ class _DescriptionLinks(HTMLParser):
         # Text inside <a> is its caption; the browser opens the href, never that text.
         tail = None
         for match in re.finditer(r'https://[^\s<>"\']+', data):
-            if self.in_anchor or match.start() not in wraps:
+            if self.in_anchor:
+                # A caption that shows another address than the click opens is misleading.
+                if match.group() != self.anchor_href:
+                    self.rejected = True
+                    return
+                continue
+            if match.start() not in wraps:
                 continue
             if match.end() == len(data):
                 tail = match.group()

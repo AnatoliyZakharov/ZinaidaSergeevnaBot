@@ -333,7 +333,9 @@ class _DescriptionLinks(HTMLParser):
     """
 
     _TAGS = {"a", "b", "strong", "i", "em", "u", "s", "strike", "br", "p", "div", "span",
-             "ul", "ol", "li", "sub", "sup", "html-blob", "img"}
+             "ul", "ol", "li", "html-blob", "img"}
+    # Each nested list indents its text; deep nesting would push it off-screen.
+    MAX_LIST_DEPTH = 3
     _ATTRS = {"a": {"href", "target", "rel"}, "img": {"src", "alt", "width", "height"}}
     # Letters and digits that always draw a glyph (no fillers such as U+3164 or U+2800).
     _VISIBLE = re.compile(r"[A-Za-z0-9\u0400-\u045f]")
@@ -341,6 +343,7 @@ class _DescriptionLinks(HTMLParser):
     def __init__(self):
         super().__init__(convert_charrefs=True)
         self.rejected = False
+        self.lists = 0           # open <ul>/<ol>
         self.anchor = None       # href of an open <a> awaiting visible text
         self.links = []
 
@@ -349,6 +352,10 @@ class _DescriptionLinks(HTMLParser):
         if tag not in self._TAGS or any(name not in allowed for name, _ in attrs):
             self.rejected = True
             return
+        if tag in ("ul", "ol"):
+            self.lists += 1
+            if self.lists > self.MAX_LIST_DEPTH:
+                self.rejected = True
         if tag == "a":
             href = next((value for name, value in attrs if name == "href"), None)  # first wins
             self.anchor = href.strip() if isinstance(href, str) else None
@@ -361,6 +368,8 @@ class _DescriptionLinks(HTMLParser):
             self.rejected = True
         elif tag == "a":
             self.anchor = None
+        elif tag in ("ul", "ol"):
+            self.lists = max(self.lists - 1, 0)
 
     def handle_decl(self, decl):
         self.rejected = True
@@ -381,14 +390,25 @@ class _DescriptionLinks(HTMLParser):
     # only in recent patch releases). Real descriptions have far fewer tags; above the
     # limit no link is taken from the description at all (fail closed).
     MAX_TAGS = 1000
+    MAX_LENGTH = 32768
+    # Comments, declarations, processing instructions and bogus end tags: never produced by
+    # the Calendar editor, and the stdlib and a browser disagree on where they end.
+    _NOT_EDITOR_MARKUP = re.compile(r"<[!?]|</(?![A-Za-z])")
 
     @classmethod
     def extract(cls, value):
-        if value.count("<") > cls.MAX_TAGS:
+        # The whole description is checked or nothing is taken: never truncate before the
+        # allowlist check (markup past a cut could hide an earlier link).
+        if (len(value) > cls.MAX_LENGTH or value.count("<") > cls.MAX_TAGS
+                or cls._NOT_EDITOR_MARKUP.search(value)):
             return []
         parser = cls()
         try:
             parser.feed(value)
+            # An unterminated tag or comment would be flushed as text by close(); a browser
+            # drops it, so its attribute text must never become a link.
+            if "<" in parser.rawdata:
+                return []
             parser.close()
         except Exception:
             # The stdlib parser can raise on hostile markup (e.g. "<![x") with the input
@@ -408,7 +428,7 @@ def _meeting_details(item):
                        if isinstance(entry, dict) and entry.get("entryPointType") == "video")
     description = item.get("description")
     if isinstance(description, str):
-        options.extend(_DescriptionLinks.extract(description[:32768]))
+        options.extend(_DescriptionLinks.extract(description))
     link = next((safe for value in options if (safe := _video_url(value)) is not None), None)
     return MeetingDetails(_participant(item.get("organizer")), names, link)
 

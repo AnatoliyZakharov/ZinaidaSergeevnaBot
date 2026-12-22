@@ -453,6 +453,16 @@ class CalendarHiddenMarkupTest(unittest.TestCase):
             '<div popover><a href="https://telemost.yandex.ru/j/156">Войти</a></div>',
             '<a href="https://telemost.yandex.ru/j/157">\u3164\u2800</a>',
             '<span class="x">https://telemost.yandex.ru/j/158</span>',
+            '<img alt=" https://telemost.yandex.ru/j/159 ',
+            '<b>x</b><!-- https://telemost.yandex.ru/j/160',
+            '<a href="https://telemost.yandex.ru/j/161">' + "<sup>" * 20 + "join" + "</sup>" * 20 + "</a>",
+            "<sub>" * 20 + "https://telemost.yandex.ru/j/162" + "</sub>" * 20,
+            "<ul>" * 50 + "<li>https://telemost.yandex.ru/j/163",
+            '<html-blob>Повестка<!-- https://telemost.yandex.ru/j/164</html-blob>',
+            '<a href="https://telemost.yandex.ru/j/165"><!--x</a>',
+            '</ https://telemost.yandex.ru/j/166',
+            '</- https://telemost.yandex.ru/j/167',
+            '</3 https://telemost.yandex.ru/j/168',
             '<span style="font-family:\'a;display:none\'">https://telemost.yandex.ru/j/133</span>',
             "<div hidden><p>unclosed https://telemost.yandex.ru/j/102",
         )
@@ -464,7 +474,7 @@ class CalendarHiddenMarkupTest(unittest.TestCase):
                 # Fail closed: after a hidden element nothing is taken; never the hidden link.
                 self.assertIn(self.join_url(markup + " Ссылка: https://telemost.yandex.ru/j/999"),
                               (None, "https://telemost.yandex.ru/j/999"))
-        for markup in (hidden[0], hidden[3]):   # comments and plain images do not disable links
+        for markup in (hidden[3],):   # a plain image does not disable links
             with self.subTest(after_non_element=markup):
                 self.assertEqual(self.join_url(markup + " Ссылка: https://telemost.yandex.ru/j/999"),
                                  "https://telemost.yandex.ru/j/999")
@@ -490,6 +500,14 @@ class CalendarHiddenMarkupTest(unittest.TestCase):
         self.assertIsNone(self.join_url('<a class="x" href="https://telemost.yandex.ru/j/12">Войти</a>'
                                         '<style>.x{display:none}</style>'))
         self.assertIsNone(self.join_url('https://telemost.yandex.ru/j/13 <span style="x">y</span>'))
+        # Markup past the length limit is never cut off: the description is skipped whole.
+        self.assertIsNone(self.join_url('https://telemost.yandex.ru/j/18 ' + "x" * 32768
+                                        + "<style>a{display:none}</style>"))
+        self.assertEqual(self.join_url("<ul><li>a<ul><li>b<ul><li>https://telemost.yandex.ru/j/20"
+                                       "</li></ul></li></ul></li></ul><ul><li>c</li></ul>"),
+                         "https://telemost.yandex.ru/j/20")
+        self.assertEqual(self.join_url('https://telemost.yandex.ru/j/19 ' + "x" * 30000),
+                         "https://telemost.yandex.ru/j/19")
         self.assertEqual(self.join_url('<a href="https://telemost.yandex.ru/j/9"></a>'
                                        '<a href="https://telemost.yandex.ru/j/10">Войти</a>'),
                          "https://telemost.yandex.ru/j/10")

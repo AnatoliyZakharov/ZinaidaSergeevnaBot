@@ -460,6 +460,9 @@ class CalendarHiddenMarkupTest(unittest.TestCase):
             "<ul>" * 50 + "<li>https://telemost.yandex.ru/j/163",
             "<ul></ol>" * 50 + "<li>https://telemost.yandex.ru/j/169",
             "<ul><ol></ul>" * 3 + "<li>https://telemost.yandex.ru/j/170",
+            "&nbsp;" * 1000 + '<a href="https://telemost.yandex.ru/j/171">Join</a>',
+            '<img src="x" width="1" height="1000000"><br><a href="https://telemost.yandex.ru/j/172">Join</a>',
+            "x" * 400 + " https://telemost.yandex.ru/j/173",
             '<html-blob>Повестка<!-- https://telemost.yandex.ru/j/164</html-blob>',
             '<a href="https://telemost.yandex.ru/j/165"><!--x</a>',
             '</ https://telemost.yandex.ru/j/166',
@@ -476,11 +479,7 @@ class CalendarHiddenMarkupTest(unittest.TestCase):
                 # Fail closed: after a hidden element nothing is taken; never the hidden link.
                 self.assertIn(self.join_url(markup + " Ссылка: https://telemost.yandex.ru/j/999"),
                               (None, "https://telemost.yandex.ru/j/999"))
-        for markup in (hidden[3],):   # a plain image does not disable links
-            with self.subTest(after_non_element=markup):
-                self.assertEqual(self.join_url(markup + " Ссылка: https://telemost.yandex.ru/j/999"),
-                                 "https://telemost.yandex.ru/j/999")
-        self.assertEqual(self.join_url("<p>a<br>b <img src=x> https://telemost.yandex.ru/j/5</p>"),
+        self.assertEqual(self.join_url("<p>a<br>b https://telemost.yandex.ru/j/5</p>"),
                          "https://telemost.yandex.ru/j/5")
         for style in ("font-size:1.2em", "display:block", "color:red", "content-visibility:hidden"):
             with self.subTest(any_style_hides=style):
@@ -492,7 +491,7 @@ class CalendarHiddenMarkupTest(unittest.TestCase):
             with self.subTest(allowlist=markup):
                 self.assertIsNone(self.join_url(markup))
         self.assertEqual(self.join_url('<html-blob><p><b>Встреча</b></p><ul><li><a href="https://telemost.yandex.ru/j/17" '
-                                       'target="_blank">Подключиться</a></li></ul><br><img src="x" alt="logo"></html-blob>'),
+                                       'target="_blank">Подключиться</a></li></ul><br></html-blob>'),
                          "https://telemost.yandex.ru/j/17")
         # An <a href> counts only with visible text inside it.
         self.assertIsNone(self.join_url('<a href="https://telemost.yandex.ru/j/8"></a>'))
@@ -503,12 +502,12 @@ class CalendarHiddenMarkupTest(unittest.TestCase):
                                         '<style>.x{display:none}</style>'))
         self.assertIsNone(self.join_url('https://telemost.yandex.ru/j/13 <span style="x">y</span>'))
         # Markup past the length limit is never cut off: the description is skipped whole.
-        self.assertIsNone(self.join_url('https://telemost.yandex.ru/j/18 ' + "x" * 32768
+        self.assertIsNone(self.join_url('https://telemost.yandex.ru/j/18 ' + "x " * 16384
                                         + "<style>a{display:none}</style>"))
         self.assertEqual(self.join_url("<ul><li>a<ul><li>b<ul><li>https://telemost.yandex.ru/j/20"
                                        "</li></ul></li></ul></li></ul><ul><li>c</li></ul>"),
                          "https://telemost.yandex.ru/j/20")
-        self.assertEqual(self.join_url('https://telemost.yandex.ru/j/19 ' + "x" * 30000),
+        self.assertEqual(self.join_url('https://telemost.yandex.ru/j/19 ' + "x " * 15000),
                          "https://telemost.yandex.ru/j/19")
         self.assertEqual(self.join_url('<a href="https://telemost.yandex.ru/j/9"></a>'
                                        '<a href="https://telemost.yandex.ru/j/10">Войти</a>'),
@@ -667,7 +666,7 @@ class TelemostLinkSafetyTest(unittest.TestCase):
             '<a href="javascript:alert(1)">https://telemost.yandex.ru/j/1</a>': "https://telemost.yandex.ru/j/1",
             "&lt;script&gt;https://telemost.yandex.ru.evil.test/j/9&lt;/script&gt;": None,
             # The attribute payload is cut off: only the exact, quote-free link survives.
-            '<img src=x> https://telemost.yandex.ru/j/5"onmouseover=x': "https://telemost.yandex.ru/j/5",
+            '<b>x</b> https://telemost.yandex.ru/j/5"onmouseover=x': "https://telemost.yandex.ru/j/5",
             # Any attribute outside the allowlist disables links from the description.
             '<img src=x onerror=alert(1)> https://telemost.yandex.ru/j/5': None,
             "https://evil.test/?u=https://telemost.yandex.ru/j/7": None,

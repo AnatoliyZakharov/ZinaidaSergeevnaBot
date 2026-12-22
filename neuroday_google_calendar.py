@@ -333,10 +333,13 @@ class _DescriptionLinks(HTMLParser):
     """
 
     _TAGS = {"a", "b", "strong", "i", "em", "u", "s", "strike", "br", "p", "div", "span",
-             "ul", "ol", "li", "html-blob", "img"}
+             "ul", "ol", "li", "html-blob"}
     # Each nested list indents its text; deep nesting would push it off-screen.
     MAX_LIST_DEPTH = 3
-    _ATTRS = {"a": {"href", "target", "rel"}, "img": {"src", "alt", "width", "height"}}
+    _ATTRS = {"a": {"href", "target", "rel"}}
+    # A run without an ordinary space (e.g. &nbsp; chains) does not wrap and could push a
+    # link past the right edge; real conference URLs are far shorter.
+    MAX_RUN = 300
     # Letters and digits that always draw a glyph (no fillers such as U+3164 or U+2800).
     _VISIBLE = re.compile(r"[A-Za-z0-9\u0400-\u045f]")
 
@@ -348,6 +351,7 @@ class _DescriptionLinks(HTMLParser):
         # tag or together with an outer element: these counts never fall below its depth.
         self.lists = {"ul": 0, "ol": 0}
         self.anchor = None       # href of an open <a> awaiting visible text
+        self.run = 0             # length of the current run without an ASCII space
         self.links = []
 
     def handle_starttag(self, tag, attrs):
@@ -384,6 +388,11 @@ class _DescriptionLinks(HTMLParser):
         self.rejected = True
 
     def handle_data(self, data):
+        for char in data:
+            self.run = 0 if char in " \t\n\r\f" else self.run + 1
+            if self.run > self.MAX_RUN:
+                self.rejected = True
+                return
         if self.anchor is not None and self._VISIBLE.search(data):
             self.links.append(self.anchor)
             self.anchor = None

@@ -340,6 +340,8 @@ class _DescriptionLinks(HTMLParser):
     # A run without an ordinary space (e.g. &nbsp; chains) does not wrap and could push a
     # link past the right edge; real conference URLs are far shorter.
     MAX_RUN = 300
+    _SPACE = " \t\n\r\f"
+    _BLOCK = {"br", "p", "div", "li", "ul", "ol", "html-blob"}
     # Letters and digits that always draw a glyph (no fillers such as U+3164 or U+2800).
     _VISIBLE = re.compile(r"[A-Za-z0-9\u0400-\u045f]")
 
@@ -363,9 +365,14 @@ class _DescriptionLinks(HTMLParser):
             self.lists[tag] += 1
             if sum(self.lists.values()) > self.MAX_LIST_DEPTH:
                 self.rejected = True
+        if tag in self._BLOCK:
+            self.run = 0                         # a block boundary always starts a new line
         if tag == "a":
             href = next((value for name, value in attrs if name == "href"), None)  # first wins
-            self.anchor = href.strip() if isinstance(href, str) else None
+            # Only a link that starts where a line can wrap (after an ordinary space, at
+            # the start or at a block boundary) is guaranteed to begin at a line's left
+            # edge, so no preceding text of any width can push it off-screen.
+            self.anchor = href.strip() if isinstance(href, str) and self.run == 0 else None
 
     def handle_startendtag(self, tag, attrs):
         self.handle_starttag(tag, attrs)
@@ -377,6 +384,8 @@ class _DescriptionLinks(HTMLParser):
             self.anchor = None
         elif tag in self.lists and self.lists[tag]:
             self.lists[tag] -= 1
+        if tag in self._BLOCK:
+            self.run = 0
 
     def handle_decl(self, decl):
         self.rejected = True
@@ -388,15 +397,18 @@ class _DescriptionLinks(HTMLParser):
         self.rejected = True
 
     def handle_data(self, data):
+        starts_line = self.run == 0
         for char in data:
-            self.run = 0 if char in " \t\n\r\f" else self.run + 1
+            self.run = 0 if char in self._SPACE else self.run + 1
             if self.run > self.MAX_RUN:
                 self.rejected = True
                 return
         if self.anchor is not None and self._VISIBLE.search(data):
             self.links.append(self.anchor)
             self.anchor = None
-        self.links.extend(re.findall(r'https://[^\s<>"\']+', data))
+        # A bare URL counts only where a line can wrap right before it (see handle_starttag).
+        self.links.extend(match.group() for match in re.finditer(r'https://[^\s<>"\']+', data)
+                          if (data[match.start() - 1] in self._SPACE if match.start() else starts_line))
 
     # CPython's HTMLParser is quadratic on many unterminated tags (CVE-2025-6069, fixed
     # only in recent patch releases). Real descriptions have far fewer tags; above the

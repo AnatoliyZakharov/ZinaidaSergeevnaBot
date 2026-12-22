@@ -463,6 +463,10 @@ class CalendarHiddenMarkupTest(unittest.TestCase):
             "&nbsp;" * 1000 + '<a href="https://telemost.yandex.ru/j/171">Join</a>',
             '<img src="x" width="1" height="1000000"><br><a href="https://telemost.yandex.ru/j/172">Join</a>',
             "x" * 400 + " https://telemost.yandex.ru/j/173",
+            "W" * 290 + '<a href="https://telemost.yandex.ru/j/174">Join</a>',
+            "W" * 290 + "https://telemost.yandex.ru/j/175",
+            "\ufdfd" * 20 + "<b>https://telemost.yandex.ru/j/176</b>",
+            "&nbsp;" * 290 + '<a href="https://telemost.yandex.ru/j/177">Join</a>',
             '<html-blob>Повестка<!-- https://telemost.yandex.ru/j/164</html-blob>',
             '<a href="https://telemost.yandex.ru/j/165"><!--x</a>',
             '</ https://telemost.yandex.ru/j/166',
@@ -504,6 +508,12 @@ class CalendarHiddenMarkupTest(unittest.TestCase):
         # Markup past the length limit is never cut off: the description is skipped whole.
         self.assertIsNone(self.join_url('https://telemost.yandex.ru/j/18 ' + "x " * 16384
                                         + "<style>a{display:none}</style>"))
+        # A link starting a line or after an ordinary space counts.
+        for markup in ("Ссылка: https://telemost.yandex.ru/j/21", "Ссылка:<br>https://telemost.yandex.ru/j/21",
+                       'Ссылка: <a href="https://telemost.yandex.ru/j/21">Войти</a>',
+                       '<p>Ссылка</p><a href="https://telemost.yandex.ru/j/21">Войти</a>'):
+            with self.subTest(line_start=markup):
+                self.assertEqual(self.join_url(markup), "https://telemost.yandex.ru/j/21")
         self.assertEqual(self.join_url("<ul><li>a<ul><li>b<ul><li>https://telemost.yandex.ru/j/20"
                                        "</li></ul></li></ul></li></ul><ul><li>c</li></ul>"),
                          "https://telemost.yandex.ru/j/20")
@@ -564,8 +574,10 @@ class CalendarHiddenMarkupTest(unittest.TestCase):
                          "https://telemost.yandex.ru/j/1")
         self.assertEqual(self.join_url('<a href="https://telemost.yandex.ru/j/2">войти</a>'),
                          "https://telemost.yandex.ru/j/2")
-        self.assertEqual(self.join_url("ссылка&nbsp;https://telemost.yandex.ru/j/3"),
+        self.assertEqual(self.join_url("ссылка https://telemost.yandex.ru/j/3"),
                          "https://telemost.yandex.ru/j/3")
+        # No wrap opportunity before the link (&nbsp;): its position is not guaranteed.
+        self.assertIsNone(self.join_url("ссылка&nbsp;https://telemost.yandex.ru/j/3"))
 
 
 class IntegrationsHardeningTest(unittest.IsolatedAsyncioTestCase):

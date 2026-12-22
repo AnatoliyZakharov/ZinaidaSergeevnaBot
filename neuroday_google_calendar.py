@@ -379,7 +379,7 @@ class _DescriptionLinks(HTMLParser):
                 # An explicit alphabet: isalnum() admits letters drawn like ":" "." "/"
                 # (U+02D0, U+A4F8, U+141F...). Whatever follows must not run on from a
                 # shown caption: "<a>https</a>://…" or "<a href=U>U</a>23".
-                self.caption_end = bool(caption)
+                self.caption_end = self.caption_end or bool(caption)  # an empty <a> keeps it
             else:
                 self.rejected = True             # shows something other than where it leads
         self.in_anchor, self.caption = False, []
@@ -506,12 +506,18 @@ class _DescriptionLinks(HTMLParser):
     # ignores quotes, a browser does not) is rejected as well.
     _NOT_EDITOR_MARKUP = re.compile(r"<[!?]|</(?![A-Za-z])|</[A-Za-z][A-Za-z0-9-]*[^A-Za-z0-9>-]")
 
+    _CHARREF = re.compile(r"&#[xX]?[0-9A-Fa-f]{1,8};?")
+
     @classmethod
     def extract(cls, value):
         # The whole description is checked or nothing is taken: never truncate before the
         # allowlist check (markup past a cut could hide an earlier link).
         if (len(value) > cls.MAX_LENGTH or value.count("<") > cls.MAX_TAGS
                 or cls._NOT_EDITOR_MARKUP.search(value)):
+            return []
+        # The stdlib drops numeric references to control and non-characters ("&#1;"), a
+        # browser keeps them: "…/j/1&#1;11" would yield a link nobody sees.
+        if any(not html.unescape(match.group()) for match in cls._CHARREF.finditer(value)):
             return []
         parser = cls()
         try:

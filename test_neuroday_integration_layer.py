@@ -467,6 +467,13 @@ class CalendarHiddenMarkupTest(unittest.TestCase):
             "W" * 290 + "https://telemost.yandex.ru/j/175",
             "\ufdfd" * 20 + "<b>https://telemost.yandex.ru/j/176</b>",
             "&nbsp;" * 290 + '<a href="https://telemost.yandex.ru/j/177">Join</a>',
+            "W" * 290 + '</div><a href="https://telemost.yandex.ru/j/178">Join</a>',
+            "W" * 290 + "</div>https://telemost.yandex.ru/j/179",
+            '<a href="https://telemost.yandex.ru/j/180">' + "&nbsp;" * 290 + "Join</a>",
+            "W" * 290 + "<html-blob>https://telemost.yandex.ru/j/182</html-blob>",
+            "W" * 290 + '</li><a href="https://telemost.yandex.ru/j/183">Join</a>',
+            "W" * 290 + '</ul><a href="https://telemost.yandex.ru/j/184">Join</a>',
+            "W" * 290 + '</html-blob><a href="https://telemost.yandex.ru/j/185">Join</a>',
             '<html-blob>Повестка<!-- https://telemost.yandex.ru/j/164</html-blob>',
             '<a href="https://telemost.yandex.ru/j/165"><!--x</a>',
             '</ https://telemost.yandex.ru/j/166',
@@ -511,7 +518,9 @@ class CalendarHiddenMarkupTest(unittest.TestCase):
         # A link starting a line or after an ordinary space counts.
         for markup in ("Ссылка: https://telemost.yandex.ru/j/21", "Ссылка:<br>https://telemost.yandex.ru/j/21",
                        'Ссылка: <a href="https://telemost.yandex.ru/j/21">Войти</a>',
-                       '<p>Ссылка</p><a href="https://telemost.yandex.ru/j/21">Войти</a>'):
+                       '<p>Ссылка</p><a href="https://telemost.yandex.ru/j/21">Войти</a>',
+                       "W" * 290 + '</p><a href="https://telemost.yandex.ru/j/21">Войти</a>',
+                       "W" * 290 + '<div><a href="https://telemost.yandex.ru/j/21">Войти</a></div>'):
             with self.subTest(line_start=markup):
                 self.assertEqual(self.join_url(markup), "https://telemost.yandex.ru/j/21")
         self.assertEqual(self.join_url("<ul><li>a<ul><li>b<ul><li>https://telemost.yandex.ru/j/20"

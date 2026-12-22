@@ -341,7 +341,8 @@ class _DescriptionLinks(HTMLParser):
     # link past the right edge; real conference URLs are far shorter.
     MAX_RUN = 300
     _SPACE = " \t\n\r\f"
-    _BLOCK = {"br", "p", "div", "li", "ul", "ol", "html-blob"}
+    # Start tags that always begin a new line, wherever they appear.
+    _BLOCK = {"br", "p", "div", "li", "ul", "ol"}
     # Letters and digits that always draw a glyph (no fillers such as U+3164 or U+2800).
     _VISIBLE = re.compile(r"[A-Za-z0-9\u0400-\u045f]")
 
@@ -384,7 +385,9 @@ class _DescriptionLinks(HTMLParser):
             self.anchor = None
         elif tag in self.lists and self.lists[tag]:
             self.lists[tag] -= 1
-        if tag in self._BLOCK:
+        # A browser ignores a stray </div>, </li>, </ul> or </ol>, so those never reset
+        # the run; </p> (a stray one becomes an empty <p>) and </br> always break the line.
+        if tag in ("p", "br"):
             self.run = 0
 
     def handle_decl(self, decl):
@@ -399,13 +402,16 @@ class _DescriptionLinks(HTMLParser):
     def handle_data(self, data):
         starts_line = self.run == 0
         for char in data:
+            if self.anchor is not None and self._VISIBLE.match(char):
+                # The anchor's first visible letter must itself start where a line can wrap;
+                # otherwise padding inside the anchor could push its caption off-screen.
+                if self.run == 0:
+                    self.links.append(self.anchor)
+                self.anchor = None
             self.run = 0 if char in self._SPACE else self.run + 1
             if self.run > self.MAX_RUN:
                 self.rejected = True
                 return
-        if self.anchor is not None and self._VISIBLE.search(data):
-            self.links.append(self.anchor)
-            self.anchor = None
         # A bare URL counts only where a line can wrap right before it (see handle_starttag).
         self.links.extend(match.group() for match in re.finditer(r'https://[^\s<>"\']+', data)
                           if (data[match.start() - 1] in self._SPACE if match.start() else starts_line))

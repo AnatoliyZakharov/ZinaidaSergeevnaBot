@@ -330,8 +330,15 @@ class _DescriptionLinks(HTMLParser):
     _HIDDEN_TAGS = {"script", "style", "template", "noscript", "head", "title"}
     _VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta",
              "param", "source", "track", "wbr"}
-    _HIDDEN_STYLE = re.compile(r"display\s*:\s*none|visibility\s*:\s*hidden|font-size\s*:\s*0",
-                               re.IGNORECASE)
+    _HIDDEN_STYLE = re.compile(
+        r"(?:^|;)(?:display:none|visibility:hidden|font-size:0+(?:\.0+)?(?:[a-z%]+)?)(?:!important)?(?:;|$)")
+
+    @classmethod
+    def _style_hides(cls, style):
+        # Normalise CSS: drop comments and all whitespace, lower-case, then match whole
+        # declarations so "font-size:0.9em" stays visible and "display:/**/none" hides.
+        compact = re.sub(r"\s+", "", re.sub(r"/\*.*?(?:\*/|$)", "", style, flags=re.DOTALL)).lower()
+        return bool(cls._HIDDEN_STYLE.search(compact))
 
     def __init__(self):
         super().__init__(convert_charrefs=True)
@@ -343,9 +350,11 @@ class _DescriptionLinks(HTMLParser):
 
     def handle_starttag(self, tag, attrs):
         values = dict(attrs)
+        # Valueless attributes (<span aria-hidden>) arrive as None.
         hides = (tag in self._HIDDEN_TAGS or "hidden" in values
-                 or values.get("aria-hidden", "").strip().lower() == "true"
-                 or bool(self._HIDDEN_STYLE.search(values.get("style") or "")))
+                 or ("aria-hidden" in values
+                     and (values["aria-hidden"] or "").strip().lower() != "false")
+                 or self._style_hides(values.get("style") or ""))
         if tag == "a" and not hides and not self._hidden():
             href = values.get("href")
             if isinstance(href, str):
@@ -378,8 +387,13 @@ class _DescriptionLinks(HTMLParser):
         if value.count("<") > cls.MAX_TAGS:
             return []
         parser = cls()
-        parser.feed(value)
-        parser.close()
+        try:
+            parser.feed(value)
+            parser.close()
+        except Exception:
+            # The stdlib parser can raise on hostile markup (e.g. "<![x") with the input
+            # quoted in the message. Fail closed and never let that text escape.
+            return []
         return parser.links
 
 

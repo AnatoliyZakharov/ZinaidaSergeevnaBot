@@ -141,8 +141,13 @@ class CalendarDescription(HTMLParser):
                 # Linear fallback: drop markup, keep text, take no links from attributes.
                 parser.parts.append(html.unescape(re.sub(r"<[^<>]*>?", " ", value)))
             else:
-                parser.feed(value)
-                parser.close()
+                try:
+                    parser.feed(value)
+                    parser.close()
+                except Exception:
+                    # Hostile markup can crash the stdlib parser with input in the message.
+                    parser = cls()
+                    parser.parts.append(html.unescape(re.sub(r"<[^<>]*>?", " ", value)))
         text = "".join(parser.parts).strip()
         visible_urls = set(re.findall(r'https://[^\s<>"\']+', text))
         missing = [link for link in dict.fromkeys(parser.links) if link not in visible_urls]
@@ -573,7 +578,7 @@ class Integrations:
             for account in accounts:
                 try:
                     await self.sync_google_calendar(account, None)
-                except Rejected:
+                except Exception:  # one account or hostile payload must not stop the loop
                     # Preserve the last successful snapshot on transient errors.
                     continue
             await asyncio.sleep(60)
@@ -712,7 +717,7 @@ class Integrations:
             for account in accounts:
                 try:
                     await self.sync_google_tasks(account)
-                except Rejected:
+                except Exception:  # one account or hostile payload must not stop the loop
                     # Do not log account identifiers, credentials or provider data.
                     continue
             await asyncio.sleep(60)

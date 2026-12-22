@@ -275,28 +275,13 @@ class GoogleTasksManualStatusTest(_WorkspaceCase):
         result = self.page(complete=True, deleted=True, updated="2026-12-03T10:00:00Z")
         self.assertEqual((result["cancelled"], self.row()["status"]), (0, ST_IN_WORK))
 
-    def test_confirmed_status_write_clears_the_manual_marker(self):
+    def test_task_restored_in_google_after_deletion_follows_google_again(self):
+        # QA MINOR on c01f7c4: cancel_task must reset the marker set by its own UPDATE.
         self.page()
-        self.mark_done()
-        with self.workspace.connect() as db:
-            self.assertEqual(db.execute("SELECT manual_status FROM web_google_task_source").fetchone()[0], 1)
-        with self.workspace.connect(write=True) as db:   # what a confirmed write-back projection does
-            neuroday_google_tasks.apply_task(
-                db, 1, neuroday_google_tasks.task_source(db, 1, self.source_key())["external_id"],
-                self.values(status=ST_DONE), neuroday_google_tasks.task_source(db, 1, self.source_key()),
-                overridden=("status",))
-            self.assertEqual(db.execute("SELECT manual_status FROM web_google_task_source").fetchone()[0], 0)
-
-    def source_key(self):
-        with self.workspace.connect() as db:
-            return db.execute("SELECT external_id FROM web_google_task_source").fetchone()[0]
-
-    def values(self, **changes):
-        with self.workspace.connect() as db:
-            row = dict(db.execute("SELECT * FROM web_google_task_source").fetchone())
-        row.update(changes, updated="2026-12-05T10:00:00Z")
-        return (row["list_id"], row["provider_id"], row["parent_id"], row["position"], row["email_link"],
-                row["updated"], row["title"], row["due"], row["status"])
+        self.page(complete=True, deleted=True, updated="2026-12-02T10:00:00Z")
+        self.assertEqual(self.row()["status"], ST_CANCELLED)
+        self.page(updated="2026-12-03T10:00:00Z")
+        self.assertEqual(self.row()["status"], ST_IN_WORK)
 
     def test_manual_status_survives_remote_temporarily_matching_value(self):
         self.page()
@@ -311,6 +296,42 @@ class GoogleTasksManualStatusTest(_WorkspaceCase):
         self.assertEqual(self.row()["status"], ST_DONE)
         self.page(status="needsAction", updated="2026-12-03T10:00:00Z")
         self.assertEqual(self.row()["status"], ST_IN_WORK)
+
+
+class GoogleTasksConfirmedWriteTest(unittest.IsolatedAsyncioTestCase):
+    """Codex MINOR on c01f7c4: the marker is cleared by the real receipt path, not a direct call."""
+
+    def setUp(self):
+        from test_neuroday_tasks_sync import FixtureWriter
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.workspace = Workspace(Path(directory.name) / "workspace.sqlite")
+        self.workspace.initialize()
+        flow.prepare(self.workspace)
+        neuroday_google_tasks.prepare(self.workspace)
+        self.writer = FixtureWriter()
+        neuroday_google_tasks.project(self.workspace, 1, "verified", [{**self.writer.current, "_listId": "my-list"}],
+                                      complete=True, lists=[{"id": "my-list", "title": "Список"}])
+        self.local_id = next(iter(neuroday_google_tasks.view(self.workspace, 1, verified_subject="verified")["tasks"]))
+
+    def marker(self):
+        with self.workspace.connect() as db:
+            return db.execute("SELECT manual_status FROM web_google_task_source WHERE task=?",
+                              (self.local_id,)).fetchone()[0]
+
+    async def test_confirmed_status_write_through_mutate_clears_the_manual_marker(self):
+        from uuid import uuid4
+        from neuroday_tasks_sync import mutate
+        flow.task(self.workspace, 1, "status", {"id": self.local_id, "version": 1, "status": ST_DONE})
+        self.assertEqual(self.marker(), 1)
+        version = next(row for row in flow.snapshot(self.workspace, 1)["tasks"] if row["id"] == self.local_id)["version"]
+        await mutate(self.workspace, 1, "verified",
+                     {"action": "patch", "requestId": str(uuid4()), "id": self.local_id,
+                      "version": version, "status": ST_DONE},
+                     transport=self.writer, token="synthetic-token", allowed=True,
+                     guard=lambda db: None, conditional_supported=True)
+        self.assertEqual(self.writer.writes[0][2].get("status"), "completed")
+        self.assertEqual(self.marker(), 0)
 
 
 class MymeetMalformedProtocolTest(_WorkspaceCase):
@@ -377,6 +398,10 @@ class CalendarHiddenMarkupTest(unittest.TestCase):
             '<div style="display: none">https://telemost.yandex.ru/j/777</div>',
             '<p style="visibility:hidden"><b>https://telemost.yandex.ru/j/888</b></p>',
             '<span aria-hidden="true"><a href="https://telemost.yandex.ru/j/101">x</a></span>',
+            '<span aria-hidden>https://telemost.yandex.ru/j/103</span>',
+            '<span style="display:/**/none">https://telemost.yandex.ru/j/104</span>',
+            '<span style="DISPLAY : NONE !important">https://telemost.yandex.ru/j/105</span>',
+            '<span style="font-size: 0px">https://telemost.yandex.ru/j/106</span>',
             "<div hidden><p>unclosed https://telemost.yandex.ru/j/102",
         )
         for markup in hidden:
@@ -388,6 +413,28 @@ class CalendarHiddenMarkupTest(unittest.TestCase):
                                  "https://telemost.yandex.ru/j/999")
         self.assertEqual(self.join_url("<p>a<br>b <img src=x> https://telemost.yandex.ru/j/5</p>"),
                          "https://telemost.yandex.ru/j/5")
+        for style in ("font-size:0.9em", "font-size: 10px", "display:block", "color:none",
+                      "visibility:visible", "font-size:0.5rem"):
+            with self.subTest(visible_style=style):
+                self.assertEqual(self.join_url(f'<span style="{style}">https://telemost.yandex.ru/j/6</span>'),
+                                 "https://telemost.yandex.ru/j/6")
+
+    def test_parser_crashing_markup_fails_closed_without_leaking_text(self):
+        # Security MAJOR on c01f7c4: stdlib HTMLParser raises on "<![x" quoting the input.
+        from neuroday_integrations import CalendarDescription
+        for markup in ("<![" + SECRET + "[x", "<![x", "<!x", "<![CDATA[" + SECRET, "<!" + SECRET):
+            with self.subTest(markup=markup):
+                description = "https://telemost.yandex.ru/j/7 " + markup
+                # Never raises; a description the parser rejects yields no link (fail closed).
+                self.assertIn(self.join_url(description), (None, "https://telemost.yandex.ru/j/7"))
+                text = CalendarDescription.text(description)
+                self.assertIn("https://telemost.yandex.ru/j/7", text)
+
+    def test_crashing_markup_raises_in_stdlib_but_not_here(self):
+        from html.parser import HTMLParser
+        with self.assertRaises(Exception):
+            HTMLParser().feed("<![" + SECRET + "[x")             # the hazard being guarded
+        self.assertIsNone(self.join_url("https://telemost.yandex.ru/j/7 <![" + SECRET + "[x"))
 
     def test_pathological_markup_is_bounded_in_time(self):
         # Security MINOR on 46dd5e9: stdlib HTMLParser is quadratic on "<a <a <a ...".

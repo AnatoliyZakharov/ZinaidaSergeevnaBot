@@ -360,19 +360,19 @@ class _DescriptionLinks(HTMLParser):
 
     @classmethod
     def _style_hides(cls, style):
-        # Deliberately naive and linear: every ';' starts a candidate declaration (a real
-        # declaration always starts after a top-level ';', so none is missed; quotes,
-        # brackets and comments only add candidates). Any escape, or a comment in a
-        # property name, hides. Over-hiding is accepted, under-hiding is not.
-        if "\\" in style:
+        # Deliberately naive and linear. Any escape or comment hides. Without them a real
+        # declaration starts right after a top-level ';' (plus whitespace), so splitting on
+        # every ';' never misses one; quotes and brackets only add candidates.
+        # Over-hiding is accepted, under-hiding is not.
+        if "\\" in style or "/*" in style or "*/" in style:
             return True
         for part in style.split(";"):
             name, colon, value = part.partition(":")
             if not colon:
                 continue
             key = name.strip().lower()
-            if "/*" in key or "*/" in key:
-                return True
+            if key == "font":
+                return True                     # shorthand can set font-size:0 (font:0/0 a)
             if key not in cls._VISIBLE:
                 continue
             value = value.strip().lower()
@@ -393,12 +393,16 @@ class _DescriptionLinks(HTMLParser):
         return any(hides for _, hides in self.stack)
 
     def handle_starttag(self, tag, attrs):
-        values = dict(attrs)
-        # Valueless attributes (<span aria-hidden>) arrive as None.
+        values = {}
+        for name, value in attrs:
+            values.setdefault(name, value)      # HTML keeps the first of duplicate attributes
+        # Valueless attributes (<span aria-hidden>) arrive as None. Every duplicate of
+        # aria-hidden/style is checked as well (fail closed).
         hides = (tag in self._HIDDEN_TAGS or "hidden" in values
-                 or ("aria-hidden" in values
-                     and (values["aria-hidden"] or "").strip().lower() != "false")
-                 or self._style_hides(values.get("style") or ""))
+                 or any(name == "aria-hidden" and (value or "").strip().lower() != "false"
+                        for name, value in attrs)
+                 or any(name == "style" and self._style_hides(value or "")
+                        for name, value in attrs))
         if tag == "a" and not hides and not self._hidden():
             href = values.get("href")
             if isinstance(href, str):

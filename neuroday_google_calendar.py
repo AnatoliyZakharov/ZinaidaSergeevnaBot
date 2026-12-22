@@ -341,6 +341,10 @@ class _DescriptionLinks(HTMLParser):
     # link past the right edge; real conference URLs are far shorter.
     MAX_RUN = 300
     _SPACE = " \t\n\r\f"
+    # Bidi controls and right-to-left scripts reorder what is drawn, so "starts a line" in
+    # text order no longer means "at the left edge" (checked after entity decoding).
+    _BIDI = re.compile("[\u200e\u200f\u061c\u202a-\u202e\u2066-\u2069\u0590-\u08ff"
+                       "\ufb1d-\ufdff\ufe70-\ufeff\U00010800-\U00010fff\U0001e800-\U0001efff]")
     # Start tags that always begin a new line, wherever they appear.
     _BLOCK = {"br", "p", "div", "li", "ul", "ol"}
     # Letters and digits that always draw a glyph (no fillers such as U+3164 or U+2800).
@@ -400,6 +404,9 @@ class _DescriptionLinks(HTMLParser):
         self.rejected = True
 
     def handle_data(self, data):
+        if self._BIDI.search(data):
+            self.rejected = True                 # visual order would differ from text order
+            return
         starts_line = self.run == 0
         for char in data:
             if self.anchor is not None and self._VISIBLE.match(char):

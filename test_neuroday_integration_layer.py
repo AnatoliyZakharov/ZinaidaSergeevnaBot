@@ -434,6 +434,10 @@ class CalendarHiddenMarkupTest(unittest.TestCase):
             '<span style="display:none" style="color:red">https://telemost.yandex.ru/j/136</span>',
             '<span aria-hidden="true" aria-hidden="false">https://telemost.yandex.ru/j/137</span>',
             '<span style="font:0/0 a">https://telemost.yandex.ru/j/138</span>',
+            '<span style="display:none"/>https://telemost.yandex.ru/j/139</span>',
+            '<span style="opacity:0.5"><span style="opacity:0.5">https://telemost.yandex.ru/j/141</span></span>',
+            '<span style="font-size:0.5em">https://telemost.yandex.ru/j/142</span>',
+            '<span style="font-size:smaller">https://telemost.yandex.ru/j/143</span>',
             '<span style="font-family:\'a;display:none\'">https://telemost.yandex.ru/j/133</span>',
             "<div hidden><p>unclosed https://telemost.yandex.ru/j/102",
         )
@@ -446,9 +450,9 @@ class CalendarHiddenMarkupTest(unittest.TestCase):
                                  "https://telemost.yandex.ru/j/999")
         self.assertEqual(self.join_url("<p>a<br>b <img src=x> https://telemost.yandex.ru/j/5</p>"),
                          "https://telemost.yandex.ru/j/5")
-        for style in ("font-size:0.9em", "font-size: 10px", "display:block", "color:none",
+        for style in ("font-size:1.2em", "font-size: 10px", "display:block", "color:none",
                       "visibility:visible", "font-size:0.5rem",
-                      "font-size:small", "opacity:0.8", "opacity:80%",
+                      "font-size:small", "opacity:1", "opacity:100%", "font-size:100%",
                       "display: inline-block !important", "display:block ! important",
                       "font-family:'Segoe UI',sans-serif;font-size:0.875rem"):
             with self.subTest(visible_style=style):

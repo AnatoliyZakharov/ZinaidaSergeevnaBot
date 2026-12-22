@@ -340,7 +340,7 @@ class _DescriptionLinks(HTMLParser):
                     "table", "table-row", "table-cell", "list-item", "contents", "flow-root"} | _GLOBAL,
         "visibility": {"visible"} | _GLOBAL,
         "font-size": {"xx-small", "x-small", "small", "medium", "large", "x-large", "xx-large",
-                      "xxx-large", "smaller", "larger"} | _GLOBAL,
+                      "xxx-large", "larger"} | _GLOBAL,
         "opacity": _GLOBAL,
     }
     _NUMBER = re.compile(r"([0-9]{1,6}(?:\.[0-9]{1,6})?|\.[0-9]{1,6})(px|pt|em|rem|%|)")
@@ -352,10 +352,12 @@ class _DescriptionLinks(HTMLParser):
         if not number:
             return False
         amount, unit = float(number.group(1)), number.group(2)
+        # Nested elements compound opacity and relative sizes, so only values that cannot
+        # shrink anything count as visible: opacity 1/100%, em/% of at least 1.
         if key == "opacity":
-            return unit in ("", "%") and amount >= (10 if unit == "%" else 0.1)
+            return (unit, amount) in (("", 1.0), ("%", 100.0))
         if key == "font-size":
-            return unit != "" and amount >= {"px": 6, "pt": 5, "%": 40}.get(unit, 0.4)
+            return unit != "" and amount >= {"px": 6, "pt": 5, "rem": 0.4, "em": 1, "%": 100}[unit]
         return False
 
     @classmethod
@@ -411,9 +413,9 @@ class _DescriptionLinks(HTMLParser):
             self.stack.append((tag, hides))
 
     def handle_startendtag(self, tag, attrs):
-        if tag == "a":
-            self.handle_starttag(tag, attrs)
-            self.handle_endtag(tag)
+        # HTML ignores the slash on non-void elements: <span style="display:none"/> stays
+        # open, so treat it exactly as a start tag. Void elements close at once anyway.
+        self.handle_starttag(tag, attrs)
 
     def handle_endtag(self, tag):
         for index in range(len(self.stack) - 1, -1, -1):

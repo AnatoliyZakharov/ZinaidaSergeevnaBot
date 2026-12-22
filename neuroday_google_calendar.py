@@ -374,10 +374,12 @@ class _DescriptionLinks(HTMLParser):
     def _close_caption(self):
         if self.in_anchor:
             caption = "".join(self.caption).strip(self._SPACE)
-            if all(char.isalnum() or char in self._CAPTION_PUNCT for char in caption):
-                pass
-            elif caption == self.anchor_href:
-                self.caption_end = True          # the shown address must visibly end here
+            if caption == self.anchor_href or all(
+                    self._VISIBLE.match(char) or char in self._CAPTION_PUNCT for char in caption):
+                # An explicit alphabet: isalnum() admits letters drawn like ":" "." "/"
+                # (U+02D0, U+A4F8, U+141F...). Whatever follows must not run on from a
+                # shown caption: "<a>https</a>://…" or "<a href=U>U</a>23".
+                self.caption_end = bool(caption)
             else:
                 self.rejected = True             # shows something other than where it leads
         self.in_anchor, self.caption = False, []
@@ -409,7 +411,10 @@ class _DescriptionLinks(HTMLParser):
             # Only a link that starts where a line can wrap (after an ordinary space, at
             # the start or at a block boundary) is guaranteed to begin at a line's left
             # edge, so no preceding text of any width can push it off-screen.
-            self.anchor = href if isinstance(href, str) and self.run == 0 else None
+            # Character references in attributes decode differently in the stdlib and a
+            # browser (e.g. "&#1;" vanishes here, the browser keeps it): take no such href.
+            raw = self.get_starttag_text() or "&"
+            self.anchor = href if isinstance(href, str) and self.run == 0 and "&" not in raw else None
 
     def handle_startendtag(self, tag, attrs):
         self.handle_starttag(tag, attrs)

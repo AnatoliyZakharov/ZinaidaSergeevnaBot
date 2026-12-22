@@ -5,6 +5,7 @@ from html.parser import HTMLParser
 import base64
 from datetime import datetime, timezone
 import hashlib
+import html
 import os
 import re
 import secrets
@@ -77,7 +78,7 @@ class GoogleTransport:
                 async with client.request("POST" if fields is not None else "GET", url,
                                           allow_redirects=False, **options) as response:
                     if response.status == 403 and token:
-                        body = await response.json()
+                        body = await _bounded_json(response)
                         error = body.get("error") if isinstance(body, dict) else None
                         errors = error.get("errors", []) if isinstance(error, dict) else []
                         if isinstance(errors, list) and any(
@@ -88,19 +89,24 @@ class GoogleTransport:
                     if response.status == 401 and token:
                         raise Rejected(409, "Google отклонил доступ. Подключите сервис повторно.")
                     if response.status == 400 and fields and fields.get("grant_type") == "refresh_token":
-                        body = await response.json()
+                        body = await _bounded_json(response)
                         if isinstance(body, dict) and body.get("error") == "invalid_grant":
                             raise Rejected(409, "Google отозвал доступ. Подключите сервис повторно.")
                     if response.status == 200:
-                        body = bytearray()
-                        async for chunk in response.content.iter_chunked(65536):
-                            body.extend(chunk)
-                            if len(body) > MAX_RESPONSE_BYTES:
-                                raise ValueError
-                        return json.loads(body)
+                        return await _bounded_json(response)
         except (ClientError, TimeoutError, ValueError, RecursionError):
             pass
         raise Rejected(502, "Google временно недоступен.")
+
+
+async def _bounded_json(response):
+    """Read a provider JSON body of any status with the same size cap."""
+    body = bytearray()
+    async for chunk in response.content.iter_chunked(65536):
+        body.extend(chunk)
+        if len(body) > MAX_RESPONSE_BYTES:
+            raise ValueError
+    return json.loads(body)
 
 
 class CalendarDescription(HTMLParser):
@@ -124,12 +130,19 @@ class CalendarDescription(HTMLParser):
     def handle_data(self, data):
         self.parts.append(data)
 
+    MAX_TAGS = 1000  # see neuroday_google_calendar._DescriptionLinks: quadratic stdlib parser
+
     @classmethod
     def text(cls, value):
         parser = cls()
         if isinstance(value, str):
-            parser.feed(value[:16384])
-            parser.close()
+            value = value[:16384]
+            if value.count("<") > cls.MAX_TAGS:
+                # Linear fallback: drop markup, keep text, take no links from attributes.
+                parser.parts.append(html.unescape(re.sub(r"<[^<>]*>?", " ", value)))
+            else:
+                parser.feed(value)
+                parser.close()
         text = "".join(parser.parts).strip()
         visible_urls = set(re.findall(r'https://[^\s<>"\']+', text))
         missing = [link for link in dict.fromkeys(parser.links) if link not in visible_urls]

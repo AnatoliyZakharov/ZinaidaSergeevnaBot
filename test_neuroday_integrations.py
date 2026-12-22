@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import hashlib
+import json
 import os
 from pathlib import Path
 import tempfile
@@ -255,9 +256,13 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
         response = MagicMock()
         response.status = 403
         marker = "synthetic-sensitive-provider-message"
-        response.json = AsyncMock(return_value={
-            "error": {"message": marker, "errors": [{"reason": "rateLimitExceeded"}]},
-        })
+        body = {"error": {"message": marker, "errors": [{"reason": "rateLimitExceeded"}]}}
+
+        def chunks(size):  # the transport streams provider bodies with a size cap
+            async def stream():
+                yield json.dumps(body).encode()
+            return stream()
+        response.content.iter_chunked = chunks
         request = MagicMock()
         request.__aenter__.return_value = response
         client = MagicMock()
@@ -271,9 +276,7 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn(marker, str(error.exception))
             self.assertFalse(client.request.call_args.kwargs["allow_redirects"])
 
-            response.json.return_value = {
-                "error": {"message": marker, "errors": [{"reason": "insufficientPermissions"}]},
-            }
+            body = {"error": {"message": marker, "errors": [{"reason": "insufficientPermissions"}]}}
             with self.assertRaises(Rejected) as error:
                 await transport.check_access(GOOGLE[PROVIDER][1], "synthetic-access")
             self.assertEqual(error.exception.status, 409)

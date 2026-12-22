@@ -264,6 +264,40 @@ class GoogleTasksManualStatusTest(_WorkspaceCase):
         self.assertEqual(self.page(complete=True, deleted=True, updated="2026-12-02T10:00:00Z")["cancelled"], 1)
         self.assertEqual(self.row()["status"], ST_CANCELLED)
 
+    def test_two_manual_changes_before_sync_keep_the_last_choice(self):
+        # Codex MAJOR on 46dd5e9: done -> back to work before any sync is still a manual choice.
+        self.page()
+        self.mark_done()
+        task = self.row()
+        flow.task(self.workspace, 1, "status", {"id": task["id"], "version": task["version"], "status": ST_IN_WORK})
+        self.page(status="completed", updated="2026-12-02T10:00:00Z")
+        self.assertEqual(self.row()["status"], ST_IN_WORK)
+        result = self.page(complete=True, deleted=True, updated="2026-12-03T10:00:00Z")
+        self.assertEqual((result["cancelled"], self.row()["status"]), (0, ST_IN_WORK))
+
+    def test_confirmed_status_write_clears_the_manual_marker(self):
+        self.page()
+        self.mark_done()
+        with self.workspace.connect() as db:
+            self.assertEqual(db.execute("SELECT manual_status FROM web_google_task_source").fetchone()[0], 1)
+        with self.workspace.connect(write=True) as db:   # what a confirmed write-back projection does
+            neuroday_google_tasks.apply_task(
+                db, 1, neuroday_google_tasks.task_source(db, 1, self.source_key())["external_id"],
+                self.values(status=ST_DONE), neuroday_google_tasks.task_source(db, 1, self.source_key()),
+                overridden=("status",))
+            self.assertEqual(db.execute("SELECT manual_status FROM web_google_task_source").fetchone()[0], 0)
+
+    def source_key(self):
+        with self.workspace.connect() as db:
+            return db.execute("SELECT external_id FROM web_google_task_source").fetchone()[0]
+
+    def values(self, **changes):
+        with self.workspace.connect() as db:
+            row = dict(db.execute("SELECT * FROM web_google_task_source").fetchone())
+        row.update(changes, updated="2026-12-05T10:00:00Z")
+        return (row["list_id"], row["provider_id"], row["parent_id"], row["position"], row["email_link"],
+                row["updated"], row["title"], row["due"], row["status"])
+
     def test_manual_status_survives_remote_temporarily_matching_value(self):
         self.page()
         self.mark_done()
@@ -339,12 +373,32 @@ class CalendarHiddenMarkupTest(unittest.TestCase):
             "<style>a{background:url(https://telemost.yandex.ru/j/333)}</style>",
             '<img alt="https://telemost.yandex.ru/j/444" src="x">',
             '<span data-u="https://telemost.yandex.ru/j/555"></span>',
+            "<span hidden>https://telemost.yandex.ru/j/666</span>",
+            '<div style="display: none">https://telemost.yandex.ru/j/777</div>',
+            '<p style="visibility:hidden"><b>https://telemost.yandex.ru/j/888</b></p>',
+            '<span aria-hidden="true"><a href="https://telemost.yandex.ru/j/101">x</a></span>',
+            "<div hidden><p>unclosed https://telemost.yandex.ru/j/102",
         )
         for markup in hidden:
             with self.subTest(markup=markup):
                 self.assertIsNone(self.join_url("Описание " + markup))
-        self.assertEqual(self.join_url(hidden[1] + " Ссылка: https://telemost.yandex.ru/j/999"),
-                         "https://telemost.yandex.ru/j/999")
+        for markup in hidden[:-1]:
+            with self.subTest(before_visible=markup):
+                self.assertEqual(self.join_url(markup + " Ссылка: https://telemost.yandex.ru/j/999"),
+                                 "https://telemost.yandex.ru/j/999")
+        self.assertEqual(self.join_url("<p>a<br>b <img src=x> https://telemost.yandex.ru/j/5</p>"),
+                         "https://telemost.yandex.ru/j/5")
+
+    def test_pathological_markup_is_bounded_in_time(self):
+        # Security MINOR on 46dd5e9: stdlib HTMLParser is quadratic on "<a <a <a ...".
+        import time
+        from neuroday_integrations import CalendarDescription
+        attack = "<a " * 10000
+        started = time.monotonic()
+        self.assertIsNone(self.join_url(attack + " https://telemost.yandex.ru/j/1"))
+        CalendarDescription.text(attack)
+        self.assertLess(time.monotonic() - started, 1.0)
+        self.assertIn("текст", CalendarDescription.text("<b>" * 1500 + "текст"))
 
     def test_visible_text_and_anchor_href_are_used(self):
         self.assertEqual(self.join_url("Подключайтесь https://telemost.yandex.ru/j/1"),
@@ -630,8 +684,10 @@ class ProductionBotIsolationTest(unittest.TestCase):
     def test_dockerfile_copies_only_an_explicit_list_of_bot_files(self):
         # Codex MINOR on 2a95362: catches "COPY . ." or globs, not just module names.
         allowed = {"requirements.txt", *self.BOT_FILES}
-        copies = [line.split()[1:-1] for line in (ROOT / "Dockerfile").read_text(encoding="utf-8").splitlines()
-                  if line.strip().upper().startswith(("COPY ", "ADD "))]
+        # split() on any whitespace: a tab after COPY must not bypass the check.
+        copies = [parts[1:-1] for parts in (line.split() for line in
+                  (ROOT / "Dockerfile").read_text(encoding="utf-8").splitlines())
+                  if parts and parts[0].upper() in ("COPY", "ADD")]
         self.assertTrue(copies)
         for sources in copies:
             for source in sources:

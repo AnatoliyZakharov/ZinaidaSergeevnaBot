@@ -321,35 +321,62 @@ def _video_url(url):
 class _DescriptionLinks(HTMLParser):
     """Conference candidates only from what a reader sees: visible text and <a href>.
 
-    Comments, <script>/<style> bodies and other attributes are ignored, so hidden
-    markup cannot substitute the displayed conference link.
+    Comments, <script>/<style> bodies, elements marked ``hidden`` or styled
+    ``display:none``/``visibility:hidden``, and all other attributes are ignored, so
+    hidden markup cannot substitute the displayed conference link. An unclosed hidden
+    element hides the rest of the description (fail closed).
     """
 
-    _HIDDEN = {"script", "style", "template", "noscript", "head", "title"}
+    _HIDDEN_TAGS = {"script", "style", "template", "noscript", "head", "title"}
+    _VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta",
+             "param", "source", "track", "wbr"}
+    _HIDDEN_STYLE = re.compile(r"display\s*:\s*none|visibility\s*:\s*hidden|font-size\s*:\s*0",
+                               re.IGNORECASE)
 
     def __init__(self):
         super().__init__(convert_charrefs=True)
-        self.hidden = 0
+        self.stack = []          # (tag, hides)
         self.links = []
 
+    def _hidden(self):
+        return any(hides for _, hides in self.stack)
+
     def handle_starttag(self, tag, attrs):
-        if tag in self._HIDDEN:
-            self.hidden += 1
-        elif tag == "a" and not self.hidden:
-            href = dict(attrs).get("href")
+        values = dict(attrs)
+        hides = (tag in self._HIDDEN_TAGS or "hidden" in values
+                 or values.get("aria-hidden", "").strip().lower() == "true"
+                 or bool(self._HIDDEN_STYLE.search(values.get("style") or "")))
+        if tag == "a" and not hides and not self._hidden():
+            href = values.get("href")
             if isinstance(href, str):
                 self.links.append(href.strip())
+        if tag not in self._VOID:
+            self.stack.append((tag, hides))
+
+    def handle_startendtag(self, tag, attrs):
+        if tag == "a":
+            self.handle_starttag(tag, attrs)
+            self.handle_endtag(tag)
 
     def handle_endtag(self, tag):
-        if tag in self._HIDDEN and self.hidden:
-            self.hidden -= 1
+        for index in range(len(self.stack) - 1, -1, -1):
+            if self.stack[index][0] == tag:
+                del self.stack[index:]
+                return
 
     def handle_data(self, data):
-        if not self.hidden:
+        if not self._hidden():
             self.links.extend(re.findall(r'https://[^\s<>"\']+', data))
+
+    # CPython's HTMLParser is quadratic on many unterminated tags (CVE-2025-6069, fixed
+    # only in recent patch releases). Real descriptions have far fewer tags; above the
+    # limit no link is taken from the description at all (fail closed).
+    MAX_TAGS = 1000
 
     @classmethod
     def extract(cls, value):
+        if value.count("<") > cls.MAX_TAGS:
+            return []
         parser = cls()
         parser.feed(value)
         parser.close()

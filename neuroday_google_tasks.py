@@ -27,6 +27,15 @@ def prepare(workspace):
                 db.execute(f"ALTER TABLE web_google_task_source ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0")
         db.execute("""CREATE INDEX IF NOT EXISTS web_google_task_source_provider
             ON web_google_task_source(space, provider_id)""")
+        # Any local status change of an imported task is a manual choice at the moment it
+        # happens, not only when the next sync notices a difference. Sync writes below set
+        # manual_status explicitly right after their own UPDATE, overriding this marker.
+        db.execute("""CREATE TRIGGER IF NOT EXISTS web_google_task_manual_status
+            AFTER UPDATE OF status ON tasks WHEN NEW.status IS NOT OLD.status
+            BEGIN
+                UPDATE web_google_task_source SET manual_status = 1
+                WHERE space = NEW.space AND task = NEW.id;
+            END""")
         db.execute("""CREATE TABLE IF NOT EXISTS web_google_task_tombstone (
             space INTEGER NOT NULL REFERENCES spaces(id), external_id TEXT NOT NULL,
             updated TEXT NOT NULL, PRIMARY KEY (space, external_id))""")
@@ -558,7 +567,7 @@ def cancel_task(db, space, key, updated):
         return False
     db.execute("""UPDATE tasks SET status=?,version=version+1
         WHERE space=? AND id=? AND status<>?""", (ST_CANCELLED, space, previous["task"], ST_CANCELLED))
-    db.execute("""UPDATE web_google_task_source SET updated=?,status=?
+    db.execute("""UPDATE web_google_task_source SET updated=?,status=?,manual_status=0
         WHERE space=? AND external_id=?""", (updated, ST_CANCELLED, space, key))
     return True
 

@@ -442,6 +442,13 @@ class CalendarHiddenMarkupTest(unittest.TestCase):
             '<dialog>https://telemost.yandex.ru/j/145</dialog>',
             '<details><summary>x</summary>https://telemost.yandex.ru/j/146</details>',
             '<span hidden></span>https://telemost.yandex.ru/j/147',
+            '<script><!--<script></script><a href="https://telemost.yandex.ru/j/148">x</a></script>',
+            '<script></ script>https://telemost.yandex.ru/j/149</script>',
+            '<style></ style>https://telemost.yandex.ru/j/150</style>',
+            '<script/><style></style>https://telemost.yandex.ru/j/151</script>',
+            '<style/><script></script>https://telemost.yandex.ru/j/152</style>',
+            '<style>.x{display:none}</style><a class="x" href="https://telemost.yandex.ru/j/153">Войти</a>',
+            '<div style="content-visibility:hidden">https://telemost.yandex.ru/j/154</div>',
             '<span style="font-family:\'a;display:none\'">https://telemost.yandex.ru/j/133</span>',
             "<div hidden><p>unclosed https://telemost.yandex.ru/j/102",
         )
@@ -453,20 +460,26 @@ class CalendarHiddenMarkupTest(unittest.TestCase):
                 # Fail closed: after a hidden element nothing is taken; never the hidden link.
                 self.assertIn(self.join_url(markup + " Ссылка: https://telemost.yandex.ru/j/999"),
                               (None, "https://telemost.yandex.ru/j/999"))
-        for markup in hidden[:5]:      # comments, script/style bodies and attributes do not latch
+        for markup in (hidden[0], hidden[3], hidden[4]):   # comments and attributes do not latch
             with self.subTest(after_non_element=markup):
                 self.assertEqual(self.join_url(markup + " Ссылка: https://telemost.yandex.ru/j/999"),
                                  "https://telemost.yandex.ru/j/999")
         self.assertEqual(self.join_url("<p>a<br>b <img src=x> https://telemost.yandex.ru/j/5</p>"),
                          "https://telemost.yandex.ru/j/5")
-        for style in ("font-size:1.2em", "font-size: 10px", "display:block", "color:none",
-                      "visibility:visible", "font-size:0.5rem",
-                      "font-size:small", "opacity:1", "opacity:100%", "font-size:100%",
-                      "display: inline-block !important", "display:block ! important",
-                      "font-family:'Segoe UI',sans-serif;font-size:0.875rem"):
-            with self.subTest(visible_style=style):
-                self.assertEqual(self.join_url(f'<span style="{style}">https://telemost.yandex.ru/j/6</span>'),
-                                 "https://telemost.yandex.ru/j/6")
+        for style in ("font-size:1.2em", "display:block", "color:red", "content-visibility:hidden"):
+            with self.subTest(any_style_hides=style):
+                self.assertIsNone(self.join_url(f'<span style="{style}">https://telemost.yandex.ru/j/6</span>'))
+        self.assertEqual(self.join_url('<span style="">https://telemost.yandex.ru/j/7</span>'),
+                         "https://telemost.yandex.ru/j/7")
+        # An <a href> counts only with visible text inside it.
+        self.assertIsNone(self.join_url('<a href="https://telemost.yandex.ru/j/8"></a>'))
+        self.assertIsNone(self.join_url('<a href="https://telemost.yandex.ru/j/8"> </a>'))
+        self.assertIsNone(self.join_url('<a href="https://telemost.yandex.ru/j/8">\u200b\u00a0\u2060</a>'))
+        self.assertEqual(self.join_url('<a href="https://telemost.yandex.ru/j/9"></a>'
+                                       '<a href="https://telemost.yandex.ru/j/10">Войти</a>'),
+                         "https://telemost.yandex.ru/j/10")
+        self.assertEqual(self.join_url('<a href="https://telemost.yandex.ru/j/11"><b>Войти</b></a>'),
+                         "https://telemost.yandex.ru/j/11")
 
     def test_parser_crashing_markup_fails_closed_without_leaking_text(self):
         # Security MAJOR on c01f7c4: stdlib HTMLParser raises on "<![x" quoting the input.
@@ -479,15 +492,14 @@ class CalendarHiddenMarkupTest(unittest.TestCase):
                 text = CalendarDescription.text(description)
                 self.assertIn("https://telemost.yandex.ru/j/7", text)
 
-    def test_css_scan_is_linear(self):
+    def test_attribute_scan_is_linear(self):
         import time
-        from neuroday_google_calendar import _DescriptionLinks
         started = time.monotonic()
-        for style in ("display:a" + " " * 30000 + "b", "display:block!" + " " * 30000 + "x", "/*;" * 10000, "'" * 30000, ";display:none" * 2500, "a:" + "\\'" * 15000,
-                      "(" * 30000, "\\" * 30000, "display:" + "a," * 10000,
-                      "display:" + "a" * 30000 + "!", "font-size:" + "1" * 30000 + "x",
-                      "opacity:" + "1" * 30000 + "x", "font-size:calc(" + "(" * 30000):
-            _DescriptionLinks._style_hides(style)
+        for markup in ('<span style="' + "/*;" * 10000 + '">x</span>',
+                       '<span ' + 'style="a" ' * 900 + '>x</span>',
+                       '<a href="https://telemost.yandex.ru/j/1">' + "<b>" * 990 + "x",
+                       '<span/>a' * 990):
+            self.join_url(markup)
         self.assertLess(time.monotonic() - started, 1.0)
 
     def test_injected_parser_failure_is_contained_in_both_parsers(self):

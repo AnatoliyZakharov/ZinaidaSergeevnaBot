@@ -13,6 +13,7 @@ import secrets
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from html.parser import HTMLParser
+import unicodedata
 from threading import RLock
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -321,123 +322,64 @@ def _video_url(url):
 class _DescriptionLinks(HTMLParser):
     """Conference candidates only from what a reader sees: visible text and <a href>.
 
-    Comments, <script>/<style> bodies, elements marked ``hidden`` or styled
-    ``display:none``/``visibility:hidden`` (fail closed, see _VISIBLE), and all other attributes are ignored, so
-    hidden markup cannot substitute the displayed conference link.
-
-    Fail closed: the HTML tree-building algorithm (implied end tags, adoption agency) is
-    not emulated. Once any hidden element starts, the rest of the description counts as
-    hidden, whatever closing tags follow.
+    Fail closed, without emulating CSS or the HTML tree-building algorithm: an element
+    is hidden if it is one a browser does not render by default (script, style, dialog,
+    ...), carries ``hidden`` or ``aria-hidden`` (anything but "false"), or has any
+    non-empty ``style`` attribute. Once a hidden element starts, the rest of the
+    description counts as hidden, whatever closing tags follow. Comments and all other
+    attributes are ignored. An <a href> counts only once visible text appears inside it.
+    A visible link may then be missed (it stays in the description for the reader); a
+    hidden one can never substitute the displayed conference link.
     """
 
-    _RAW_TEXT = {"script", "style"}
-    # Elements whose content a browser does not render by default.
     _HIDDEN_TAGS = {"script", "style", "template", "noscript", "head", "title", "dialog",
                     "details", "select", "datalist", "iframe", "object", "audio", "video",
                     "canvas", "noembed", "noframes", "textarea", "frameset", "math", "svg"}
-    _VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta",
-             "param", "source", "track", "wbr"}
-    # Fail closed: an element counts as hidden unless every declaration of a property that
-    # can hide it carries a value from this strict list of plainly visible values. The CSS
-    # cascade is not emulated, so "display:none;display:block" is treated as hidden too (a
-    # visible link is then merely not picked up; a hidden one can never be).
-    _GLOBAL = {"inherit", "initial", "unset", "revert", "revert-layer"}
-    _VISIBLE = {
-        "display": {"block", "inline", "inline-block", "flex", "inline-flex", "grid", "inline-grid",
-                    "table", "table-row", "table-cell", "list-item", "contents", "flow-root"} | _GLOBAL,
-        "visibility": {"visible"} | _GLOBAL,
-        "font-size": {"xx-small", "x-small", "small", "medium", "large", "x-large", "xx-large",
-                      "xxx-large", "larger"} | _GLOBAL,
-        "opacity": _GLOBAL,
-    }
-    _NUMBER = re.compile(r"([0-9]{1,6}(?:\.[0-9]{1,6})?|\.[0-9]{1,6})(px|pt|em|rem|%|)")
-    @classmethod
-    def _visible_value(cls, key, value):
-        if value in cls._VISIBLE[key]:
-            return True
-        number = cls._NUMBER.fullmatch(value)
-        if not number:
-            return False
-        amount, unit = float(number.group(1)), number.group(2)
-        # Nested elements compound opacity and relative sizes, so only values that cannot
-        # shrink anything count as visible: opacity 1/100%, em/% of at least 1.
-        if key == "opacity":
-            return (unit, amount) in (("", 1.0), ("%", 100.0))
-        if key == "font-size":
-            return unit != "" and amount >= {"px": 6, "pt": 5, "rem": 0.4, "em": 1, "%": 100}[unit]
-        return False
-
-    @classmethod
-    def _style_hides(cls, style):
-        # Deliberately naive and linear. Any escape or comment hides. Without them a real
-        # declaration starts right after a top-level ';' (plus whitespace), so splitting on
-        # every ';' never misses one; quotes and brackets only add candidates.
-        # Over-hiding is accepted, under-hiding is not.
-        if "\\" in style or "/*" in style or "*/" in style:
-            return True
-        for part in style.split(";"):
-            name, colon, value = part.partition(":")
-            if not colon:
-                continue
-            key = name.strip().lower()
-            if key == "font":
-                return True                     # shorthand can set font-size:0 (font:0/0 a)
-            if key not in cls._VISIBLE:
-                continue
-            value = value.strip().lower()
-            if value.endswith("important"):
-                head = value[:-len("important")].rstrip()
-                if head.endswith("!"):
-                    value = head[:-1].rstrip()
-            if not cls._visible_value(key, value):
-                return True
-        return False
 
     def __init__(self):
         super().__init__(convert_charrefs=True)
         self.hidden = False      # latched: never cleared once a hidden element starts
-        self.raw = None          # inside <script>/<style>: raw text up to the exact end tag
+        self.anchor = None       # href of an open <a> awaiting visible text
         self.links = []
 
-    def _hidden(self):
-        return self.hidden or self.raw is not None
-
     def handle_starttag(self, tag, attrs):
+        if self.hidden:
+            return
         values = {}
         for name, value in attrs:
             values.setdefault(name, value)      # HTML keeps the first of duplicate attributes
-        # Valueless attributes (<span aria-hidden>) arrive as None. Every duplicate of
-        # aria-hidden/style is checked as well (fail closed).
-        hides = ("hidden" in values
-                 or any(name == "aria-hidden" and (value or "").strip().lower() != "false"
-                        for name, value in attrs)
-                 or any(name == "style" and self._style_hides(value or "")
-                        for name, value in attrs))
-        if tag in self._RAW_TEXT:
-            # The stdlib parser treats these bodies as raw text up to the exact end tag, as a
-            # browser does, so their end can be trusted: hidden while open, no latch.
-            self.raw = tag
-        elif tag in self._HIDDEN_TAGS:
-            hides = True
-        if hides:
+        # Valueless attributes (<span aria-hidden>) arrive as None; every duplicate counts.
+        if (tag in self._HIDDEN_TAGS or "hidden" in values
+                or any(name == "aria-hidden" and (value or "").strip().lower() != "false"
+                       for name, value in attrs)
+                or any(name == "style" and (value or "").strip() for name, value in attrs)):
             self.hidden = True
-        if tag == "a" and not self._hidden():
+            self.anchor = None
+            return
+        if tag == "a":
             href = values.get("href")
-            if isinstance(href, str):
-                self.links.append(href.strip())
+            self.anchor = href.strip() if isinstance(href, str) else None
 
     def handle_startendtag(self, tag, attrs):
-        # HTML ignores the slash on non-void elements: <span style="display:none"/> stays
-        # open, so treat it exactly as a start tag. Void elements close at once anyway.
+        # HTML ignores the slash on non-void elements: <span style="x"/> stays open.
         self.handle_starttag(tag, attrs)
 
     def handle_endtag(self, tag):
-        if tag == self.raw:
-            self.raw = None
+        if tag == "a":
+            self.anchor = None
+
+    @staticmethod
+    def _visible_char(ch):
+        # Zero-width and other format characters (Cf), separators and controls draw nothing.
+        return ch.isprintable() and not ch.isspace() and unicodedata.category(ch) not in ("Cf", "Mn", "Me")
 
     def handle_data(self, data):
-        if not self._hidden():
-            self.links.extend(re.findall(r'https://[^\s<>"\']+', data))
+        if self.hidden or not any(self._visible_char(ch) for ch in data):
+            return
+        if self.anchor is not None:
+            self.links.append(self.anchor)
+            self.anchor = None
+        self.links.extend(re.findall(r'https://[^\s<>"\']+', data))
 
     # CPython's HTMLParser is quadratic on many unterminated tags (CVE-2025-6069, fixed
     # only in recent patch releases). Real descriptions have far fewer tags; above the

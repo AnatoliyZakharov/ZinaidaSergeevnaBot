@@ -361,11 +361,30 @@ class _DescriptionLinks(HTMLParser):
         self.run = 0             # length of the current run without a wrap opportunity
         self.last = None         # last non-space character since the last line start
         self.in_anchor = False   # inside <a>: its caption text is never a link of its own
-        self.anchor_href = None  # href of the open <a>, to compare with a URL in its caption
+        self.anchor_href = None  # href of the open <a>, to compare with its caption
+        self.caption = []        # text fragments of the open <a>
+        self.caption_end = False # an address caption just closed: text may not run on
         self.tail = None         # bare URL ending a text fragment, awaiting what follows
         self.links = []
 
+    # A caption is either the href itself or plain words: no character that could make it
+    # read as an address (".", "/", ":", look-alikes, invisible format characters).
+    _CAPTION_PUNCT = " \t\n\r\f-\u2013\u2014!?()\u00ab\u00bb\"',"
+
+    def _close_caption(self):
+        if self.in_anchor:
+            caption = "".join(self.caption).strip(self._SPACE)
+            if all(char.isalnum() or char in self._CAPTION_PUNCT for char in caption):
+                pass
+            elif caption == self.anchor_href:
+                self.caption_end = True          # the shown address must visibly end here
+            else:
+                self.rejected = True             # shows something other than where it leads
+        self.in_anchor, self.caption = False, []
+
     def _settle_tail(self, accept):
+        if accept:
+            self.caption_end = False
         if self.tail is not None and accept:
             self.links.append(self.tail)
         self.tail = None
@@ -383,6 +402,7 @@ class _DescriptionLinks(HTMLParser):
             self.run, self.last = 0, None        # a block boundary always starts a new line
             self._settle_tail(True)              # ...and so ends the URL before it
         if tag == "a":
+            self._close_caption()                # a browser closes an open <a> here too
             self.in_anchor = True
             self.anchor_href = next((value for name, value in attrs if name == "href"), None)
             href = next((value for name, value in attrs if name == "href"), None)  # first wins
@@ -399,7 +419,7 @@ class _DescriptionLinks(HTMLParser):
             self.rejected = True
         elif tag == "a":
             self.anchor = None
-            self.in_anchor = False
+            self._close_caption()
         elif tag in self.lists and self.lists[tag]:
             self.lists[tag] -= 1
         # A browser ignores a stray </div>, </li>, </ul> or </ol>, so those never reset
@@ -430,7 +450,12 @@ class _DescriptionLinks(HTMLParser):
             return
         # A URL that ended the previous fragment is whole only if this one starts with a
         # space: "…/j/123<span>456</span>" reads as one longer address.
+        if self.caption_end and data[:1] not in tuple(self._SPACE):
+            self.rejected = True                 # "<a href=U>U</a>23" reads as "U23"
+            return
         self._settle_tail(data[:1] in tuple(self._SPACE))
+        if self.in_anchor:
+            self.caption.append(data)
         found = []                               # (position, link) in text order
         wraps = set()                            # positions right after a wrap opportunity
         for index, char in enumerate(data):
@@ -456,13 +481,7 @@ class _DescriptionLinks(HTMLParser):
         # Text inside <a> is its caption; the browser opens the href, never that text.
         tail = None
         for match in re.finditer(r'https://[^\s<>"\']+', data):
-            if self.in_anchor:
-                # A caption that shows another address than the click opens is misleading.
-                if match.group() != self.anchor_href:
-                    self.rejected = True
-                    return
-                continue
-            if match.start() not in wraps:
+            if self.in_anchor or match.start() not in wraps:
                 continue
             if match.end() == len(data):
                 tail = match.group()
@@ -498,6 +517,7 @@ class _DescriptionLinks(HTMLParser):
                 return []
             parser.close()
             parser._settle_tail(True)            # the end of the text ends the URL
+            parser._close_caption()
         except Exception:
             # The stdlib parser can raise on hostile markup (e.g. "<![x") with the input
             # quoted in the message. Fail closed and never let that text escape.

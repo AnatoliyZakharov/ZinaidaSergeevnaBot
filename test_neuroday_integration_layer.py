@@ -490,6 +490,16 @@ class CalendarHiddenMarkupTest(unittest.TestCase):
             '<a href="https://example.org/">Join https://telemost.yandex.ru/j/199 now</a>',
             '<a href="https://telemost.yandex.ru/j/111">https://telemost.yandex.ru/j/222</a>',
             '<a href="https://telemost.yandex.ru/j/112">Войти https://telemost.yandex.ru/j/223</a>',
+            '<a href="https://telemost.yandex.ru/j/113">https://<b>telemost.yandex.ru/j/224</b></a>',
+            '<a href="https://telemost.yandex.ru/j/114">HTTPS://telemost.yandex.ru/j/225</a>',
+            '<a href="https://telemost.yandex.ru/j/115">htt&#8203;ps://telemost.yandex.ru/j/226</a>',
+            '<a href="https://telemost.yandex.ru/j/116">telemost.yandex.ru/j/227</a>',
+            '<a href="https://telemost.yandex.ru/j/117">telemost\u2024yandex\u2024ru\u2215j\u2215228</a>',
+            '<a href="https://telemost.yandex.ru/j/118">Войти<a href="https://telemost.yandex.ru/j/119">x.ru/229</a>',
+            '<a href="https://telemost.yandex.ru/j/120">https://telemost.yandex.ru/j/120<b>23</b></a>',
+            '<a href="https://telemost.yandex.ru/j/121">https://telemost.yandex.ru/j/121<span>/x</span></a>',
+            '<a href="https://telemost.yandex.ru/j/122">https://telemost.yandex.ru/j/122</a>23',
+            '<a href="https://telemost.yandex.ru/j/123">https://telemost.yandex.ru/j/123</a><b>4</b>',
             "https://telemost.yandex.ru/j/200<span>456</span>",
             "https://telemost.yandex.ru/j/201<b>4</b> x",
             'https://telemost.yandex.ru/j/202"x',
@@ -616,6 +626,16 @@ class CalendarHiddenMarkupTest(unittest.TestCase):
                             '<a href="%s">Войти</a>' % url):
             with self.subTest(description=description):
                 self.assertEqual(self.join_url(description), url)
+
+    def test_anchor_captions_that_are_words_or_the_href(self):
+        url = "https://telemost.yandex.ru/j/8"
+        for caption in ("Войти", "Join meeting", "Подключиться (Телемост)", "Zoom — вход!",
+                        url, " " + url + " ", "<b>Войти</b>"):
+            with self.subTest(caption=caption):
+                self.assertEqual(self.join_url('<a href="%s">%s</a>' % (url, caption)), url)
+        for after in (" далее", "<br>x", "</p>", ""):
+            with self.subTest(after=after):
+                self.assertEqual(self.join_url('<a href="%s">%s</a>%s' % (url, url, after)), url)
 
     def test_location_link_is_used_as_plain_text(self):
         def join(**fields):

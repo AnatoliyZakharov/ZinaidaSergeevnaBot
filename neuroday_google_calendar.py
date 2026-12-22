@@ -343,7 +343,10 @@ class _DescriptionLinks(HTMLParser):
     def __init__(self):
         super().__init__(convert_charrefs=True)
         self.rejected = False
-        self.lists = 0           # open <ul>/<ol>
+        # Open lists per type, decremented only by the matching end tag. With the allowed
+        # tags an open list is always in scope, so a browser closes one only by its own end
+        # tag or together with an outer element: these counts never fall below its depth.
+        self.lists = {"ul": 0, "ol": 0}
         self.anchor = None       # href of an open <a> awaiting visible text
         self.links = []
 
@@ -352,9 +355,9 @@ class _DescriptionLinks(HTMLParser):
         if tag not in self._TAGS or any(name not in allowed for name, _ in attrs):
             self.rejected = True
             return
-        if tag in ("ul", "ol"):
-            self.lists += 1
-            if self.lists > self.MAX_LIST_DEPTH:
+        if tag in self.lists:
+            self.lists[tag] += 1
+            if sum(self.lists.values()) > self.MAX_LIST_DEPTH:
                 self.rejected = True
         if tag == "a":
             href = next((value for name, value in attrs if name == "href"), None)  # first wins
@@ -368,8 +371,8 @@ class _DescriptionLinks(HTMLParser):
             self.rejected = True
         elif tag == "a":
             self.anchor = None
-        elif tag in ("ul", "ol"):
-            self.lists = max(self.lists - 1, 0)
+        elif tag in self.lists and self.lists[tag]:
+            self.lists[tag] -= 1
 
     def handle_decl(self, decl):
         self.rejected = True

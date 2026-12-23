@@ -17,9 +17,9 @@ services:
     pids_limit: 64
     restart: "no"
     volumes:
-      - ./runtime/data:/data
-      - ./runtime/tls:/tls:ro
-      - ./runtime/mail:/mail
+      - ${ZINA_RUNTIME:?Run staging/prepare.sh first}/data:/data
+      - ${ZINA_RUNTIME:?Run staging/prepare.sh first}/tls:/tls:ro
+      - ${ZINA_RUNTIME:?Run staging/prepare.sh first}/mail:/mail
     healthcheck:
       test:
         - CMD

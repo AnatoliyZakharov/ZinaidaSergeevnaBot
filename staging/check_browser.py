@@ -1,6 +1,6 @@
 """Browser regression of Neuroday Web on synthetic data. No external calls.
 
-Every scenario starts its own local stand with an empty fixture database.
+Every scenario starts its own local stand with a new fixture database.
 python -m staging.check_browser [scenario ...]; NEURODAY_BROWSER_CHANNEL=chrome uses the installed Chrome."""
 import os
 import re
@@ -16,6 +16,7 @@ from datetime import datetime, timedelta, timezone
 import urllib.error
 import urllib.request
 from pathlib import Path
+from threading import Lock
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -249,9 +250,11 @@ def check_production_calendar(page, origin):
     page.locator("#space-personal").uncheck()
     expect(holiday.get_by_text("Радоница")).to_be_visible()
 
-    with page.expect_response(lambda response: response.url.endswith("/api/logout")) as logout:
+    # The page reloads itself after the answer: the next goto must not meet that navigation.
+    with page.expect_event("load"), page.expect_response(
+            lambda response: response.url.endswith("/api/logout")) as logout:
         page.locator("#logout").click()
-    assert logout.value.status == 200, logout.value.text()
+    assert logout.value.status == 200
     assert page.request.get(query).status == 401
 
     page.goto(origin + "/?section=integrations&google=failed")
@@ -382,6 +385,8 @@ def check_workspace_tools(page, origin):
     expect(cards).to_have_count(19)
     expect(cards.first.locator("h4")).to_have_text("Автоматическое добавление Телемоста")
     expect(cards.last.locator("h4")).to_have_text("Персональная память")
+    expect(help_dialog.locator(".skill-card img")).to_have_count(19)
+    page.wait_for_function("[...document.querySelectorAll('.skill-card img')].every(image => image.complete)")
     assert all(card["loaded"] and card["width"] == 28 for card in help_dialog.locator(".skill-card img").evaluate_all(
         """images => images.map(image => ({loaded: image.complete && image.naturalWidth > 0,
                                          width: image.getBoundingClientRect().width}))"""
@@ -480,6 +485,16 @@ def check_large_day_on_mobile(page, origin):
         page.set_viewport_size({"width": 1648, "height": 928})
 
 
+def bounding_boxes(page, locators):
+    """The calendar may be redrawn between two measurements: measure again, but not forever."""
+    for _ in range(50):
+        boxes = [locator.bounding_box() for locator in locators]
+        if all(boxes):
+            return boxes
+        page.wait_for_timeout(100)
+    raise AssertionError("elements have no size")
+
+
 def check_google_calendar_projection(page, origin):
     workspace = page.request.get(origin + "/api/workspace").json()
     native = {"source": "Google Calendar", "visibility": "work", "read_only": True}
@@ -532,7 +547,7 @@ def check_google_calendar_projection(page, origin):
                    for item in (meeting, following, overlapping)]
         for locator, height in zip(ordered, (48, 24, 12)):
             expect(locator).to_have_css("height", re.compile(rf"^(?:{height-1}\.[0-9]+|{height}(?:\.[0-9]+)?)px$"))
-        first, second, overlap = [locator.bounding_box() for locator in ordered]
+        first, second, overlap = bounding_boxes(page, ordered)
         assert abs(first["height"] - 48) < 1 and abs(second["height"] - 24) < 1
         assert abs(first["y"] + first["height"] - second["y"]) < 1
         assert abs(overlap["y"] - second["y"] - 7 / 60 * 48) < 1 and abs(overlap["height"] - 12) < 1
@@ -883,22 +898,46 @@ def check_session_change(browser, origin, mailbox):
     expect(page.locator("#account")).to_be_hidden()
     expect(page.locator("#notice")).to_be_hidden()
 
+    # Another tab signs in after this page got its code accepted, but before it read the session.
+    held = []
+    page.get_by_role("button", name="Начать работу").click()
+    page.locator("#entry-email").fill("late@neuroday.test")
+    page.get_by_role("button", name="Получить код").click()
+    expect(page.locator("#entry-code")).to_be_visible()
+    page.locator("#entry-code").fill(next(mailbox.glob("late@neuroday.test-*.txt")).read_text().strip())
+    page.route("**/api/session", lambda route: route.continue_() if held else held.append(route))
+    with page.expect_request("**/api/session"):
+        page.locator("#verify-code button[type=submit]").click()
+    page.wait_for_timeout(100)
+    code = request_code(page, origin, mailbox, "faster@neuroday.test")
+    assert page.request.post(origin + "/api/email/verify", headers={"Origin": origin}, data=code).status == 200
+    held[0].continue_()
+    expect(page.locator("#account-name")).to_have_text("faster")
+    expect(page.locator("#notice")).to_contain_text(notice)
+
 
 def check_slow_scripts(browser, origin, mailbox):
     """The session answer may come before the last script: the page still has to be set up."""
     page = sign_in(browser, origin, mailbox)
     session = page.request.get(origin + "/api/session").json()
 
-    def late(route):
-        time.sleep(0.5)
-        route.continue_()
+    held, asked = [], []
 
-    page.route("**/api/session", lambda route: route.fulfill(json={**session, "voiceFixture": True}))
+    def answer(route):
+        asked.append(route.request.url)
+        route.fulfill(json={**session, "voiceFixture": True})
+
+    page.route("**/api/session", answer)
     page.add_init_script("window.MediaRecorder ||= class { static isTypeSupported() { return true; } };")
     for script in ("voice.js", "entry.js", "workflow.js"):
-        page.route("**/" + script, late)
-        page.reload()
-        expect(page.locator("#workspace-heading")).to_have_text("Мой день")
+        asked.clear()
+        page.route("**/" + script, lambda route: held.append(route))
+        page.reload(wait_until="commit")
+        page.wait_for_timeout(500)
+        assert len(held) == 1 and not asked, f"session requested before {script} has loaded"
+        held.pop().continue_()
+        expect(page.locator("#workspace")).to_be_visible()
+        expect(page.locator("#account-name")).to_have_text(session["name"])
         expect(page.locator("#assistant-speak")).to_be_enabled()
         page.unroute("**/" + script)
 
@@ -972,9 +1011,25 @@ def check_provider_workflows(browser, origin, _mailbox, session):
     expect(inbox.locator("article").filter(has_text="План на день · 07.12.2026")).to_have_count(0)
 
 
+used_ports = set()
+ports_lock = Lock()
+
+
+def free_port():
+    """Scenarios run in parallel: never hand out the same port twice."""
+    with ports_lock:
+        while True:
+            with socket.socket() as listener:
+                listener.bind(("127.0.0.1", 0))
+                port = listener.getsockname()[1]
+            if port not in used_ports:
+                used_ports.add(port)
+                return port
+
+
 def run_synthetic(check_scenario, *, providers=False):
     repo = Path(__file__).resolve().parent.parent
-    with tempfile.TemporaryDirectory() as directory, socket.socket() as listener:
+    with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         mailbox = root / "mail"
         mailbox.mkdir(mode=0o700)
@@ -1002,9 +1057,7 @@ def run_synthetic(check_scenario, *, providers=False):
             deliver_inbox(workspace, 1, "morning", now=datetime(2026, 12, 7, 9, tzinfo=timezone.utc))
             with workspace.connect(write=True) as db_connection:
                 fixture_session = workspace.issue_session(db_connection, 1)
-        listener.bind(("127.0.0.1", 0))
-        port = listener.getsockname()[1]
-        listener.close()
+        port = free_port()
         origin = f"https://127.0.0.1:{port}"
         serve_flags = ["--synthetic-workflows"] if providers else []
         with subprocess.Popen([sys.executable, "-m", "saas_demo", "serve", "--db", str(db),

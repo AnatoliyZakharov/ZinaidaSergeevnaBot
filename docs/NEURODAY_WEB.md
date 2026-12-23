@@ -41,7 +41,8 @@ python -m saas_demo serve --db "$stand/workspace.sqlite" --cert "$stand/dev.crt"
 | Контейнер (Linux, Docker) | `bash staging/check_container.sh` | Web container |
 
 Для браузерных сценариев нужен `playwright==1.56.0`. С `NEURODAY_BROWSER_CHANNEL=chrome` используется уже
-установленный Chrome, Chromium скачивать не нужно. Каждый сценарий поднимает свой стенд с пустой базой.
+установленный Chrome, Chromium скачивать не нужно. Каждый сценарий поднимает свой стенд
+с новой базой на синтетических данных.
 
 ## Резервная копия
 

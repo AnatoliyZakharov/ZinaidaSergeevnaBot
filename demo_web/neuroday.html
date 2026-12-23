@@ -1,0 +1,488 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Нейросекретарь — личное пространство</title>
+  <link rel="stylesheet" href="/app.css">
+  <link rel="stylesheet" href="/entry.css">
+  <link rel="stylesheet" href="/workday.css">
+  <link rel="stylesheet" href="/contacts.css">
+  <script src="/app.js" defer></script>
+  <script src="/voice.js" defer></script>
+  <script src="/admin.js" defer></script>
+  <link rel="stylesheet" href="/admin.css">
+  <script src="/preferences.js" defer></script>
+  <script src="/contacts.js" defer></script>
+  <script src="/entry.js" defer></script>
+  <script src="/workflow.js" defer></script>
+  <script src="/production-calendar.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="frame bar-content">
+      <span class="window-controls" aria-hidden="true">
+        <img src="/workday/imgWindowControl.svg" alt="" width="16" height="16">
+        <img src="/workday/imgWindowControl1.svg" alt="" width="16" height="16">
+        <img src="/workday/imgWindowControl2.svg" alt="" width="16" height="16">
+      </span>
+      <a class="brand" href="/" aria-label="Нейросекретарь, главная">Нейросекретарь</a>
+      <div id="account" class="account" hidden>
+        <span id="account-name"></span>
+        <button id="logout" class="quiet" type="button">Выйти</button>
+      </div>
+    </div>
+  </header>
+  <main class="app-main">
+    <p id="notice" class="notice" role="status" aria-live="polite" hidden></p>
+    <section id="link-screen" class="entry" hidden aria-label="Вход в Нейросекретарь">
+      <div class="entry-content">
+        <section id="landing">
+          <p class="entry-brand">Нейросекретарь</p>
+          <h1>Ваш индивидуальный<br>помощник</h1>
+          <p>Персональный онлайн-помощник.</p>
+          <button type="button" class="primary" data-entry="email">Начать работу</button>
+          <button type="button" class="quiet" data-entry="email">Войти</button>
+        </section>
+        <section id="email-step" hidden>
+          <h1 id="entry-email-heading">Добро пожаловать</h1>
+          <p id="entry-email-description">Войдите или зарегистрируйтесь по почте.</p>
+          <form id="request-code">
+            <label class="field">Электронная почта
+              <input id="entry-email" type="email" placeholder="name@example.com" autocomplete="email" required>
+            </label>
+            <button type="submit" class="primary" id="entry-submit">Получить код</button>
+            <button type="button" class="quiet" data-entry="landing">Назад</button>
+          </form>
+          <p class="entry-demo" id="entry-email-help">Тестовый адрес должен заканчиваться на neuroday.test.</p>
+        </section>
+        <section id="code-step" hidden>
+          <h1>Проверьте почту</h1>
+          <p id="code-target"></p>
+          <form id="verify-code">
+            <label class="field">Код подтверждения
+              <input id="entry-code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" placeholder="0   0   0   0   0   0" required>
+            </label>
+            <button type="submit" class="primary">Подтвердить</button>
+            <button type="button" class="quiet" id="resend-code">Отправить код повторно</button>
+            <button type="button" class="quiet" data-entry="email">Изменить адрес</button>
+          </form>
+        </section>
+        <section id="welcome-step" hidden>
+          <p class="step-number">Шаг 1 из 3</p>
+          <h1>Давайте знакомиться</h1>
+          <p>Я ваш персональный Нейросекретарь.<br>Выберите мой образ и придумайте мне имя.</p>
+          <button type="button" class="primary" data-entry="appearance">Выбрать внешность</button>
+        </section>
+        <section id="appearance-step" hidden>
+          <p class="step-number">Шаг 2 из 3</p>
+          <h1>Выберите внешность</h1>
+          <p>Образ можно изменить позже.</p>
+          <fieldset class="portrait-options">
+            <legend class="sr-only">Внешность помощника</legend>
+            <label><input type="radio" name="assistant-portrait" value="female" checked><img src="/assistant-female.png" alt="" width="200" height="200"><span>Женский образ</span></label>
+            <label><input type="radio" name="assistant-portrait" value="male"><img src="/assistant-male.png" alt="" width="200" height="200"><span>Мужской образ</span></label>
+          </fieldset>
+          <button type="button" class="primary" data-entry="name">Продолжить</button>
+          <button type="button" class="quiet" data-entry="welcome">Назад</button>
+        </section>
+        <section id="name-step" hidden>
+          <p class="step-number">Шаг 3 из 3</p>
+          <h1>Как меня назвать?</h1>
+          <form id="assistant-form">
+            <label class="field">Имя помощника<input id="assistant-name" maxlength="60" value="Зиночка" required></label>
+            <button type="submit" class="primary">Готово</button>
+            <button type="button" class="quiet" data-entry="appearance">Назад</button>
+          </form>
+        </section>
+      </div>
+      <img id="entry-portrait" class="entry-portrait" src="/assistant-portrait.png" alt="" width="500" height="500">
+    </section>
+    <section id="workspace" class="workspace" hidden aria-labelledby="workspace-heading">
+      <nav id="workspace-navigation" class="workspace-nav" aria-label="Разделы пространства">
+        <button id="home-tab" type="button" aria-pressed="true"><img src="/workday/imgIconHome.svg" alt="" width="25" height="25">Мой день</button>
+        <button id="schedule-tab" type="button" aria-pressed="false"><img src="/workday/imgIconCalendar.svg" alt="" width="25" height="25">Календарь</button>
+        <button id="tasks-tab" type="button" aria-pressed="false"><img src="/workday/imgIconCheck.svg" alt="" width="25" height="25">Мои задачи</button>
+        <button type="button" id="assignments-tab" aria-pressed="false"><img src="/workday/imgIconCheck.svg" alt="" width="25" height="25">Мои поручения</button>
+        <button id="protocols-tab" type="button" aria-pressed="false"><img src="/workday/imgIconDoc.svg" alt="" width="25" height="25">Протоколы</button>
+        <section id="protocol-navigation" hidden><h2>Совещания</h2><div id="protocol-filters"></div></section>
+        <button class="nav-secondary" type="button" disabled><img src="/workday/imgIconMoney.svg" alt="" width="25" height="25">Счета</button>
+        <div class="workspace-service-nav">
+          <button id="contacts-tab" type="button" aria-pressed="false"><img src="/workday/contact-book.svg" alt="" width="25" height="25">Контакты</button>
+          <button id="integrations-tab" type="button" aria-pressed="false"><img src="/workday/imgIconFile.svg" alt="" width="25" height="25">Интеграции</button>
+          <button id="analytics-tab" type="button" aria-pressed="false" hidden>Аналитика</button>
+          <button id="settings-tab" type="button" aria-pressed="false"><img src="/workday/imgIconSettings.svg" alt="" width="25" height="25">Настройки</button>
+        </div>
+      </nav>
+      <div class="workspace-main">
+      <div class="workday-heading">
+        <button type="button" id="toggle-workspace-nav" class="quiet" aria-label="Свернуть меню" title="Свернуть меню" aria-controls="workspace-navigation" aria-expanded="true" disabled><span aria-hidden="true"></span></button>
+        <div class="space-filters" id="workspace-filters" role="group" aria-label="Пространство">
+          <label class="inline-check"><input id="space-work" type="checkbox" checked>Рабочее</label>
+          <label class="inline-check"><input id="space-personal" type="checkbox" checked>Личное</label>
+          <label class="inline-check" id="show-birthdays-label" hidden><input id="show-birthdays" type="checkbox" checked>Дни рождения</label>
+        </div>
+        <div class="workspace-title">
+          <h1 id="workspace-heading">Мой день</h1>
+          <button id="create-task" type="button" class="quiet workflow-create" hidden>+ Создать</button>
+        </div>
+        <p id="today-label" class="today-label"></p>
+        <p id="day-zone" class="schedule-zone"></p>
+      </div>
+      <div id="day-overview">
+        <p id="production-today" hidden></p>
+        <section class="day-card" id="day-birthdays" hidden>
+          <h2>Дни рождения сегодня</h2>
+          <ul id="day-birthday-list" class="day-list"></ul>
+        </section>
+        <section class="day-card">
+          <h2 id="day-events-title">Расписание дня</h2>
+          <table class="day-table day-event-table" aria-labelledby="day-events-title">
+            <thead id="day-events-columns"><tr><th scope="col">Время</th><th scope="col">Длительность</th><th scope="col">Название</th><th scope="col">Организатор</th></tr></thead>
+            <tbody id="day-events"></tbody>
+          </table>
+          <p id="day-events-empty" class="day-empty" hidden>В расписании пока нет событий.</p>
+        </section>
+        <section class="day-card">
+          <h2 id="day-tasks-title">Мои задачи</h2>
+          <div class="day-task-scroll" id="day-task-scroll" tabindex="0" role="region" aria-labelledby="day-tasks-title">
+            <table class="day-table day-task-table" aria-labelledby="day-tasks-title">
+              <thead id="day-task-columns"><tr><th scope="col">Статус</th><th scope="col">Задача</th><th scope="col">Поручитель</th></tr></thead>
+              <tbody id="day-tasks"></tbody>
+            </table>
+          </div>
+          <p id="day-tasks-empty" class="day-empty" hidden>В пространстве пока нет поручений.</p>
+        </section>
+
+      </div>
+      <section id="calendar-view" aria-label="Календарь на неделю" hidden>
+        <div class="calendar-controls">
+          <button type="button" class="quiet" id="calendar-today">Сегодня</button>
+          <button type="button" class="quiet" id="calendar-prev" aria-label="Предыдущая неделя">‹</button>
+          <button type="button" class="quiet" id="calendar-next" aria-label="Следующая неделя">›</button>
+          <strong id="calendar-range" aria-live="polite"></strong>
+          <span id="calendar-zone" class="schedule-zone"></span>
+          <button type="button" class="quiet workflow-create" id="create-meeting">+ Создать</button>
+          <button type="button" class="quiet" id="fixture-calendar-create" hidden>Создать в тестовом календаре</button>
+        </div>
+        <p id="production-coverage" class="day-empty" hidden></p>
+        <div class="calendar-scroll"><div class="calendar-grid" id="calendar-grid"></div></div>
+        <details id="cancelled-meetings" hidden>
+          <summary>Отменённые встречи</summary>
+          <ul id="cancelled-meeting-list"></ul>
+        </details>
+      </section>
+      <section id="task-view" aria-label="Мои задачи" hidden>
+        <div class="workflow-tabs" aria-label="Вкладки задач">
+          <button type="button" data-task-tab="current" aria-pressed="true">Текущие</button>
+          <button type="button" data-task-tab="pending" aria-pressed="false">Требует верификации</button>
+          <button type="button" data-task-tab="undated" aria-pressed="false">Без срока</button>
+          <button type="button" data-task-tab="all" aria-pressed="false">Все</button>
+        </div>
+        <div class="workflow-toolbar task-toolbar">
+          <input id="task-search" type="search" aria-label="Поиск задач" placeholder="Поиск задач">
+          <details class="task-filter" id="task-filters">
+            <summary aria-label="Фильтры и группировка задач"><span id="task-grouping-label">По срокам</span></summary>
+            <div class="task-filter-menu">
+              <label>Группировка <select id="task-grouping"><option value="due">По срокам</option><option value="source">По источнику</option></select></label>
+              <label>Источник <select id="task-source"><option value="">Все источники</option><option>Google Tasks</option><option>MYmeet</option><option>Neuroday</option></select></label>
+              <label id="google-task-list-field" hidden>Список Google Tasks <select id="google-task-list"><option value="">Все списки</option></select></label>
+            </div>
+          </details>
+        </div>
+        <div id="task-groups"></div>
+      </section>
+      <section id="assignments-view" aria-labelledby="workspace-heading" hidden>
+        <div class="workflow-toolbar">
+          <button type="button" class="quiet" id="assignment-create">Добавить поручение</button>
+        </div>
+        <div id="assignment-rows"></div>
+      </section>
+      <section id="integrations-view" aria-labelledby="workspace-heading" hidden>
+        <p class="integrations-intro">Подключайте сервисы для работы с нейросекретарём.</p>
+        <p id="integrations-feedback" role="status" hidden></p>
+        <button type="button" id="reload-integrations" class="quiet" hidden>Повторить</button>
+        <div id="integration-cards"></div>
+      </section>
+      <section id="admin-view" aria-labelledby="workspace-heading" hidden></section>
+      <section id="contacts-view" aria-labelledby="workspace-heading" hidden></section>
+      <section id="settings-view" aria-label="Настройки" hidden>
+        <form id="preferences-form" class="workspace-preferences">
+          <h2>Рабочие часы</h2>
+          <p id="profile-timezone"></p>
+          <div class="preference-hours">
+            <label class="field">Начало рабочего дня<input type="time" name="workStart" required></label>
+            <label class="field">Окончание рабочего дня<input type="time" name="workEnd" required></label>
+          </div>
+          <details class="settings-extra">
+            <summary>Профиль и часовой пояс</summary>
+            <label class="field">Имя пользователя<input name="name" maxlength="60" required></label>
+            <label class="field">Часовой пояс<select name="timezoneMode"><option value="auto">Автоматически</option><option value="manual">Вручную</option></select></label>
+            <label class="field">Город<select name="timezone" required></select></label>
+          </details>
+          <button class="quiet" type="submit">Сохранить</button>
+          <p id="preferences-feedback" role="status" hidden></p>
+        </form>
+        <section class="settings-help" aria-labelledby="settings-help-title">
+          <h2 id="settings-help-title">Помощь и документация</h2>
+          <a class="neuroday-help-link" href="#neuroday-help">Что умеет Зиночка</a>
+        </section>
+      </section>
+      <section id="protocol-view" aria-label="Протоколы" hidden>
+        <label class="inline-check"><input id="include-completed" type="checkbox">Показывать выполненные</label>
+        <div id="protocol-groups"></div>
+      </section>
+      <section id="records" class="panel records" aria-label="Поручения и расписание" hidden>
+        <form id="filters" class="filters">
+          <label class="field search">Поиск<input id="search" type="search" placeholder="По названию"></label>
+          <label id="status-field" class="field">Статус<select id="status-filter">
+            <option value="">Все статусы</option>
+            <option>В работе</option>
+            <option>Выполнено</option>
+            <option>Отменено</option>
+          </select></label>
+          <button class="quiet" type="submit">Найти</button>
+        </form>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th scope="col">Название</th><th id="detail-heading" scope="col">Статус</th><th scope="col"><span class="sr-only">Действия</span></th></tr></thead>
+            <tbody id="rows"></tbody>
+          </table>
+          <p id="empty" class="empty" hidden>По вашему запросу ничего не найдено.</p>
+        </div>
+      </section>
+      </div>
+      <aside class="workspace-assistant" aria-label="Панель Зиночки">
+        <div class="assistant-identity"><img id="workspace-portrait" class="assistant-mark" src="/workday/img.png" alt=""><strong id="workspace-assistant-name">Зиночка</strong></div>
+        <section class="assistant-card assistant-next">
+          <h2>Следующая встреча</h2>
+          <p id="next-meeting">Загружаем расписание…</p>
+          <button id="open-schedule" type="button">Открыть календарь</button>
+        </section>
+        <section class="regional-clocks" aria-label="Региональное время">
+          <header class="regional-clock-header">
+            <h2>Время</h2>
+            <span id="regional-zone" class="schedule-zone"></span>
+            <details class="regional-clock-mode">
+              <summary id="regional-mode">Автоматически</summary>
+              <div>
+                <button type="button" data-clock-mode="auto">Автоматически</button>
+                <button type="button" data-clock-mode="manual">Вручную</button>
+              </div>
+            </details>
+          </header>
+          <dl id="regional-clock-list"></dl>
+          <p id="regional-clock-status" role="status" hidden></p>
+        </section>
+        <section class="assistant-dialog" aria-label="Диалог с Зиночкой">
+          <h2>Диалог</h2>
+          <section id="reminder-inbox" aria-label="Напоминания" hidden></section>
+          <div id="assistant-dialog-log" role="log" aria-live="polite">
+            <p id="assistant-dialog-empty">Здесь появятся ваши команды и ответы Зиночки.</p>
+          </div>
+          <p id="assistant-command-status" role="status" hidden></p>
+          <button id="assistant-speak" class="assistant-speak" type="button" disabled title="Распознавание речи пока недоступно">
+            <img src="/workday/dialog-mic.svg" alt="" width="28" height="28"><span id="assistant-speak-caption">Говорить</span>
+          </button>
+          <p id="assistant-voice-status" role="status" hidden></p>
+          <form id="assistant-dialog-form" class="assistant-message">
+            <input id="assistant-command" aria-label="Сообщение нейросекретарю" placeholder="Введите сообщение…" maxlength="200" required>
+            <button type="submit" class="quiet" aria-label="Отправить">
+              <img src="/workday/dialog-send.svg" alt="" width="24" height="24">
+            </button>
+          </form>
+        </section>
+      </aside>
+    </section>
+  </main>
+  <dialog id="neuroday-help" aria-labelledby="neuroday-help-title">
+    <h2 id="neuroday-help-title">Что умеет Зиночка</h2>
+    <p>Делегируйте повседневные дела своему индивидуальному нейросекретарю.</p>
+    <h3>Основные навыки</h3>
+    <div class="skills-grid">
+      <article class="skill-card skill-planned skill-featured">
+        <div class="skill-card-top"><img src="/skills/1.svg" alt="" width="28" height="28"><span aria-hidden="true">01</span></div>
+        <h4>Автоматическое добавление Телемоста</h4>
+        <p>В перспективе</p>
+        <details><summary>Подробнее<span class="sr-only"> о навыке «Автоматическое добавление Телемоста»</span></summary>
+          <p>Полный сценарий: Самостоятельно отслеживает встречи в календаре, создаёт видеоконференции и добавляет ссылки для подключения. Не требует отдельного поручения пользователя.</p>
+        </details>
+      </article>
+      <article class="skill-card">
+        <div class="skill-card-top"><img src="/skills/2.svg" alt="" width="28" height="28"><span aria-hidden="true">02</span></div>
+        <h4>Организация встреч</h4>
+        <p>Доступно создание и изменение встреч в Neuroday. Приглашения не отправляются.</p>
+        <details><summary>Подробнее<span class="sr-only"> о навыке «Организация встреч»</span></summary>
+          <p>Полный сценарий: Создаёт, переносит и отменяет встречи, приглашает участников, находит свободное время с учётом рабочего графика.</p>
+        </details>
+      </article>
+      <article class="skill-card">
+        <div class="skill-card-top"><img src="/skills/3.svg" alt="" width="28" height="28"><span aria-hidden="true">03</span></div>
+        <h4>Организация рабочего дня</h4>
+        <p>Доступна сводка встреч и задач. Автоматические напоминания не подключены.</p>
+        <details><summary>Подробнее<span class="sr-only"> о навыке «Организация рабочего дня»</span></summary>
+          <p>Полный сценарий: Формирует ежедневный обзор встреч и задач, напоминает о предстоящих событиях, учитывает рабочее время, праздники и часовой пояс.</p>
+        </details>
+      </article>
+      <article class="skill-card">
+        <div class="skill-card-top"><img src="/skills/4.svg" alt="" width="28" height="28"><span aria-hidden="true">04</span></div>
+        <h4>Управление моими задачами</h4>
+        <p>Доступны рабочие и личные задачи.</p>
+        <details><summary>Подробнее<span class="sr-only"> о навыке «Управление моими задачами»</span></summary>
+          <p>Полный сценарий: Ведёт рабочие и личные задачи, принимает поручения, в том числе из пересланных сообщений, помогает управлять сроками и выполнением.</p>
+        </details>
+      </article>
+      <article class="skill-card">
+        <div class="skill-card-top"><img src="/skills/5.svg" alt="" width="28" height="28"><span aria-hidden="true">05</span></div>
+        <h4>Работа с результатами совещаний</h4>
+        <p>Доступен просмотр тестовых протоколов. Автоматический импорт не подключён.</p>
+        <details><summary>Подробнее<span class="sr-only"> о навыке «Работа с результатами совещаний»</span></summary>
+          <p>Полный сценарий: Получает протоколы совещаний, извлекает поручения, определяет исполнителей и сроки, помогает проверять договорённости.</p>
+        </details>
+      </article>
+      <article class="skill-card skill-planned">
+        <div class="skill-card-top"><img src="/skills/6.svg" alt="" width="28" height="28"><span aria-hidden="true">06</span></div>
+        <h4>Контроль поручений</h4>
+        <p>В перспективе</p>
+        <details><summary>Подробнее<span class="sr-only"> о навыке «Контроль поручений»</span></summary>
+          <p>Полный сценарий: Помогает контролировать полученные и выданные поручения, ответственных исполнителей, сроки и статусы выполнения.</p>
+        </details>
+      </article>
+      <article class="skill-card">
+        <div class="skill-card-top"><img src="/skills/7.svg" alt="" width="28" height="28"><span aria-hidden="true">07</span></div>
+        <h4>Ведение адресной книги</h4>
+        <p>Доступны поиск и редактирование контактов и выбор участников.</p>
+        <details><summary>Подробнее<span class="sr-only"> о навыке «Ведение адресной книги»</span></summary>
+          <p>Полный сценарий: Хранит контактные данные, находит нужных людей и использует их данные при организации встреч.</p>
+        </details>
+      </article>
+    </div>
+    <h3>В перспективе</h3>
+    <div class="skills-grid">
+      <article class="skill-card">
+        <div class="skill-card-top"><img src="/skills/8.svg" alt="" width="28" height="28"><span aria-hidden="true">08</span></div>
+        <h4>Дни рождения и поздравления</h4>
+        <p>Доступны даты в календаре и отметки о поздравлении. Автоматические напоминания не подключены.</p>
+        <details><summary>Подробнее<span class="sr-only"> о навыке «Дни рождения и поздравления»</span></summary>
+          <p>Полный сценарий: Помогает не забывать о днях рождения коллег, партнёров и близких, напоминает о важных датах и помогает подготовить поздравления.</p>
+        </details>
+      </article>
+      <article class="skill-card skill-planned">
+        <div class="skill-card-top"><img src="/skills/9.svg" alt="" width="28" height="28"><span aria-hidden="true">09</span></div>
+        <h4>Управление личными счетами</h4>
+        <p>В перспективе</p>
+        <details><summary>Подробнее<span class="sr-only"> о навыке «Управление личными счетами»</span></summary>
+          <p>Полный сценарий: Контролирует счета ЖКХ, электроэнергии, интернета, налоги, страховки и подписки. Напоминает об оплате и передаче показаний счётчиков.</p>
+        </details>
+      </article>
+      <article class="skill-card skill-planned">
+        <div class="skill-card-top"><img src="/skills/10.svg" alt="" width="28" height="28"><span aria-hidden="true">10</span></div>
+        <h4>Организация поездок и командировок</h4>
+        <p>В перспективе</p>
+        <details><summary>Подробнее<span class="sr-only"> о навыке «Организация поездок и командировок»</span></summary>
+          <p>Полный сценарий: Подбирает и бронирует авиационные и железнодорожные билеты, гостиницы и трансферы. Организует поездки с учётом расписания и предпочтений пользователя.</p>
+        </details>
+      </article>
+      <article class="skill-card skill-planned">
+        <div class="skill-card-top"><img src="/skills/11.svg" alt="" width="28" height="28"><span aria-hidden="true">11</span></div>
+        <h4>Организация покупок</h4>
+        <p>В перспективе</p>
+        <details><summary>Подробнее<span class="sr-only"> о навыке «Организация покупок»</span></summary>
+          <p>Полный сценарий: Находит необходимые товары, сравнивает предложения, помогает оформлять заказы и контролировать доставку.</p>
+        </details>
+      </article>
+      <article class="skill-card skill-planned">
+        <div class="skill-card-top"><img src="/skills/12.svg" alt="" width="28" height="28"><span aria-hidden="true">12</span></div>
+        <h4>Управление личными документами</h4>
+        <p>В перспективе</p>
+        <details><summary>Подробнее<span class="sr-only"> о навыке «Управление личными документами»</span></summary>
+          <p>Полный сценарий: Систематизирует документы, контролирует сроки действия паспортов, виз, удостоверений, страховок и договоров.</p>
+        </details>
+      </article>
+      <article class="skill-card skill-planned">
+        <div class="skill-card-top"><img src="/skills/13.svg" alt="" width="28" height="28"><span aria-hidden="true">13</span></div>
+        <h4>Обслуживание автомобиля</h4>
+        <p>В перспективе</p>
+        <details><summary>Подробнее<span class="sr-only"> о навыке «Обслуживание автомобиля»</span></summary>
+          <p>Полный сценарий: Контролирует техническое обслуживание, страховки, штрафы, сезонную замену шин и помогает организовать посещение автосервиса.</p>
+        </details>
+      </article>
+      <article class="skill-card skill-planned">
+        <div class="skill-card-top"><img src="/skills/14.svg" alt="" width="28" height="28"><span aria-hidden="true">14</span></div>
+        <h4>Организация заботы о здоровье</h4>
+        <p>В перспективе</p>
+        <details><summary>Подробнее<span class="sr-only"> о навыке «Организация заботы о здоровье»</span></summary>
+          <p>Полный сценарий: Помогает записываться к врачам, организовывать медицинские визиты и напоминает о профилактических обследованиях.</p>
+        </details>
+      </article>
+      <article class="skill-card skill-planned">
+        <div class="skill-card-top"><img src="/skills/15.svg" alt="" width="28" height="28"><span aria-hidden="true">15</span></div>
+        <h4>Поиск и мониторинг информации</h4>
+        <p>В перспективе</p>
+        <details><summary>Подробнее<span class="sr-only"> о навыке «Поиск и мониторинг информации»</span></summary>
+          <p>Полный сценарий: Находит необходимую информацию, отслеживает интересующие события, новости, изменения цен и появление нужных предложений.</p>
+        </details>
+      </article>
+      <article class="skill-card skill-planned">
+        <div class="skill-card-top"><img src="/skills/16.svg" alt="" width="28" height="28"><span aria-hidden="true">16</span></div>
+        <h4>Организация досуга</h4>
+        <p>В перспективе</p>
+        <details><summary>Подробнее<span class="sr-only"> о навыке «Организация досуга»</span></summary>
+          <p>Полный сценарий: Подбирает рестораны, концерты, театры и другие мероприятия, помогает бронировать столики и приобретать билеты.</p>
+        </details>
+      </article>
+      <article class="skill-card skill-planned">
+        <div class="skill-card-top"><img src="/skills/17.svg" alt="" width="28" height="28"><span aria-hidden="true">17</span></div>
+        <h4>Организация домашних дел</h4>
+        <p>В перспективе</p>
+        <details><summary>Подробнее<span class="sr-only"> о навыке «Организация домашних дел»</span></summary>
+          <p>Полный сценарий: Помогает находить специалистов, организовывать ремонт, уборку, обслуживание дома и другие бытовые услуги.</p>
+        </details>
+      </article>
+      <article class="skill-card skill-planned">
+        <div class="skill-card-top"><img src="/skills/18.svg" alt="" width="28" height="28"><span aria-hidden="true">18</span></div>
+        <h4>Поддержание деловых и личных отношений</h4>
+        <p>В перспективе</p>
+        <details><summary>Подробнее<span class="sr-only"> о навыке «Поддержание деловых и личных отношений»</span></summary>
+          <p>Полный сценарий: Помогает поддерживать связь с важными людьми, напоминает о договорённостях, предлагает запланировать встречу или звонок.</p>
+        </details>
+      </article>
+      <article class="skill-card skill-planned">
+        <div class="skill-card-top"><img src="/skills/19.svg" alt="" width="28" height="28"><span aria-hidden="true">19</span></div>
+        <h4>Персональная память</h4>
+        <p>В перспективе</p>
+        <details><summary>Подробнее<span class="sr-only"> о навыке «Персональная память»</span></summary>
+          <p>Полный сценарий: Запоминает важные сведения, предпочтения и договорённости по поручению пользователя, помогает находить их в нужный момент.</p>
+        </details>
+      </article>
+    </div>
+    <form method="dialog"><button autofocus>Закрыть</button></form>
+  </dialog>
+  <dialog id="birthday-dialog" aria-labelledby="birthday-title">
+    <h2 id="birthday-title">День рождения</h2>
+    <p id="birthday-details"></p>
+    <form method="dialog"><button>Закрыть</button></form>
+  </dialog>
+  <dialog id="workflow-dialog" aria-labelledby="workflow-dialog-title">
+    <form id="workflow-form">
+      <h2 id="workflow-dialog-title"></h2>
+      <div id="workflow-fields"></div>
+      <p class="notice" id="workflow-error" role="status" hidden></p>
+      <div id="workflow-actions" class="dialog-actions"></div>
+    </form>
+  </dialog>
+  <dialog id="editor" aria-labelledby="editor-heading">
+    <form id="edit-form">
+      <h2 id="editor-heading">Редактирование</h2>
+      <label class="field">Название<input id="edit-title" required></label>
+      <label id="edit-status-field" class="field">Статус<select id="edit-status">
+        <option>В работе</option><option>Выполнено</option><option>Отменено</option>
+      </select></label>
+      <label id="edit-time-field" class="field" hidden>Начало<input id="edit-time" type="datetime-local"></label>
+      <p class="notice" id="edit-notice" role="status" hidden></p>
+      <div class="dialog-actions"><button type="button" id="cancel-edit" class="quiet">Отменить</button><button type="submit" class="primary">Сохранить</button></div>
+    </form>
+  </dialog>
+</body>
+</html>

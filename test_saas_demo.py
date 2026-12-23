@@ -216,12 +216,13 @@ class WriteAuthorityTests(WebCase):
 
     async def asyncSetUp(self):
         calendar = SyntheticCalendarTransport(subject="synthetic-owner", calendar_id="synthetic-primary")
+        self.provider = calendar
+        self.tasks = SyntheticTasksTransport(lists=[{"id": "synthetic-inbox", "title": "Входящие"}])
         self.app = create_app(
             self.workspace, ORIGIN, deliver_code=lambda email, code: None,
             calendar_fixture={1: OwnedCalendar(calendar, subject="synthetic-owner", calendar_id="synthetic-primary",
                                                include_received=True)},
-            tasks_fixture={1: ("synthetic-tasks", SyntheticTasksTransport(lists=[{"id": "synthetic-inbox",
-                                                                                  "title": "Входящие"}]))})
+            tasks_fixture={1: ("synthetic-tasks", self.tasks)})
         self.client = await self.serve(self.app)
 
     def table(self):
@@ -283,21 +284,141 @@ class WriteAuthorityTests(WebCase):
         with patch.object(GuardedWorkspace, "session", session):
             yield
 
-    def test_table_covers_every_mutating_route(self):
-        # These have no write of their own session: sign-in, or a provider that is not configured here
-        # (covered by IntegrationRouteTests).
-        separate = {"/api/email/code", "/api/email/verify", "/api/integrations/google-tasks/task",
-                    "/api/integrations/{provider}/{action}"}
+    def test_every_mutating_route_and_action_is_tested(self):
+        # Covered by the named tests below and by IntegrationRouteTests.
+        # PATCH /api/schedule/{id} always answers 400: meetings change only through their card.
+        separate = {"/api/schedule/{id}", "/api/email/code", "/api/email/verify", "/api/integrations/google-tasks/task",
+                    *("/api/integrations/{provider}/" + action for action in ("connect", "check", "sync", "disconnect")),
+                    *("/api/fixture/calendar/" + action for action in ("create", "update", "invite", "cancel"))}
         table = [(method, path) for method, path, _ in self.table()]
         for route in self.app.router.routes():
             if route.method in {"GET", "HEAD"}:
                 continue
             canonical = route.resource.canonical
-            if canonical in separate:
-                continue
-            pattern = re.compile(re.sub(r"\{[a-z_]+\}", "[^/]+", canonical))
-            self.assertTrue(any(method == route.method and pattern.fullmatch(path) for method, path in table),
-                            (route.method, canonical))
+            pattern = route.resource.get_info().get("pattern")
+            choices = re.search(r"\(\?P<(\w+)>([a-z_]+(?:\|[a-z_]+)*)\)", pattern.pattern) if pattern else None
+            paths = ([canonical.replace("{" + choices[1] + "}", value) for value in choices[2].split("|")]
+                     if choices else [canonical])
+            for path in paths:
+                if path not in separate:
+                    concrete = re.compile(re.sub(r"\{[a-z_]+\}", "[0-9]+", path))
+                    self.assertTrue(any(method == route.method and concrete.fullmatch(item) for method, item in table),
+                                    (route.method, path))
+
+    async def test_revoked_session_stops_provider_commands(self):
+        """These change the provider, not only the database: nothing may be sent."""
+        when = {"start": {"dateTime": "2090-01-05T10:00:00+00:00"}, "end": {"dateTime": "2090-01-05T10:30:00+00:00"}}
+        base = "/api/fixture/calendar/"
+
+        async def send(path, data, revoke=False):
+            headers = self.headers(self.workspace)
+            change = (lambda db: db.execute("DELETE FROM sessions")) if revoke else (lambda db: None)
+            with self.between_check_and_write(change):
+                response = await self.client.post(path, headers=headers, json=data)
+            return response.status, await response.json()
+
+        event = {}
+        for action, fields in (("create", {"operationId": "0000000000000001", "title": "Встреча", **when}),
+                               ("update", {"title": "Новая", **when}),
+                               ("cancel", {}),
+                               ("create", {"operationId": "0000000000000002", "title": "Вторая", **when}),
+                               ("invite", {"addresses": ["guest@example.test"]})):
+            with self.subTest(action=action):
+                payload = {"confirmed": True, **fields, **({} if action == "create" else event)}
+                before = repr(vars(self.provider))
+                self.assertEqual((await send(base + action, payload, revoke=True))[0], 401)
+                self.assertEqual(repr(vars(self.provider)), before)
+                status, result = await send(base + action, payload)
+                self.assertEqual(status, 200, result)
+                self.assertNotEqual(repr(vars(self.provider)), before)
+                event = result
+        path = "/api/fixture/google-tasks"
+        self.assertEqual((await send(path, {"action": "refresh"}))[0], 200)
+        create = {"action": "create", "requestId": "00000000-0000-4000-8000-000000000001",
+                  "listId": "synthetic-inbox", "title": "Задача"}
+        before = repr(vars(self.tasks)), self.content()
+        self.assertEqual((await send(path, create, revoke=True))[0], 401)
+        self.assertEqual((repr(vars(self.tasks)), self.content()), before)
+        status, result = await send(path, create)
+        self.assertEqual(status, 200, result)
+
+    async def test_revoked_session_stops_optional_fixture_routes(self):
+        """Routes registered only with their own fixture; the voice ones store nothing."""
+        from datetime import datetime, timedelta, timezone
+        from neuroday_mymeet_projection import MymeetFixture
+
+        soon = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(hours=3)
+        when = {"start": {"dateTime": soon.isoformat()}, "end": {"dateTime": (soon + timedelta(hours=1)).isoformat()}}
+        calendar = OwnedCalendar(self.provider, subject="synthetic-owner", calendar_id="synthetic-primary",
+                                 include_received=True)
+        conference = MagicMock(return_value="https://telemost.yandex.ru/j/12345678901234")
+        meetings = {}
+        protocol = MagicMock(return_value={"tasks": []})
+        voice = AsyncMock(return_value="Покажи задачи")
+        app = create_app(self.workspace, ORIGIN, deliver_code=lambda email, code: None, voice_fixture=voice,
+                         calendar_fixture={1: calendar}, telemost_fixture={1: conference},
+                         mymeet_fixture={1: MymeetFixture("synthetic-owner", meetings, protocol)},
+                         reminder_fixture_accounts=(1,))
+        client = await self.serve(app)
+        created = await client.post("/api/fixture/calendar/create", headers=self.headers(self.workspace), json={
+            "confirmed": True, "operationId": "0000000000000003", "title": "Скоро", **when})
+        self.assertEqual(created.status, 200)
+        meetings["m1"] = {"id": "m1", "title": "Скоро", "startTime": int(soon.timestamp() * 1000),
+                          "googleEventId": (await created.json())["eventId"]}
+        with self.workspace.connect(write=True) as db:
+            db.execute("INSERT INTO web_reminder_inbox VALUES ('receipt-1',1,'2026-12-07','job','text',0)")
+        for path, data in (("/api/fixture/reminders", {"receipt": "receipt-1"}),
+                           ("/api/fixture/calendar/telemost", {"confirmed": True}),
+                           ("/api/fixture/mymeet/import", {"confirmed": True, "meetingId": "m1"}),
+                           ("/api/fixture/voice", None)):
+            with self.subTest(path=path):
+                async def send():
+                    headers = self.headers(self.workspace)
+                    if data is not None:
+                        return await client.post(path, headers=headers, json=data)
+                    return await client.post(path, data=b"voice", headers={**headers, "Content-Type": "audio/ogg"})
+
+                before = self.content(), repr(vars(self.provider))
+                with self.between_check_and_write(lambda db: db.execute("DELETE FROM sessions")):
+                    response = await send()
+                self.assertEqual(response.status, 401, await response.text())
+                self.assertEqual((self.content(), repr(vars(self.provider))), before)
+                conference.assert_not_called() if path.endswith("telemost") else None
+                response = await send()
+                self.assertEqual(response.status, 200, await response.text())
+                if data is not None:
+                    self.assertNotEqual(self.content(), before[0])
+
+    async def test_sign_in_seeds_only_for_a_live_session(self):
+        inbox = {}
+        client = await self.serve(create_app(self.workspace, ORIGIN, deliver_code=inbox.__setitem__))
+        boundary = {"Host": HOST, "Origin": ORIGIN}
+        email = "olga@neuroday.test"
+        started = await (await client.post("/api/email/code", headers=boundary, json={"email": email})).json()
+        with self.between_check_and_write(lambda db: db.execute("DELETE FROM sessions")):
+            response = await client.post("/api/email/verify", headers=boundary, json={
+                "email": email, "challenge": started["challenge"], "code": inbox[email]})
+        self.assertEqual(response.status, 401)
+        with self.workspace.connect() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM demo_protocols").fetchone()[0], 0)
+
+    async def test_head_never_runs_an_api_handler(self):
+        headers = self.headers(self.workspace)
+        before = self.content()
+        for path in ("/api/session", "/api/workspace", "/api/export"):
+            self.assertEqual((await self.client.head(path, headers=headers)).status, 405, path)
+        self.assertEqual(self.content(), before)
+        self.assertEqual((await self.client.head("/", headers=headers)).status, 200)
+
+    async def test_page_of_one_account_never_reads_another(self):
+        """Another tab replaced the shared cookie; this tab still sends its own proof."""
+        first, second = self.headers(self.workspace, 1), self.headers(self.workspace, 2)
+        mixed = {**second, "X-CSRF-Token": first["X-CSRF-Token"]}
+        for path in ("/api/workspace", "/api/tasks", "/api/workday", "/api/export", "/api/calendar-settings"):
+            self.assertEqual((await self.client.get(path, headers=mixed)).status, 401, path)
+            self.assertEqual((await self.client.get(path, headers=second)).status, 200, path)
+        script = (saas_demo.ASSETS / "app.js").read_text(encoding="utf-8")
+        self.assertIn('if (csrf || state.csrf && path !== "/api/session") headers["X-CSRF-Token"]', script)
 
     async def test_revoked_authority_stops_every_write(self):
         def generation(db):
@@ -363,10 +484,12 @@ class WriteAuthorityTests(WebCase):
         with self.assertRaises(Rejected) as error:
             demo_workflows.task(guarded, 1, "create", {"title": "Без полномочий"})
         self.assertEqual(error.exception.status, 403)
-        with self.assertRaises(sqlite3.OperationalError), guarded.connect() as db:
-            db.execute("DELETE FROM tasks")
+        with self.assertRaises(Rejected), guarded.connect():
+            pass  # a handler that forgot authenticate() cannot even read
         with guarded.request_scope():
             guarded.authorize_session(token, 1, None, writable=False)
+            with self.assertRaises(sqlite3.OperationalError), guarded.connect() as db:
+                db.execute("DELETE FROM tasks")
             with self.assertRaises(Rejected):
                 demo_workflows.task(guarded, 1, "create", {"title": "Чтение"})
         other = GuardedWorkspace(self.workspace)
@@ -388,28 +511,23 @@ class WorkerTests(WebCase):
         def deliver(workspace, account, job, *, now):
             calls.append(job)
             if len(calls) == 1:
-                raise RuntimeError("private detail")
+                raise Rejected(400, "one job is skipped")
             if len(calls) == 2:
+                raise RuntimeError("private detail")
+            if len(calls) == 3:
                 with self.workspace.connect(write=True) as db:
                     db.execute("UPDATE web_id_floor SET last=last+1 WHERE tbl='__generation'")
-                    db.execute("DELETE FROM sessions")
             with workspace.connect(write=True) as db:  # refused once the ids may have moved
                 db.execute("INSERT INTO web_reminder_inbox VALUES (?,1,'2026-12-07',?,'text',0)", (str(len(calls)), job))
 
-        def refused(*args, **kwargs):
-            try:
-                deliver(*args, **kwargs)
-            except Rejected as exc:
-                raise RuntimeError(type(exc).__name__) from None
-
-        with patch("saas_demo.neuroday_daily_notifications.deliver_inbox", refused), \
+        with patch("saas_demo.neuroday_daily_notifications.deliver_inbox", deliver), \
                 patch("saas_demo.WORKER_RETRY", 0), self.assertLogs("saas_demo", "ERROR") as logs:
             client = await self.serve(create_app(self.workspace, ORIGIN, deliver_code=lambda email, code: None,
                                                  reminder_fixture_accounts=(1,)))
             for _ in range(20):
                 await asyncio.sleep(0)
             await client.close()
-        self.assertEqual(len(calls), 2)
+        self.assertEqual(len(calls), 3)
         self.assertIn("stopped until restart", logs.output[-1])
         self.assertNotIn("private detail", "".join(logs.output))
         with self.workspace.connect() as db:
@@ -511,6 +629,69 @@ class IntegrationRouteTests(WebCase):
             db.execute("DELETE FROM sessions")
         self.assertEqual(await self.finish(client, f"{CALLBACK_COOKIES[self.PROVIDER]}={proof}", query), "failed")
         self.assertEqual(self.connections(), 0)
+
+    async def test_revocation_during_provider_calls_writes_nothing(self):
+        """check, sync and a Google Tasks write: the session ends while Google is answering."""
+        tasks = "google-tasks"
+        self.PROVIDER = tasks
+        scope = "https://www.googleapis.com/auth/tasks"
+        self.google.scope = f"openid email {scope}"
+        client = await self.start(NEURODAY_GOOGLE_TASKS_SYNC_APPROVED="1", NEURODAY_GOOGLE_TASKS_ACCOUNTS="1",
+                                  NEURODAY_GOOGLE_TASKS_EMAIL="tasks@example.test",
+                                  NEURODAY_GOOGLE_TASKS_WRITE_LISTS="inbox",
+                                  NEURODAY_GOOGLE_TASKS_WRITE_APPROVED="1")
+        _, proof, query = await self.connect(client)
+        self.assertEqual(await self.finish(client, f"{CALLBACK_COOKIES[tasks]}={proof}", query), "connected")
+
+        async def feed(endpoint, **_kwargs):
+            if endpoint.endswith("/lists"):
+                return {"items": [{"id": "inbox", "title": "Входящие"}]}
+            return {"items": [{"id": "item", "title": "Задача", "status": "needsAction",
+                               "updated": "2026-12-01T10:00:00Z"}]}
+
+        self.google.request = feed
+        exchange = self.google.exchange
+
+        async def revoked(fields):
+            with self.workspace.connect(write=True) as db:
+                db.execute("DELETE FROM sessions")
+            return await exchange(fields)
+
+        create = {"action": "create", "requestId": "00000000-0000-4000-8000-000000000001",
+                  "listId": "inbox", "title": "Новая"}
+        base = "/api/integrations/google-tasks/"
+        sent = AsyncMock(side_effect=AssertionError("nothing may reach Google"))
+        with patch("neuroday_tasks_sync.TasksMutationTransport._send", sent):
+            for path, data in ((base + "check", None), (base + "sync", None), (base + "task", create)):
+                headers = self.headers(self.workspace, origin=PREVIEW)
+                before = [line for line in dump(self.workspace.path).splitlines() if '"sessions"' not in line]
+                self.google.exchange = revoked
+                response = await client.post(path, headers=headers, json=data)
+                self.assertEqual(response.status, 401, (path, await response.text()))
+                self.assertEqual([line for line in dump(self.workspace.path).splitlines() if '"sessions"' not in line],
+                                 before, path)
+        sent.assert_not_called()
+        self.google.exchange = exchange
+        response = await client.post(base + "sync", headers=self.headers(self.workspace, origin=PREVIEW))
+        self.assertEqual(response.status, 200)
+        with self.workspace.connect() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM tasks WHERE title='Задача'").fetchone()[0], 1)
+
+    async def test_event_details_record_a_revoked_google_access(self):
+        client = await self.start(NEURODAY_GOOGLE_CALENDAR_READ_APPROVED="1")
+        self.google.scope = "openid email https://www.googleapis.com/auth/calendar.events.owned.readonly"
+        with patch.object(self.google, "on_check", None):
+            _, proof, query = await self.connect(client)
+            self.assertEqual(await self.finish(client, f"{CALLBACK_COOKIES[self.PROVIDER]}={proof}", query), "connected")
+        self.google.error = Rejected(409, "Google отозвал доступ.")
+        headers = self.headers(self.workspace, origin=PREVIEW)
+        path = "/api/workspace/google_calendar_event?id=google-calendar:" + "0" * 64
+        with patch("neuroday_integrations.neuroday_calendar_projection.provider_event_id", return_value="event"):
+            unproven = {key: value for key, value in headers.items() if key != "X-CSRF-Token"}
+            self.assertEqual((await client.get(path, headers=unproven)).status, 403)
+            self.assertEqual((await client.get(path, headers=headers)).status, 409)
+        listed = await (await client.get("/api/integrations", headers=headers)).json()
+        self.assertEqual(listed["integrations"][0]["status"], "reauth_required")
 
 
 class PreviewFeatureTests(WebCase):

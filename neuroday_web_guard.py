@@ -3,8 +3,8 @@
 HTTP handlers check the session and CSRF before they start working, but the write happens
 later, in another transaction: a logout, an expiry or an id migration may come in between.
 GuardedWorkspace closes that gap in one place. Whatever module opens a transaction, the
-authority of the current request is verified again on that same connection; a write without
-any authority is refused, so a new handler cannot forget the check.
+authority of the current request is verified again on that same connection; a transaction
+without any authority is refused, so a new handler cannot forget the check.
 """
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -53,13 +53,12 @@ class GuardedWorkspace(Workspace):
         owner, check, writable = _AUTHORITY.get() or (None, None, False)
         if owner is not self:
             check, writable = None, False
-        if write and not writable:
-            raise Rejected(403, "Запись без проверенного доступа запрещена.")
+        if check is None or write and not writable:
+            raise Rejected(403, "Нет проверенного доступа к данным.")
         with super().connect(write=write) as db:
             if not write:
                 db.execute("PRAGMA query_only = ON")
-            if check is not None:
-                check(db)
+            check(db)
             yield db
 
     @contextmanager

@@ -100,8 +100,9 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
                 for job in neuroday_daily_notifications.NOTIFICATIONS:
                     try:
                         neuroday_daily_notifications.deliver_inbox(workspace, account, job, now=now)
-                    except Rejected:
-                        continue
+                    except Rejected as exc:
+                        if exc.status == 503:
+                            raise  # a new id generation: worker() stops this loop
             await asyncio.sleep(60)
 
     voice_accounts = frozenset()
@@ -200,6 +201,8 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
                 raise Rejected(403, "Недопустимый источник.")
             if request.method not in {"GET", "HEAD"} and request_origin != origin:
                 raise Rejected(403, "Недопустимый источник.")
+            if request.method == "HEAD" and request.path.startswith("/api/"):
+                raise Rejected(405, "Метод не поддерживается.")  # would run the whole GET handler
             now = time.monotonic()
             key = "entry" if request.path.startswith("/api/email/") else "api"
             if request.path.startswith("/api/"):
@@ -279,10 +282,14 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
     def authenticate(request, mutation=False):
         """Answer early, and bind every later transaction of this request to the same proof."""
         token = request.cookies.get(COOKIE)
-        account, csrf, name = workspace.session(token)
-        proof = request.headers.get("X-CSRF-Token", "") if mutation else None
-        if mutation and not (proof.isascii() and hmac.compare_digest(csrf.encode(), proof.encode())):
-            raise Rejected(403, "Проверка CSRF не пройдена.")
+        with workspace.system_scope():  # this lookup is what establishes the authority
+            account, csrf, name = workspace.session(token)
+        proof = request.headers.get("X-CSRF-Token", "" if mutation else None)
+        if proof is not None and not (proof.isascii() and hmac.compare_digest(csrf.encode(), proof.encode())):
+            if mutation:
+                raise Rejected(403, "Проверка CSRF не пройдена.")
+            # Another tab signed in as someone else: this page must not show that account's data.
+            raise Rejected(401, "Сессия изменилась. Войдите в пространство.")
         workspace.authorize_session(token, account, proof, writable=mutation)
         return account, csrf, name
 
@@ -402,8 +409,10 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
         with workspace.system_scope():
             token = demo_otp.verify(workspace, data.get("email"), data.get("challenge"),
                                     data.get("code"), otp_key, request.cookies.get(COOKIE))
-            account, _, _ = workspace.session(token)
-            demo_workflows.seed(workspace, account)
+        with workspace.system_scope():
+            account, csrf, _ = workspace.session(token)
+        workspace.authorize_session(token, account, csrf, writable=True)
+        demo_workflows.seed(workspace, account)
         return session_response(token)
 
     async def save_assistant(request):
@@ -719,7 +728,8 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
                 result["schedule"].sort(key=lambda item: item["starts_at"])
 
     async def google_calendar_event_details(request):
-        account, _, _ = authenticate(request)
+        # A GET with proof, like contacts: a revoked Google access is recorded on the connection.
+        account, _, _ = authenticate(request, mutation=True)
         session = request.cookies[COOKIE]
         if set(request.query) != {"id"} or len(request.query) != 1:
             raise Rejected(400, "Укажите встречу.")
@@ -1076,6 +1086,10 @@ def main():
         origin = f"https://127.0.0.1:{args.port}"
         fixtures = {}
         if args.synthetic_workflows:
+            # The synthetic services belong to fixture account 1: let its test address reach it.
+            demo_otp.prepare(workspace)
+            with workspace.connect(write=True) as db:
+                db.execute("INSERT OR IGNORE INTO demo_otp_accounts VALUES ('anna@neuroday.test', 1)")
             calendar = SyntheticCalendarTransport(subject="synthetic-calendar-owner", calendar_id="synthetic-primary")
             tasks = neuroday_tasks_sync.SyntheticTasksTransport(lists=[
                 {"id": "synthetic-inbox", "title": "Входящие задачи"},

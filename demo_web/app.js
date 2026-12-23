@@ -21,7 +21,9 @@ async function request(path, { method = "GET", data, csrf = false, calendarView,
   if (calendarView) headers["X-Neuroday-Calendar-View"] = calendarView;
   if (calendarWeek) headers["X-Neuroday-Calendar-Week"] = calendarWeek;
   if (data !== undefined) headers["Content-Type"] = "application/json";
-  if (csrf) headers["X-CSRF-Token"] = state.csrf;
+  // Reads carry the proof too: if another tab changed the account, the server answers 401
+  // instead of data that this page would show under the previous name.
+  if (csrf || state.csrf && path !== "/api/session") headers["X-CSRF-Token"] = state.csrf;
   const response = await fetch(path, {
     method,
     headers,

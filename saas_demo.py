@@ -286,9 +286,10 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
             account, csrf, name = workspace.session(token)
         proof = request.headers.get("X-CSRF-Token", "" if mutation else None)
         if proof is not None and not (proof.isascii() and hmac.compare_digest(csrf.encode(), proof.encode())):
-            if mutation:
+            if mutation and not proof:
                 raise Rejected(403, "Проверка CSRF не пройдена.")
-            # Another tab signed in as someone else: this page must not show that account's data.
+            # A proof of another session: a different tab signed in since. The page must start
+            # again (it does on 401) instead of mixing the data of two accounts.
             raise Rejected(401, "Сессия изменилась. Войдите в пространство.")
         workspace.authorize_session(token, account, proof, writable=mutation)
         return account, csrf, name
@@ -1090,8 +1091,9 @@ def main():
             demo_otp.prepare(workspace)
             with workspace.connect(write=True) as db:
                 db.execute("INSERT OR IGNORE INTO demo_otp_accounts VALUES ('anna@neuroday.test', 1)")
-                if db.execute("SELECT account FROM demo_otp_accounts WHERE email='anna@neuroday.test'").fetchone()[0] != 1:
-                    raise SystemExit("anna@neuroday.test уже связан с другим аккаунтом: создайте новую тестовую базу.")
+                bound = db.execute("SELECT account FROM demo_otp_accounts WHERE email='anna@neuroday.test'").fetchone()
+                if bound is None or bound[0] != 1:
+                    raise SystemExit("anna@neuroday.test нельзя связать с аккаунтом 1: создайте новую тестовую базу.")
             calendar = SyntheticCalendarTransport(subject="synthetic-calendar-owner", calendar_id="synthetic-primary")
             tasks = neuroday_tasks_sync.SyntheticTasksTransport(lists=[
                 {"id": "synthetic-inbox", "title": "Входящие задачи"},

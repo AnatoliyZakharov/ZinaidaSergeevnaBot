@@ -18,7 +18,9 @@ function showNotice(message, target = byId("notice")) {
 // again is the only cleanup that cannot miss any of it when the session ends or changes.
 function restartPage(ended) {
   document.body.hidden = true;
-  if (ended) sessionStorage.setItem("neuroday-session-ended", "1");
+  try {
+    if (ended) sessionStorage.setItem("neuroday-session-ended", "1");
+  } catch { /* storage may be blocked: only the notice is lost */ }
   location.reload();
   return new Promise(() => {}); // nothing after this may touch the old page
 }
@@ -1066,8 +1068,10 @@ byId("edit-form").addEventListener("submit", saveEdit);
 byId("cancel-edit").addEventListener("click", () => byId("editor").close());
 byId("editor").addEventListener("close", () => { state.editing = null; });
 request("/api/session").then(showSession).then(() => {
-  if (!sessionStorage.getItem("neuroday-session-ended")) return;
-  sessionStorage.removeItem("neuroday-session-ended");
+  try {
+    if (!sessionStorage.getItem("neuroday-session-ended")) return;
+    sessionStorage.removeItem("neuroday-session-ended");
+  } catch { return; }
   showNotice("Прежняя сессия завершена. Проверьте, под каким аккаунтом вы вошли.");
 }).catch(() => {
   showNotice("Не удалось проверить сессию. Проверьте локальный сервер и обновите страницу.");

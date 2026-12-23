@@ -92,6 +92,7 @@ voiceButton.addEventListener("click", async () => {
           method: "POST", credentials: "same-origin", cache: "no-store",
           headers: { "X-CSRF-Token": active.csrf }, body: audio, signal: active.upload.signal,
         });
+        if (response.status === 401) return restartPage(true);
         if (!response.ok) throw new Error();
         const { transcript } = await response.json();
         if (!current()) return;

@@ -154,6 +154,7 @@ class BoundaryTests(WebCase):
         headers = {"Host": HOST, "Origin": ORIGIN, "Cookie": f"{COOKIE}={cookie.value}"}
         _, session = await self.call("GET", "/api/session", headers)
         headers["X-CSRF-Token"] = session["csrf"]
+        self.assertEqual(await response.json(), {"linked": True, "csrf": session["csrf"]})  # entry.js compares them
         self.assertEqual(len((await self.call("GET", "/api/workspace", headers))[1]["protocols"]), 3)
         self.assertEqual((await self.call("POST", "/api/logout", headers))[0], 200)
         self.assertEqual((await self.call("GET", "/api/workspace", headers))[0], 401)
@@ -163,7 +164,7 @@ class BoundaryTests(WebCase):
         payload = {"json": {"title": "Проверка"}}
         create = "/api/workspace/create"
         for changed, status in (({"Host": "untrusted.example"}, 400), ({"Origin": "https://untrusted.example"}, 403),
-                                ({"X-CSRF-Token": "wrong"}, 403), ({"X-CSRF-Token": "\udcff"}, 403)):
+                                ({"X-CSRF-Token": "wrong"}, 401), ({"X-CSRF-Token": "чужой"}, 401), ({"X-CSRF-Token": ""}, 403)):
             with self.subTest(changed=changed):
                 self.assertEqual((await self.call("POST", create, {**headers, **changed}, **payload))[0], status)
         for missing, status in (("Origin", 403), ("X-CSRF-Token", 403), ("Cookie", 401)):
@@ -410,6 +411,8 @@ class WriteAuthorityTests(WebCase):
                      'if (state.csrf && state.csrf !== (session.linked ? session.csrf : "")) return restartPage(true);',
                      "await restartPage(false);", "location.reload();"):
             self.assertEqual(script.count(rule), 1, rule)
+        voice = (saas_demo.ASSETS / "voice.js").read_text(encoding="utf-8")
+        self.assertEqual(voice.count("if (response.status === 401) return restartPage(true);"), 1)
         for name in ("app.js", "workflow.js", "contacts.js", "preferences.js", "admin.js", "voice.js", "entry.js"):
             source = (saas_demo.ASSETS / name).read_text(encoding="utf-8")
             self.assertEqual(source.count("fetch("), int(name == "app.js") + int(name == "voice.js"), name)
@@ -436,6 +439,10 @@ class WriteAuthorityTests(WebCase):
             db.execute("UPDATE demo_otp_accounts SET account=2")
         with self.assertRaisesRegex(SystemExit, "новую тестовую базу"):
             serve()
+        with self.workspace.connect(write=True) as db:
+            db.execute("UPDATE demo_otp_accounts SET email='olga@neuroday.test', account=1")
+        with self.assertRaisesRegex(SystemExit, "новую тестовую базу"):
+            serve()
 
     async def test_head_never_runs_an_api_handler(self):
         headers = self.headers(self.workspace)
@@ -452,6 +459,11 @@ class WriteAuthorityTests(WebCase):
         for path in ("/api/workspace", "/api/tasks", "/api/workday", "/api/export", "/api/calendar-settings"):
             self.assertEqual((await self.client.get(path, headers=mixed)).status, 401, path)
             self.assertEqual((await self.client.get(path, headers=second)).status, 200, path)
+        # Requests that demand the proof say the same, so the page restarts instead of keeping its data.
+        for method, path in (("GET", "/api/contacts"), ("POST", "/api/logout"), ("POST", "/api/workspace/create")):
+            response = await self.client.request(method, path, headers=mixed, json={"title": "x"} if "create" in path else None)
+            self.assertEqual(response.status, 401, path)
+        self.assertEqual((await self.client.get("/api/workspace", headers=second)).status, 200)  # still signed in
         script = (saas_demo.ASSETS / "app.js").read_text(encoding="utf-8")
         self.assertIn('if (csrf || state.csrf && path !== "/api/session") headers["X-CSRF-Token"]', script)
 
@@ -594,10 +606,10 @@ class IntegrationRouteTests(WebCase):
         headers = self.headers(self.workspace, origin=PREVIEW)
         anonymous = {key: headers[key] for key in ("Host", "Origin")}
         self.assertEqual((await client.get(path, headers=anonymous)).status, 401)
-        for proof in ({}, {"X-CSRF-Token": "stale-tab"}):
+        for proof, status in (({}, 403), ({"X-CSRF-Token": "stale-tab"}, 401)):
             partial = {**{key: headers[key] for key in ("Host", "Origin", "Cookie")}, **proof}
-            self.assertEqual((await client.get(path, headers=partial)).status, 403)
-            self.assertEqual((await client.post(path + "/google-calendar/connect", headers=partial)).status, 403)
+            self.assertEqual((await client.get(path, headers=partial)).status, status)
+            self.assertEqual((await client.post(path + "/google-calendar/connect", headers=partial)).status, status)
         for provider, status in (("google-calendar", 503), ("telegram", 503), ("speechkit", 404)):
             self.assertEqual((await client.post(f"{path}/{provider}/connect", headers=headers)).status, status)
         self.assertEqual(self.google.calls, [])

@@ -54,11 +54,12 @@ byId("resend-code").addEventListener("click", (event) => {
 byId("verify-code").addEventListener("submit", (event) => {
   event.preventDefault();
   void entryAction(event.submitter, async () => {
-    await request("/api/email/verify", { method: "POST", data: {
+    const verified = await request("/api/email/verify", { method: "POST", data: {
       email: entryEmail, challenge, code: byId("entry-code").value
     } });
     challenge = "";
     byId("entry-code").value = "";
+    state.csrf = verified.csrf; // another tab may have signed in since: showSession() compares
     await showSession(await request("/api/session"));
   });
 });

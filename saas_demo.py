@@ -322,8 +322,8 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
             result["tasksFixture"] = True
         return web.json_response(result)
 
-    def session_response(token):
-        response = web.json_response({"linked": True})
+    def session_response(token, csrf):
+        response = web.json_response({"linked": True, "csrf": csrf})
         response.set_cookie(COOKIE, token, max_age=SESSION_SECONDS, secure=True,
                             httponly=True, samesite="Strict", path="/")
         return response
@@ -413,7 +413,7 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
             account, csrf, _ = workspace.session(token)
         workspace.authorize_session(token, account, csrf, writable=True)
         demo_workflows.seed(workspace, account)
-        return session_response(token)
+        return session_response(token, csrf)
 
     async def save_assistant(request):
         data = await body(request)
@@ -1090,6 +1090,8 @@ def main():
             demo_otp.prepare(workspace)
             with workspace.connect(write=True) as db:
                 db.execute("INSERT OR IGNORE INTO demo_otp_accounts VALUES ('anna@neuroday.test', 1)")
+                if db.execute("SELECT account FROM demo_otp_accounts WHERE email='anna@neuroday.test'").fetchone()[0] != 1:
+                    raise SystemExit("anna@neuroday.test уже связан с другим аккаунтом: создайте новую тестовую базу.")
             calendar = SyntheticCalendarTransport(subject="synthetic-calendar-owner", calendar_id="synthetic-primary")
             tasks = neuroday_tasks_sync.SyntheticTasksTransport(lists=[
                 {"id": "synthetic-inbox", "title": "Входящие задачи"},

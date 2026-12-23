@@ -386,8 +386,8 @@ function openMeeting(item) {
     request("/api/workspace/google_calendar_event?" + new URLSearchParams({id: item.id})).then(({venue, description}) => {
       renderMeetingDetail(calendarValues[0], venue);
       renderMeetingDetail(calendarValues[1], description);
-    }).catch(() => {
-      calendarValues.forEach(detail => { detail.textContent = "Не удалось загрузить из Google Calendar."; });
+    }).catch(error => {
+      calendarValues.forEach(detail => { detail.textContent = "Не удалось загрузить из Google Calendar. " + error.message; });
     });
   }
 }

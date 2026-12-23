@@ -352,6 +352,8 @@ class Integrations:
                         if provider == "google-calendar" and self.calendar_email else None,
                         self.cipher.encrypt(self.tasks_email.encode())
                         if provider == "google-tasks" and self.tasks_sync_enabled else None))
+        # Failures of the previous connection say nothing about this one.
+        (self.calendar_sync_errors if provider == "google-calendar" else self.tasks_sync_errors).discard(account)
 
     async def verified_subject(self, access, provider=None):
         expected_email = (self.calendar_email if provider == "google-calendar"
@@ -478,9 +480,9 @@ class Integrations:
     async def sync_google_calendar(self, account, session):
         if account in self.calendar_pending:
             raise Rejected(409, "Календарь уже обновляется.")
+        revision = self._revision(account, "google-calendar")
         self.calendar_pending.add(account)
         try:
-            revision = self._revision(account, "google-calendar")
             result = await self._sync_google_calendar(account, session)
         except Rejected as error:
             if error.status >= 500 and revision == self._revision(account, "google-calendar"):
@@ -594,9 +596,9 @@ class Integrations:
     async def sync_google_tasks(self, account, session=None):
         if account in self.tasks_pending:
             raise Rejected(409, "Google Tasks уже обновляется.")
+        revision = self._revision(account, "google-tasks")
         self.tasks_pending.add(account)
         try:
-            revision = self._revision(account, "google-tasks")
             result = await self._sync_google_tasks(account, session)
         except Rejected as exc:
             if exc.status >= 500 and revision == self._revision(account, "google-tasks"):

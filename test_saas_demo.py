@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import sys
 import tempfile
 import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -401,6 +402,40 @@ class WriteAuthorityTests(WebCase):
         self.assertEqual(response.status, 401)
         with self.workspace.connect() as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM demo_protocols").fetchone()[0], 0)
+
+    def test_page_restarts_when_its_session_ends_or_changes(self):
+        """No JavaScript runtime here: the behaviour itself is checked in a browser."""
+        script = (saas_demo.ASSETS / "app.js").read_text(encoding="utf-8")
+        for rule in ("if (response.status === 401 && state.csrf) return restartPage(true);",
+                     'if (state.csrf && state.csrf !== (session.linked ? session.csrf : "")) return restartPage(true);',
+                     "await restartPage(false);", "location.reload();"):
+            self.assertEqual(script.count(rule), 1, rule)
+        for name in ("app.js", "workflow.js", "contacts.js", "preferences.js", "admin.js", "voice.js", "entry.js"):
+            source = (saas_demo.ASSETS / name).read_text(encoding="utf-8")
+            self.assertEqual(source.count("fetch("), int(name == "app.js") + int(name == "voice.js"), name)
+
+    def test_synthetic_stand_binds_its_test_address_or_refuses(self):
+        def serve():
+            with tempfile.TemporaryDirectory() as mailbox, patch.object(saas_demo.web, "run_app") as run, \
+                    patch("saas_demo.ssl"), patch.object(sys, "argv", [
+                        "saas_demo", "serve", "--db", str(self.workspace.path), "--cert", "c", "--key", "k",
+                        "--test-mailbox", mailbox, "--synthetic-workflows"]):
+                try:
+                    saas_demo.main()
+                finally:
+                    self.assertEqual(run.call_count, 0 if conflict else 1)
+            self.assertEqual(run.call_args.kwargs["host"], "127.0.0.1")
+
+        conflict = False
+        serve()
+        with self.workspace.connect() as db:
+            self.assertEqual([tuple(row) for row in db.execute("SELECT email, account FROM demo_otp_accounts")],
+                             [("anna@neuroday.test", 1)])
+        conflict = True
+        with self.workspace.connect(write=True) as db:
+            db.execute("UPDATE demo_otp_accounts SET account=2")
+        with self.assertRaisesRegex(SystemExit, "новую тестовую базу"):
+            serve()
 
     async def test_head_never_runs_an_api_handler(self):
         headers = self.headers(self.workspace)

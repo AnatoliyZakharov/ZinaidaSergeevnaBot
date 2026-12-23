@@ -14,6 +14,15 @@ function showNotice(message, target = byId("notice")) {
   target.hidden = !message;
 }
 
+// Data of one session is spread over lists, dialogs and hidden sections. Loading the page
+// again is the only cleanup that cannot miss any of it when the session ends or changes.
+function restartPage(ended) {
+  document.body.hidden = true;
+  if (ended) sessionStorage.setItem("neuroday-session-ended", "1");
+  location.reload();
+  return new Promise(() => {}); // nothing after this may touch the old page
+}
+
 async function request(path, { method = "GET", data, csrf = false, calendarView, calendarWeek } = {}) {
   const headers = { Accept: "application/json" };
   const zone = typeof browserTimezone === "function" ? browserTimezone() : "";
@@ -31,6 +40,7 @@ async function request(path, { method = "GET", data, csrf = false, calendarView,
     cache: "no-store",
     body: data === undefined ? undefined : JSON.stringify(data),
   });
+  if (response.status === 401 && state.csrf) return restartPage(true);
   const result = await response.json().catch(() => ({}));
   if (!response.ok) {
     const error = new Error(result.error || "Запрос завершился ошибкой.");
@@ -41,6 +51,7 @@ async function request(path, { method = "GET", data, csrf = false, calendarView,
 }
 
 async function showSession(session) {
+  if (state.csrf && state.csrf !== (session.linked ? session.csrf : "")) return restartPage(true);
   const returnUrl = new URL(location.href);
   const returnedToIntegrations = Boolean(byId("integrations-view")
     && returnUrl.searchParams.get("section") === "integrations");
@@ -1030,8 +1041,7 @@ async function logout() {
   button.disabled = true;
   try {
     await request("/api/logout", { method: "POST", csrf: true });
-    await showSession({ linked: false });
-    if (typeof showEntry === "function") showEntry("landing");
+    await restartPage(false);
   } catch {
     showNotice("Не удалось выйти. Попробуйте ещё раз.");
   } finally {
@@ -1055,7 +1065,11 @@ byId("logout").addEventListener("click", logout);
 byId("edit-form").addEventListener("submit", saveEdit);
 byId("cancel-edit").addEventListener("click", () => byId("editor").close());
 byId("editor").addEventListener("close", () => { state.editing = null; });
-request("/api/session").then(showSession).catch(() => {
+request("/api/session").then(showSession).then(() => {
+  if (!sessionStorage.getItem("neuroday-session-ended")) return;
+  sessionStorage.removeItem("neuroday-session-ended");
+  showNotice("Прежняя сессия завершена. Проверьте, под каким аккаунтом вы вошли.");
+}).catch(() => {
   showNotice("Не удалось проверить сессию. Проверьте локальный сервер и обновите страницу.");
 });
 

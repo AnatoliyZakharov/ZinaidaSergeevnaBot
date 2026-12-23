@@ -400,6 +400,21 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
                     with patch.object(self.integration, inner, fail), self.assertRaises(Rejected):
                         await sync()
                     self.assertEqual(1 in errors, not reconnected)
+            with patch.object(self.integration, "_revision", side_effect=Rejected(503, "Fixture generation")), \
+                    self.assertRaises(Rejected) as stopped:
+                await sync()
+            self.assertEqual(stopped.exception.status, 503)
+        self.assertFalse(self.integration.calendar_pending | self.integration.tasks_pending)
+
+    async def test_reconnecting_clears_the_previous_failure(self):
+        for provider, errors in (("google-calendar", self.integration.calendar_sync_errors),
+                                 ("google-tasks", self.integration.tasks_sync_errors)):
+            with self.subTest(provider=provider):
+                self.google.scope = GOOGLE[provider][0] + " openid"
+                errors.add(1)
+                params, proof = self.begin(provider)
+                await self.integration.finish(proof, params["state"][0], "code")
+                self.assertNotIn(1, errors)
 
     async def test_calendar_read_uses_verified_connection_and_revocation_prevents_writes(self):
         from test_neuroday_google_calendar import event

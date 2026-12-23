@@ -1,0 +1,61 @@
+# Neuroday Web
+
+Веб-версия «Зиночки» для закрытой беты. **Сейчас выключена**: способа войти реальному пользователю нет, реальные
+аккаунты и запись в Google не подключены. Условия запуска и открытые вопросы — в issue №78.
+
+Telegram-бот работает отдельно, на Fly.io. Модули Web в его образ не попадают, а `staging/Dockerfile` к деплою бота
+отношения не имеет.
+
+## Режимы
+
+| Режим | Как запускается | Вход |
+|---|---|---|
+| Локальный стенд | `python -m saas_demo serve`, база с `--allow-fixtures`, адрес `https://127.0.0.1` | код в локальной папке `--test-mailbox` |
+| Закрытый стенд | только из кода, `NEURODAY_WEB_PREVIEW_APPROVED=1`, обычная база | пока нет |
+
+Фоновые синхронизации требуют отдельного `NEURODAY_BACKGROUND_SYNC_APPROVED=1` сверх разрешений самих интеграций.
+Каждое разрешение (`NEURODAY_*_APPROVED`) — отдельное решение Product Owner.
+
+## Локальный запуск
+
+Нужны Python 3.11, OpenSSL и зависимости из `requirements.txt`. Данные только синтетические.
+
+```bash
+stand=$(mktemp -d) && mkdir -m 700 "$stand/mail"
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=127.0.0.1 \
+  -addext subjectAltName=IP:127.0.0.1 -keyout "$stand/dev.key" -out "$stand/dev.crt"
+python -m saas_demo init --db "$stand/workspace.sqlite" --allow-fixtures
+python -m saas_demo serve --db "$stand/workspace.sqlite" --cert "$stand/dev.crt" --key "$stand/dev.key" \
+  --test-mailbox "$stand/mail" --synthetic-workflows
+```
+
+Откройте `https://127.0.0.1:8443/`, войдите как `anna@neuroday.test`, код возьмите из последнего файла в
+`$stand/mail`. Этому адресу доступны синтетические Google Calendar и Google Tasks.
+
+## Проверки
+
+| Что | Команда | В CI |
+|---|---|---|
+| Все тесты | `python -m pytest --ignore=test_integration.py` | Web unit tests |
+| Браузерные сценарии | `python -m staging.check_browser [сценарий ...]` | Web browser scenarios |
+| Контейнер (Linux, Docker) | `bash staging/check_container.sh` | Web container |
+
+Для браузерных сценариев нужен `playwright==1.56.0`. С `NEURODAY_BROWSER_CHANNEL=chrome` используется уже
+установленный Chrome, Chromium скачивать не нужно. Каждый сценарий поднимает свой стенд с пустой базой.
+
+## Резервная копия
+
+```bash
+python -m staging.backup backup workspace.sqlite copy.sqlite
+python -m staging.backup restore copy.sqlite restored.sqlite
+```
+
+Копия проверяется на целостность и не перезаписывает существующий файл. При восстановлении удаляются все сессии.
+
+## Чего здесь нет
+
+- Развёртывания на сервер: домен, прокси и порядок выкладки готовятся на этапе площадки.
+- Переноса данных из бота: MVP запускается без него.
+- Привязки Telegram.
+
+Производственный календарь описан в [NEURODAY_PRODUCTION_CALENDAR.md](NEURODAY_PRODUCTION_CALENDAR.md).

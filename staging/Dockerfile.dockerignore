@@ -1,0 +1,17 @@
+# Only what staging/Dockerfile copies: no databases, keys, worktrees or git history.
+**
+!requirements.txt
+!saas_demo.py
+!demo_core.py
+!demo_otp.py
+!demo_workflows.py
+!production_calendar.py
+!my_tasks.py
+!mymeet_payload.py
+!neuroday_*.py
+!calendar_data/
+!calendar_data/**
+!demo_web/
+!demo_web/**
+!staging/
+!staging/backup.py

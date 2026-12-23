@@ -1,0 +1,67 @@
+name: Neuroday Web tests
+
+# Synthetic data only: no secrets, no external services, no deploy.
+# The bot has its own checks in smoke-tests.yml.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: web-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: Web unit tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: Install dependencies
+        run: python -m pip install --quiet -r requirements.txt pytest==9.2.0 pytest-asyncio==1.5.0 pyyaml
+      - name: Run the whole test suite
+        # test_integration.py is an old bot script: it stubs Google modules for the whole process
+        # and no longer starts on its own. Not a Web test.
+        run: python -m pytest -q --ignore=test_integration.py
+
+  browser:
+    name: Web browser scenarios
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: Install dependencies
+        run: |
+          python -m pip install --quiet $(grep -E '^(aiohttp|cryptography)==' requirements.txt) playwright==1.56.0
+          python -m playwright install --with-deps chromium
+      - name: Run browser scenarios
+        run: python -m staging.check_browser
+
+  container:
+    name: Web container
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build the stand, sign in, copy the database
+        run: bash staging/check_container.sh

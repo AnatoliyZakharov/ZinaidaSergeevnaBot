@@ -1,0 +1,41 @@
+# Synthetic stand on one machine: the application listens on 127.0.0.1 only.
+services:
+  workspace:
+    build:
+      # Files of the commit, exported by prepare.py: the checkout itself is never sent to Docker.
+      context: "${ZINA_RUNTIME:?Run staging/prepare.py first}/context"
+      dockerfile: staging/Dockerfile
+    network_mode: host
+    user: "${ZINA_UID:?Run staging/prepare.py first}:${ZINA_GID:?Run staging/prepare.py first}"
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    mem_limit: 256m
+    cpus: 0.50
+    pids_limit: 64
+    restart: "no"
+    volumes:
+      - ${ZINA_RUNTIME:?Run staging/prepare.py first}/data:/data
+      - ${ZINA_RUNTIME:?Run staging/prepare.py first}/tls:/tls:ro
+      - ${ZINA_RUNTIME:?Run staging/prepare.py first}/mail:/mail
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - >-
+          import json, ssl, urllib.request;
+          context = ssl.create_default_context(cafile='/tls/dev.crt');
+          response = urllib.request.urlopen('https://127.0.0.1:8443/api/session', context=context, timeout=3);
+          assert json.load(response)['linked'] is False
+      interval: 5s
+      timeout: 5s
+      retries: 6
+    logging:
+      driver: local
+      options:
+        max-size: "5m"
+        max-file: "3"

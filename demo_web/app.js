@@ -1067,14 +1067,17 @@ byId("logout").addEventListener("click", logout);
 byId("edit-form").addEventListener("submit", saveEdit);
 byId("cancel-edit").addEventListener("click", () => byId("editor").close());
 byId("editor").addEventListener("close", () => { state.editing = null; });
-request("/api/session").then(showSession).then(() => {
-  try {
-    if (!sessionStorage.getItem("neuroday-session-ended")) return;
-    sessionStorage.removeItem("neuroday-session-ended");
-  } catch { return; }
-  showNotice("Прежняя сессия завершена. Проверьте, под каким аккаунтом вы вошли.");
-}).catch(() => {
-  showNotice("Не удалось проверить сессию. Проверьте локальный сервер и обновите страницу.");
+// Deferred scripts run one by one: start only when voice.js, entry.js and the rest are ready.
+document.addEventListener("DOMContentLoaded", () => {
+  request("/api/session").then(showSession).then(() => {
+    try {
+      if (!sessionStorage.getItem("neuroday-session-ended")) return;
+      sessionStorage.removeItem("neuroday-session-ended");
+    } catch { return; }
+    showNotice("Прежняя сессия завершена. Проверьте, под каким аккаунтом вы вошли.");
+  }).catch(() => {
+    showNotice("Не удалось проверить сессию. Проверьте локальный сервер и обновите страницу.");
+  });
 });
 
 byId("contacts-tab")?.addEventListener("click", () => void setSection("contacts"));

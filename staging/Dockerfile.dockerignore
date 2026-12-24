@@ -1,0 +1,22 @@
+# Only what staging/Dockerfile copies: no databases, keys, worktrees or git history.
+# Never re-include a whole folder: that also lets in every file inside it.
+# The masks also match uncommitted files. They are kept out earlier: compose.yml builds from
+# the files of the commit exported by prepare.py, never from the checkout.
+**
+!requirements.txt
+!saas_demo.py
+!demo_core.py
+!demo_otp.py
+!demo_workflows.py
+!production_calendar.py
+!my_tasks.py
+!mymeet_payload.py
+!neuroday_*.py
+!calendar_data/russia.json
+!calendar_data/regions.txt
+!demo_web/*.html
+!demo_web/*.css
+!demo_web/*.js
+!demo_web/assets/**/*.png
+!demo_web/assets/**/*.svg
+!staging/backup.py

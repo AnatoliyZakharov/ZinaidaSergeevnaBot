@@ -36,6 +36,9 @@ def dump(path):
         return "\n".join(db.iterdump())
 
 
+FIRST, SECOND = 1001, 1002  # real accounts start after the ids reserved for synthetic ones
+
+
 class WebCase(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -47,6 +50,8 @@ class WebCase(unittest.IsolatedAsyncioTestCase):
     def private(self):
         workspace = Workspace(self.root / "private.sqlite")
         workspace.initialize()
+        with workspace.connect(write=True) as db:
+            self.assertEqual([workspace.create_account(db, name) for name in ("Ольга", "Пётр")], [FIRST, SECOND])
         return workspace
 
     async def serve(self, app):
@@ -55,7 +60,8 @@ class WebCase(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(client.close)
         return client
 
-    def headers(self, workspace, account=1, origin=ORIGIN):
+    def headers(self, workspace, account=None, origin=ORIGIN):
+        account = account or (1 if workspace.fixture_writes_enabled() else FIRST)
         with workspace.connect(write=True) as db:
             token = workspace.issue_session(db, account)
         return {"Host": origin.removeprefix("https://"), "Origin": origin, "Cookie": f"{COOKIE}={token}",
@@ -592,7 +598,7 @@ class IntegrationRouteTests(WebCase):
                     "NEURODAY_GOOGLE_CLIENT_ID": "synthetic-client",
                     "NEURODAY_GOOGLE_CLIENT_SECRET": "synthetic-secret",
                     "NEURODAY_INTEGRATIONS_KEY": Fernet.generate_key().decode(),
-                    "NEURODAY_GOOGLE_CALENDAR_ACCOUNTS": "1",
+                    "NEURODAY_GOOGLE_CALENDAR_ACCOUNTS": str(FIRST),
                     "NEURODAY_GOOGLE_CALENDAR_EMAIL": "tasks@example.test"}
 
     async def start(self, **env):
@@ -617,10 +623,10 @@ class IntegrationRouteTests(WebCase):
     async def test_allowlist_applies_without_the_read_approval(self):
         client = await self.start()
         connect = f"/api/integrations/{self.PROVIDER}/connect"
-        self.assertEqual((await client.post(connect, headers=self.headers(self.workspace, 2, PREVIEW))).status, 503)
+        self.assertEqual((await client.post(connect, headers=self.headers(self.workspace, SECOND, PREVIEW))).status, 503)
         self.assertEqual((await client.post("/api/integrations/google-tasks/connect",
-                                            headers=self.headers(self.workspace, 1, PREVIEW))).status, 503)
-        self.assertEqual((await client.post(connect, headers=self.headers(self.workspace, 1, PREVIEW))).status, 200)
+                                            headers=self.headers(self.workspace, FIRST, PREVIEW))).status, 503)
+        self.assertEqual((await client.post(connect, headers=self.headers(self.workspace, FIRST, PREVIEW))).status, 200)
 
     async def connect(self, client):
         headers = self.headers(self.workspace, origin=PREVIEW)
@@ -649,7 +655,7 @@ class IntegrationRouteTests(WebCase):
             _, proof, query = await self.connect(client)
             cookie = f"{CALLBACK_COOKIES[self.PROVIDER]}={proof}"
             self.assertEqual(await self.finish(client, "a=b", query), "failed")
-            other = self.headers(self.workspace, 2, PREVIEW)["Cookie"]
+            other = self.headers(self.workspace, SECOND, PREVIEW)["Cookie"]
             self.assertEqual(await self.finish(client, cookie + "; " + other, query), "failed")
             self.assertFalse(self.google.calls)
         self.assertEqual(self.connections(), 0)
@@ -683,7 +689,7 @@ class IntegrationRouteTests(WebCase):
         self.PROVIDER = tasks
         scope = "https://www.googleapis.com/auth/tasks"
         self.google.scope = f"openid email {scope}"
-        client = await self.start(NEURODAY_GOOGLE_TASKS_SYNC_APPROVED="1", NEURODAY_GOOGLE_TASKS_ACCOUNTS="1",
+        client = await self.start(NEURODAY_GOOGLE_TASKS_SYNC_APPROVED="1", NEURODAY_GOOGLE_TASKS_ACCOUNTS=str(FIRST),
                                   NEURODAY_GOOGLE_TASKS_EMAIL="tasks@example.test",
                                   NEURODAY_GOOGLE_TASKS_WRITE_LISTS="inbox",
                                   NEURODAY_GOOGLE_TASKS_WRITE_APPROVED="1")
@@ -741,31 +747,70 @@ class IntegrationRouteTests(WebCase):
         self.assertEqual(listed["integrations"][0]["status"], "reauth_required")
 
 
+class ClosedAccessTests(WebCase):
+    async def test_closing_access_ends_every_session_of_the_account_at_once(self):
+        private = self.private()
+        with patch.dict(os.environ, APPROVED, clear=True):
+            client = await self.serve(create_app(private, PREVIEW, private_preview=True))
+        phone, laptop = (self.headers(private, FIRST, PREVIEW) for _ in range(2))
+        other = self.headers(private, SECOND, PREVIEW)
+        self.assertEqual((await client.get("/api/workspace", headers=phone)).status, 200)
+        private.close_access(FIRST)
+        for headers in (phone, laptop):
+            self.assertEqual((await client.get("/api/workspace", headers=headers)).status, 401)
+            created = await client.post("/api/workspace/create", headers=headers, json={"title": "Поздно"})
+            self.assertEqual(created.status, 401)
+            session = await (await client.get("/api/session", headers=headers)).json()
+            self.assertFalse(session["linked"])
+        self.assertEqual((await client.get("/api/workspace", headers=other)).status, 200)
+        private.open_access(FIRST)
+        self.assertEqual((await client.get("/api/workspace", headers=phone)).status, 401)
+
+    async def test_access_closed_between_the_check_and_the_write_stops_the_write(self):
+        private = self.private()
+        with patch.dict(os.environ, APPROVED, clear=True):
+            client = await self.serve(create_app(private, PREVIEW, private_preview=True))
+        headers = self.headers(private, FIRST, PREVIEW)
+        before = private.items(FIRST, "tasks")
+        original = GuardedWorkspace.session
+
+        def session(workspace, token):
+            result = original(workspace, token)
+            private.close_access(FIRST)
+            return result
+
+        with patch.object(GuardedWorkspace, "session", session):
+            late = await client.post("/api/workspace/create", headers=headers, json={"title": "Поздно"})
+        self.assertEqual(late.status, 401)
+        private.open_access(FIRST)
+        self.assertEqual(private.items(FIRST, "tasks"), before)
+
+
 class PreviewFeatureTests(WebCase):
     async def test_voice_and_analytics_require_independent_account_approval(self):
         private = self.private()
         voice = AsyncMock(return_value="Покажи задачи")
-        env = {**APPROVED, "NEURODAY_SPEECHKIT_APPROVED": "1", "NEURODAY_SPEECHKIT_ACCOUNTS": "1",
+        env = {**APPROVED, "NEURODAY_SPEECHKIT_APPROVED": "1", "NEURODAY_SPEECHKIT_ACCOUNTS": str(FIRST),
                "NEURODAY_SPEECHKIT_API_KEY": "synthetic-only-credential",
-               "NEURODAY_ANALYTICS_APPROVED": "1", "NEURODAY_ANALYTICS_ACCOUNTS": "2"}
+               "NEURODAY_ANALYTICS_APPROVED": "1", "NEURODAY_ANALYTICS_ACCOUNTS": str(SECOND)}
         with patch.dict(os.environ, env, clear=True), patch("saas_demo.SpeechKit", return_value=voice):
             client = await self.serve(create_app(private, PREVIEW, private_preview=True))
-        for account in (1, 2):
+        for account in (FIRST, SECOND):
             headers = self.headers(private, account, PREVIEW)
             session = await (await client.get("/api/session", headers=headers)).json()
-            self.assertEqual(bool(session.get("voicePcm")), account == 1)
-            self.assertEqual(bool(session.get("adminAnalytics")), account == 2)
+            self.assertEqual(bool(session.get("voicePcm")), account == FIRST)
+            self.assertEqual(bool(session.get("adminAnalytics")), account == SECOND)
             report = await client.get("/api/admin/analytics?days=7", headers=headers)
-            self.assertEqual(report.status, 200 if account == 2 else 403)
-            if account == 2:
+            self.assertEqual(report.status, 200 if account == SECOND else 403)
+            if account == SECOND:
                 self.assertEqual((await report.json())["activeAccounts"], 1)
             pcm = b"\x00" * 16000
             denied = await client.post("/api/assistant/voice", data=pcm, headers={
                 key: value for key, value in headers.items() if key != "X-CSRF-Token"})
             self.assertEqual(denied.status, 403)
             result = await client.post("/api/assistant/voice", headers=headers, data=pcm)
-            self.assertEqual(result.status, 200 if account == 1 else 403)
-            if account == 1:
+            self.assertEqual(result.status, 200 if account == FIRST else 403)
+            if account == FIRST:
                 self.assertEqual((await result.json())["transcript"], "Покажи задачи")
                 self.assertEqual((await client.post("/api/assistant/voice", headers=headers, data=pcm)).status, 429)
         voice.assert_awaited_once()
@@ -774,10 +819,10 @@ class PreviewFeatureTests(WebCase):
         private = self.private()
         with patch.dict(os.environ, APPROVED, clear=True):
             client = await self.serve(create_app(private, PREVIEW, private_preview=True))
-        saved = await client.post("/api/calendar-settings", headers=self.headers(private, 1, PREVIEW),
+        saved = await client.post("/api/calendar-settings", headers=self.headers(private, FIRST, PREVIEW),
                                   json={"region": "Саратовская область"})
         self.assertEqual(saved.status, 200)
-        for account, label in ((1, "Радоница"), (2, "Рабочий день")):
+        for account, label in ((FIRST, "Радоница"), (SECOND, "Рабочий день")):
             result = await client.get("/api/production-calendar?start=2027-05-11&days=1",
                                       headers=self.headers(private, account, PREVIEW))
             self.assertEqual((await result.json())["days"][0]["label"], label)

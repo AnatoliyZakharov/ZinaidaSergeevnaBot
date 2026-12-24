@@ -449,7 +449,8 @@ class Integrations:
     def _active_calendar(self, account):
         with self.workspace.connect() as db:
             return db.execute("""SELECT revision,refresh,subject,last_sync,calendar_email FROM web_google_connections
-                WHERE account=? AND provider='google-calendar' AND subject IS NOT NULL AND retry=0""",
+                WHERE account=? AND provider='google-calendar' AND subject IS NOT NULL AND retry=0
+                AND account NOT IN (SELECT account FROM web_closed_accounts)""",
                               (account,)).fetchone()
 
     def calendar_binding_matches(self, row):
@@ -618,7 +619,8 @@ class Integrations:
             raise Rejected(503, "Импорт Google Tasks выключен.")
         with self.workspace.connect() as db:
             row = db.execute("""SELECT revision,refresh,subject,tasks_email FROM web_google_connections
-                WHERE account=? AND provider=? AND subject IS NOT NULL AND retry=0""",
+                WHERE account=? AND provider=? AND subject IS NOT NULL AND retry=0
+                AND account NOT IN (SELECT account FROM web_closed_accounts)""",
                              (account, provider)).fetchone()
         if row is None or not self._tasks_email_matches(row):
             raise Rejected(409, "Сначала подключите Google Tasks.")

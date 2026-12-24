@@ -76,7 +76,7 @@ class ProductionCalendarTests(unittest.TestCase):
     def test_region_preference_is_isolated(self):
         with tempfile.TemporaryDirectory() as path:
             workspace = Workspace(Path(path) / "workspace.sqlite")
-            workspace.initialize()
+            workspace.initialize(allow_fixtures=True)
             baseline = workspace.snapshot(1)
             prepare(workspace)
             self.assertEqual(preference(workspace, 1), FEDERAL)

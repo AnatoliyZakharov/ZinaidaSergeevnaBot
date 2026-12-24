@@ -19,7 +19,7 @@ class ProjectionTest(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.workspace = Workspace(Path(directory.name) / "workspace.sqlite")
-        self.workspace.initialize()
+        self.workspace.initialize(allow_fixtures=True)
         prepare_workflows(self.workspace)
         prepare(self.workspace)
         self.transport = CalendarFixture()

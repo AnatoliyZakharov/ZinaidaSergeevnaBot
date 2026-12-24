@@ -74,6 +74,29 @@ class FixtureBoundaryTests(unittest.TestCase):
         self.assertEqual(refused.returncode, 2)
         self.assertIn("unrecognized arguments", refused.stderr)
 
+    def test_access_commands_work_on_a_working_database(self):
+        self.assertEqual(self.cli("init").returncode, 0)
+        workspace = Workspace(self.db)
+        with workspace.connect(write=True) as db:
+            account = workspace.create_account(db, "Ольга")
+            token = workspace.issue_session(db, account)
+        unknown = self.cli("close-access", "--account", "7")
+        self.assertEqual((unknown.returncode, unknown.stderr), (1, "Аккаунт не найден.\n"))
+        self.assertEqual(workspace.session(token)[0], account)
+        self.assertEqual(self.cli("close-access", "--account", str(account)).returncode, 0)
+        with self.assertRaises(Rejected):
+            workspace.session(token)
+        with workspace.connect(write=True) as db, self.assertRaises(Rejected):
+            workspace.issue_session(db, account)
+        self.assertEqual(self.cli("open-access", "--account", str(account)).returncode, 0)
+        with workspace.connect(write=True) as db:
+            workspace.issue_session(db, account)
+        missing = subprocess.run([sys.executable, "-B", "-m", "saas_demo", "close-access", "--db",
+                                  str(self.root / "missing.sqlite"), "--account", "1"],
+                                 capture_output=True, encoding="utf-8", timeout=10, check=False)
+        self.assertEqual((missing.returncode, missing.stderr), (1, "Не удалось открыть базу.\n"))
+        self.assertFalse((self.root / "missing.sqlite").exists())
+
     def test_default_cli_init_does_not_authorize_fixture_writes(self):
         self.assertEqual(self.cli("init").returncode, 0)
         self.assertFalse(Workspace(self.db).fixture_writes_enabled())
@@ -86,6 +109,6 @@ class FixtureBoundaryTests(unittest.TestCase):
                 restored = self.root / f"{allow_fixtures}-restored.sqlite"
                 Workspace(original).initialize(allow_fixtures=allow_fixtures)
                 copy_workspace(original, backup)
-                copy_workspace(backup, restored, restore=True)
+                copy_workspace(backup, restored)
                 self.assertEqual(Workspace(backup).fixture_writes_enabled(), allow_fixtures)
                 self.assertEqual(Workspace(restored).fixture_writes_enabled(), allow_fixtures)

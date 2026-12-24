@@ -18,7 +18,7 @@ class DailyJobsTest(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.path = Path(temporary.name) / "workspace.sqlite"
         self.workspace = Workspace(self.path)
-        self.workspace.initialize()
+        self.workspace.initialize(allow_fixtures=True)
         prepare(self.workspace)
 
     def test_isolated_slots_and_atomic_claim(self):

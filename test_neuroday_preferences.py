@@ -13,7 +13,7 @@ class PreferenceTests(unittest.IsolatedAsyncioTestCase):
         temporary = TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.workspace = Workspace(Path(temporary.name) / "workspace.sqlite")
-        self.workspace.initialize()
+        self.workspace.initialize(allow_fixtures=True)
         prepare(self.workspace)
 
     def settings(self, timezone="Asia/Anadyr", mode="manual"):
@@ -125,7 +125,7 @@ class PreferenceTests(unittest.IsolatedAsyncioTestCase):
         backup = self.workspace.path.with_name("backup.sqlite")
         restored = self.workspace.path.with_name("restored.sqlite")
         copy_workspace(self.workspace.path, backup)
-        copy_workspace(backup, restored, restore=True)
+        copy_workspace(backup, restored)
         recovered = Workspace(restored)
         self.assertEqual(get(recovered, 1), initial)
         chosen = save(recovered, 1, {"browserTimezone": "Europe/Saratov"}, "new-device", now=101)

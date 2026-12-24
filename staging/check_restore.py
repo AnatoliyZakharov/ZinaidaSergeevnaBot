@@ -3,10 +3,11 @@
 The restored copy must be sound, hold every row of the original, and hold no sign-in state.
 """
 from contextlib import closing
+from pathlib import Path
 import sqlite3
 import sys
 
-SIGN_IN_STATE = {"sessions", "links", "web_google_state"}
+SIGN_IN_STATE = {"sessions", "links", "web_google_state", "demo_otp"}
 # A restore also forgets the device: these columns are cleared, the rest of the row stays.
 CLEARED = {"web_preferences": {"device": None, "device_until": 0}}
 
@@ -18,7 +19,7 @@ def quoted(name):
 def connect(path):
     # Not mode=ro: SQLite 3.43 then skips the CHECK constraints in integrity_check and answers "ok".
     # Nothing here writes, and a missing file is still an error.
-    return sqlite3.connect(f"file:{path}?mode=rw", uri=True)
+    return sqlite3.connect(Path(path).absolute().as_uri() + "?mode=rw", uri=True)
 
 
 def problems(original, restored):

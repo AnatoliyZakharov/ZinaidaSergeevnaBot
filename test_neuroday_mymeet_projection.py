@@ -14,7 +14,7 @@ class MymeetProjectionTests(unittest.TestCase):
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.workspace = Workspace(Path(directory.name) / "workspace.sqlite")
-        self.workspace.initialize()
+        self.workspace.initialize(allow_fixtures=True)
         flow.prepare(self.workspace)
         prepare(self.workspace)
         self.meeting = {"id": "test-meeting", "calendarEventId": "test-event", "name": "Тестовое совещание",

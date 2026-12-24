@@ -14,7 +14,7 @@ class WorkflowTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.workspace = Workspace(Path(temp.name) / "fixture.sqlite")
-        self.workspace.initialize()
+        self.workspace.initialize(allow_fixtures=True)
         flow.prepare(self.workspace)
 
     def test_calendar_create_edit_conflict_past_read_only_and_tenant(self):
@@ -166,7 +166,7 @@ class DeletedIdReuseTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.workspace = Workspace(Path(self.tmp.name) / "w.sqlite")
-        self.workspace.initialize()
+        self.workspace.initialize(allow_fixtures=True)
         flow.prepare(self.workspace)
 
     def tearDown(self):
@@ -206,7 +206,7 @@ class IdFloorUpgradeTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.path = Path(self.tmp.name) / "w.sqlite"
         self.workspace = Workspace(self.path)
-        self.workspace.initialize()
+        self.workspace.initialize(allow_fixtures=True)
         # Схема до PR #77: ни таблицы порога, ни триггеров.
         with sqlite3.connect(self.path) as db:
             for name in ("web_id_floor_tasks_delete", "web_id_floor_tasks_insert",
@@ -244,9 +244,8 @@ class IdFloorUpgradeTest(unittest.TestCase):
             "attendees": "", "venue": "", "description": ""})
         self.assertNotEqual(old, new)
 
-    def test_registration_on_old_base_without_workflows_prepare(self):
-        self.workspace.prepare_email_auth()
-        self.workspace.email_auth("new@example.test", "long-enough-password-1", register=True)
+    def test_core_prepare_alone_upgrades_an_old_base(self):
+        self.workspace.prepare()
         with self.workspace.connect() as db:
             self.assertIsNotNone(db.execute("SELECT 1 FROM web_id_floor WHERE tbl='tasks'").fetchone())
 
@@ -263,7 +262,7 @@ class IdFloorUpgradeTest(unittest.TestCase):
         backup = Path(self.tmp.name) / "b.sqlite"
         restored_path = Path(self.tmp.name) / "r.sqlite"
         copy_workspace(self.path, backup)
-        copy_workspace(backup, restored_path, restore=True)
+        copy_workspace(backup, restored_path)
         restored = Workspace(restored_path)
         flow.prepare(restored)
         self.assertGreater(flow.task(restored, 1, "create", {"title": "B"}), first)
@@ -275,7 +274,7 @@ class IdFloorGenerationTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.path = Path(self.tmp.name) / "w.sqlite"
         self.workspace = Workspace(self.path)
-        self.workspace.initialize()
+        self.workspace.initialize(allow_fixtures=True)
         flow.prepare(self.workspace)
 
     def tearDown(self):
@@ -312,7 +311,7 @@ class IdFloorGenerationTest(unittest.TestCase):
         with self.workspace.connect() as db:
             before = dict(db.execute("SELECT tbl,last FROM web_id_floor").fetchall())
         flow.prepare(self.workspace)
-        self.workspace.prepare_email_auth()
+        self.workspace.prepare()
         with self.workspace.connect() as db:
             after = dict(db.execute("SELECT tbl,last FROM web_id_floor").fetchall())
         self.assertEqual(before, after)

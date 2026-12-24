@@ -5,7 +5,7 @@ import re
 import secrets
 import time
 
-from demo_core import Rejected
+from demo_core import Rejected, require_fixture
 
 
 def address_of(value):
@@ -47,11 +47,12 @@ def save_assistant(workspace, account, portrait, name):
 
 def start(workspace, value, deliver, key):
     email = address_of(value)
-    now = int(time.time())
     token = secrets.token_urlsafe(24)
     code = f"{secrets.randbelow(1_000_000):06}"
     verifier = hmac.new(key, (token + code).encode(), hashlib.sha256).hexdigest()
     with workspace.connect(write=True) as db:
+        require_fixture(db)
+        now = int(time.time())  # after the wait for the lock
         previous = db.execute("SELECT requested FROM demo_otp WHERE email=?", (email,)).fetchone()
         if previous is not None and now - previous["requested"] < 45:
             raise Rejected(429, "Запросить новый код можно через 45 секунд.")
@@ -71,6 +72,7 @@ def verify(workspace, value, challenge, code, key, previous_token=None):
     actual = hmac.new(key, (challenge + code).encode(), hashlib.sha256).hexdigest()
     token = None
     with workspace.connect(write=True) as db:
+        require_fixture(db)
         row = db.execute(
             "SELECT verifier FROM demo_otp WHERE email=? AND challenge=? AND expires>? AND attempts>0",
             (email, challenge, int(time.time())),
@@ -82,9 +84,7 @@ def verify(workspace, value, challenge, code, key, previous_token=None):
                 db.execute("DELETE FROM demo_otp WHERE email=?", (email,))
                 account = db.execute("SELECT account FROM demo_otp_accounts WHERE email=?", (email,)).fetchone()
                 if account is None:
-                    account_id = db.execute("INSERT INTO accounts(name) VALUES (?) RETURNING id",
-                                            (email.split("@")[0],)).fetchone()[0]
-                    db.execute("INSERT INTO spaces(owner) VALUES (?)", (account_id,))
+                    account_id = workspace.create_account(db, email.split("@")[0])
                     db.execute("INSERT INTO demo_otp_accounts VALUES (?,?)", (email, account_id))
                 else:
                     account_id = account["account"]

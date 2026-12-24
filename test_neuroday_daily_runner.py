@@ -101,7 +101,7 @@ class BackgroundSyncTest(unittest.IsolatedAsyncioTestCase):
 
         with TemporaryDirectory() as directory:
             workspace = Workspace(Path(directory) / "workspace.sqlite")
-            workspace.initialize()
+            workspace.initialize(allow_fixtures=True)
             prepare(workspace)
             clock = lambda: utc(7, 17)
             transport = AsyncMock(return_value=True)
@@ -119,7 +119,7 @@ class BackgroundSyncTest(unittest.IsolatedAsyncioTestCase):
 
         with TemporaryDirectory() as directory:
             workspace = Workspace(Path(directory) / "workspace.sqlite")
-            workspace.initialize()
+            workspace.initialize(allow_fixtures=True)
             prepare(workspace)
             current = utc(7, 17)
             clock = lambda: current

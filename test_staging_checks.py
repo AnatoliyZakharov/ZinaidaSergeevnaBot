@@ -156,7 +156,7 @@ class RestoreCheckTests(unittest.TestCase):
         workspace.initialize(allow_fixtures=True)
         with workspace.connect(write=True) as db:
             self.token = workspace.issue_session(db, 1)
-        copy_workspace(self.original, self.restored, restore=True)
+        copy_workspace(self.original, self.restored)
 
     def change(self, path, statement):
         with closing(sqlite3.connect(path)) as db, db:
@@ -175,8 +175,8 @@ class RestoreCheckTests(unittest.TestCase):
         self.assertIn("schedule: rows differ", problems(self.original, self.restored))
 
     def test_kept_session_is_noticed(self):
-        self.restored.unlink()
-        copy_workspace(self.original, self.restored)
+        with Workspace(self.restored).connect(write=True) as db:
+            Workspace.issue_session(db, 1)
         self.assertEqual(problems(self.original, self.restored), ["sessions: sign-in state is kept"])
 
     def test_damage_is_noticed(self):

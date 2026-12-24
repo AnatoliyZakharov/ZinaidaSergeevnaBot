@@ -121,7 +121,7 @@ class GoogleTasksMutationTests(unittest.IsolatedAsyncioTestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.workspace = Workspace(Path(directory.name) / "workspace.sqlite")
-        self.workspace.initialize()
+        self.workspace.initialize(allow_fixtures=True)
         demo_workflows.prepare(self.workspace)
         neuroday_google_tasks.prepare(self.workspace)
         self.writer = FixtureWriter()

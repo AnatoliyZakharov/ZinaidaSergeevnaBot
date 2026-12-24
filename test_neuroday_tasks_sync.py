@@ -1,5 +1,7 @@
+import asyncio
 import tempfile
 import unittest
+from unittest.mock import AsyncMock
 from pathlib import Path
 from uuid import uuid4
 
@@ -86,8 +88,6 @@ class GoogleTasksSyncTests(unittest.IsolatedAsyncioTestCase):
         ]), "fixture"), [])
 
     async def test_stale_second_status_change_prevents_first_write(self):
-        from unittest.mock import AsyncMock
-
         writer = AsyncMock()
         writer.subject.return_value = "verified"
         with self.assertRaises(Rejected):
@@ -239,6 +239,10 @@ class GoogleTasksMutationTests(unittest.IsolatedAsyncioTestCase):
             await self.action(request, guard=revoked)
         self.assertEqual(self.writer.writes, [])
 
+    def rename(self):
+        return {"action": "patch", "requestId": str(uuid4()), "id": self.local_id, "version": 1,
+                "title": "Новое название"}
+
     async def test_access_closed_before_sending_does_not_block_later_writes(self):
         guarded = GuardedWorkspace(self.workspace)
         request, opened = self.writer.request, self.workspace
@@ -252,21 +256,36 @@ class GoogleTasksMutationTests(unittest.IsolatedAsyncioTestCase):
             opened.close_access(1)
             return await request(endpoint, token=token)
 
-        def change():
-            return {"action": "patch", "requestId": str(uuid4()), "id": self.local_id, "version": 1,
-                    "title": "Новое название"}
-
         with guarded.request_scope():
             signed_in()
             self.writer.request = closing
             self.workspace = guarded
             with self.assertRaises(Rejected) as error:
-                await self.action(change())
+                await self.action(self.rename())
             self.assertEqual((error.exception.status, self.writer.writes), (401, []))
             opened.open_access(1)
             self.writer.request = request
             signed_in()
-            await self.action(change())
+            await self.action(self.rename())
+        self.assertEqual(len(self.writer.writes), 1)
+
+    async def test_request_cancelled_before_sending_does_not_block_later_writes(self):
+        request = self.writer.request
+        self.writer.request = AsyncMock(side_effect=asyncio.CancelledError)
+        with self.assertRaises(asyncio.CancelledError):
+            await self.action(self.rename())
+        self.assertEqual(self.writer.writes, [])
+        self.writer.request = request
+        await self.action(self.rename())
+        self.assertEqual(len(self.writer.writes), 1)
+
+    async def test_request_cancelled_while_sending_stays_blocked(self):
+        self.writer.failure = asyncio.CancelledError()
+        with self.assertRaises(asyncio.CancelledError):
+            await self.action(self.rename())
+        self.writer.failure = None
+        with self.assertRaisesRegex(Rejected, "Повторная отправка заблокирована"):
+            await self.action(self.rename())
         self.assertEqual(len(self.writer.writes), 1)
 
 
@@ -370,6 +389,20 @@ class GoogleTasksFixtureOrganizationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.transport.writes), 2)
         self.assertIn({"id": "new-list", "title": "Уточнённый список", "revision": '"renamed"'},
                       self.view()["lists"])
+
+    async def test_operations_cancelled_before_sending_do_not_block_later_ones(self):
+        request = self.transport.request
+        for action, bits in (("rename_list", {"listId": "one", "revision": '"list-one"', "title": "Новое имя"}),
+                             ("move", {"id": self.task_id, "version": 1, "listId": "two", "parentId": None})):
+            with self.subTest(action):
+                self.transport.writes.clear()
+                self.transport.request = AsyncMock(side_effect=asyncio.CancelledError)
+                with self.assertRaises(asyncio.CancelledError):
+                    await self.action(action, **bits)
+                self.assertEqual(self.transport.writes, [])
+                self.transport.request = request
+                await self.action(action, **bits)
+                self.assertEqual(len(self.transport.writes), 1)
 
     async def test_access_closed_before_a_rename_does_not_block_later_ones(self):
         opened, request = self.workspace, self.transport.request

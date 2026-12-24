@@ -610,6 +610,13 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
         client.get.side_effect = None
         client.get.return_value = events
         self.assertEqual(await self.integration.sync_google_calendar(1, None), {"events": 1})
+        self.google.scope = GOOGLE[PROVIDER][0] + " openid email"
+
+        async def tasks(endpoint, **_kwargs):
+            return {"items": [{"id": "list", "title": "Список"}] if endpoint.endswith("/lists") else []}
+
+        self.google.request = tasks
+        await self.integration.sync_google_tasks(1)
         self.workspace.close_access(1)
 
         # The account is closed now: the loops do not even ask Google.

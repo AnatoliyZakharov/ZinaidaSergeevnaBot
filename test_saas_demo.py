@@ -1,6 +1,7 @@
 """HTTP boundary of Neuroday Web: modes, tenant isolation and authority of every write."""
 import asyncio
 from contextlib import contextmanager
+from datetime import datetime, timezone
 import os
 from pathlib import Path
 import re
@@ -126,6 +127,48 @@ class ModeTests(WebCase):
                 await asyncio.sleep(0)
                 await client.close()
             self.assertEqual(loop.await_count, expected)
+
+    async def test_closed_access_stops_a_running_mymeet_import(self):
+        import neuroday_daily_runner
+
+        private = self.private()
+        env = {**APPROVED, "NEURODAY_GOOGLE_OIDC_APPROVED": "1", "NEURODAY_GOOGLE_CLIENT_ID": "synthetic",
+               "NEURODAY_GOOGLE_CLIENT_SECRET": "synthetic", "NEURODAY_INTEGRATIONS_KEY": Fernet.generate_key().decode(),
+               "NEURODAY_GOOGLE_CALENDAR_READ_APPROVED": "1", "NEURODAY_GOOGLE_CALENDAR_ACCOUNTS": str(FIRST),
+               "NEURODAY_GOOGLE_CALENDAR_EMAIL": "owner@example.test",
+               "NEURODAY_BACKGROUND_SYNC_APPROVED": "1", "NEURODAY_MYMEET_READ_APPROVED": "1",
+               "NEURODAY_MYMEET_ACCOUNT": str(FIRST), "NEURODAY_MYMEET_API_KEY": "synthetic-key-synthetic",
+               "NEURODAY_MYMEET_BACKGROUND_APPROVED": "1"}
+        sync_due, closed, outcome, done = neuroday_daily_runner.sync_due, [], [], asyncio.Event()
+
+        async def verified(integrations, account, _session):
+            """Google answers with a new refresh token after access was closed and opened again."""
+            row = integrations._active_calendar(account)
+            private.close_access(account)
+            private.open_access(account)
+            closed.append(dump(private.path))
+            return row, {"refresh_token": "replacement"}, MagicMock()
+
+        async def due(*args, clock, **options):
+            outcome.append(await sync_due(*args, clock=lambda: datetime(2026, 12, 8, 20, tzinfo=timezone.utc), **options))
+            done.set()
+
+        with patch.dict(os.environ, env, clear=True), \
+                patch("neuroday_integrations.Integrations.run_google_calendar_sync", AsyncMock()), \
+                patch("neuroday_integrations.Integrations.calendar_binding_matches", return_value=True), \
+                patch("neuroday_integrations.Integrations.verified_primary_calendar", verified), \
+                patch("saas_demo.neuroday_daily_runner.sync_due", due), \
+                patch("saas_demo.neuroday_mymeet_read.sync") as imported:
+            app = create_app(private, PREVIEW, private_preview=True)
+            with private.connect(write=True) as db:
+                db.execute("""INSERT INTO web_google_connections(account,provider,revision,refresh,subject,retry)
+                    VALUES (?,'google-calendar','before',X'00',X'00',0)""", (FIRST,))
+            client = await self.serve(app)
+            await asyncio.wait_for(done.wait(), 10)
+            await client.close()
+        self.assertEqual(outcome, ["stale"])
+        imported.assert_not_called()
+        self.assertEqual(dump(private.path), closed[0])
 
     async def test_failure_response_and_log_hide_details(self):
         client = await self.serve(create_app(self.workspace, ORIGIN, deliver_code=lambda email, code: None))

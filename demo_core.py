@@ -3,7 +3,7 @@ import hashlib
 import secrets
 import sqlite3
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 from my_tasks import ST_CANCELLED, ST_DONE, ST_IN_WORK, ST_UNVERIFIED
@@ -219,6 +219,10 @@ class Workspace:
                            (actor * 100 + suffix, actor, f"{title} · {name}",
                             f"2026-12-0{suffix + 2}T10:00", f"fixture:event:{suffix}"))
 
+    def system_scope(self):
+        """Authority for work without a session. A plain workspace needs none, GuardedWorkspace does."""
+        return nullcontext()
+
     def prepare(self):
         """Bring an existing database up to date before it is served."""
         with self.connect(write=True) as db:
@@ -259,7 +263,7 @@ class Workspace:
             "web_google_state": "DELETE FROM web_google_state WHERE account=?",
             "web_google_connections": "UPDATE web_google_connections SET revision=lower(hex(randomblob(16))) WHERE account=?",
             "web_daily_jobs": "UPDATE web_daily_jobs SET token=lower(hex(randomblob(24))) "
-                              "WHERE account=? AND status='running'",
+                              "WHERE account=? AND status IN ('running','consumed')",
             "demo_otp": "DELETE FROM demo_otp WHERE email IN (SELECT email FROM demo_otp_accounts WHERE account=?)",
         }.items():
             if table in tables:

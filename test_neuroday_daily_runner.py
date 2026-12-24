@@ -122,7 +122,7 @@ class BackgroundSyncTest(unittest.IsolatedAsyncioTestCase):
                 workspace = Workspace(Path(directory) / "workspace.sqlite")
                 workspace.initialize(allow_fixtures=True)
                 prepare(workspace)
-                states = []
+                states, refused = [], []
 
                 def job():
                     with workspace.connect() as db:
@@ -134,16 +134,32 @@ class BackgroundSyncTest(unittest.IsolatedAsyncioTestCase):
                         workspace.open_access(1)
                     states.append(job())
                     with workspace.connect() as db:
-                        guard(db)
-                    self.fail("the import went on")
+                        try:
+                            guard(db)
+                        except Rejected:
+                            refused.append(True)
+                            raise
 
                 clock = lambda: utc(7, 17)
                 self.assertEqual(await sync_due(workspace, 1, "mymeet", "Europe/Moscow",
                                                 transport=answer_late, clock=clock), "stale")
-                self.assertEqual(job(), states[0])
+                self.assertEqual((refused, job()), ([True], states[0]))
                 if reopen:  # the slot is taken over once its lease ends
                     self.assertEqual(await sync_due(workspace, 1, "mymeet", "Europe/Moscow", clock=lambda: utc(7, 18),
                                                     transport=AsyncMock(return_value=True)), "done")
+
+    async def test_closed_access_refuses_a_late_notification_result(self):
+        from neuroday_daily_jobs import claim, finish
+
+        with TemporaryDirectory() as directory:
+            workspace = Workspace(Path(directory) / "workspace.sqlite")
+            workspace.initialize(allow_fixtures=True)
+            prepare(workspace)
+            ticket = claim(workspace, 1, "evening", utc(7, 17), "Europe/Moscow")
+            workspace.close_access(1)
+            workspace.open_access(1)
+            self.assertFalse(finish(workspace, ticket, utc(7, 17), success=True))
+            self.assertIsNone(claim(workspace, 1, "evening", utc(7, 18), "Europe/Moscow"))  # and it is not sent twice
 
     async def test_old_lease_cannot_pass_import_guard_after_restart(self):
         from neuroday_daily_runner import sync_due

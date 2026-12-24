@@ -930,15 +930,12 @@ def check_slow_scripts(browser, origin, mailbox):
 
     held, asked = [], []
 
-    def answer(route):
-        asked.append(route.request.url)
-        route.fulfill(json={**session, "voiceFixture": True})
-
-    page.route("**/api/session", answer)
+    # Requests of the previous page do not count: its last one may be sent right before the reload.
+    page.on("framenavigated", lambda frame: asked.clear())
+    page.on("request", lambda request: asked.append(request.url) if request.url.endswith("/api/session") else None)
+    page.route("**/api/session", lambda route: route.fulfill(json={**session, "voiceFixture": True}))
     page.add_init_script("window.MediaRecorder ||= class { static isTypeSupported() { return true; } };")
     for script in ("voice.js", "entry.js", "workflow.js"):
-        page.wait_for_load_state("networkidle")  # requests of the previous page do not count
-        asked.clear()
         page.route("**/" + script, lambda route: held.append(route))
         with page.expect_request("**/" + script):
             page.reload(wait_until="commit")
@@ -947,6 +944,7 @@ def check_slow_scripts(browser, origin, mailbox):
         assert not asked, f"session requested before {script} has loaded"
         held.pop().continue_()
         expect(page.locator("#workspace")).to_be_visible()
+        assert asked, "the session request is not seen at all"
         expect(page.locator("#account-name")).to_have_text(session["name"])
         expect(page.locator("#assistant-speak")).to_be_enabled()
         page.unroute("**/" + script)

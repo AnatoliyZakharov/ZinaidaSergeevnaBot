@@ -545,13 +545,13 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
     async def test_closed_access_stops_background_sync_even_in_flight(self):
         import demo_workflows
         import neuroday_google_tasks
+        from neuroday_google_calendar import ProviderError
         from test_neuroday_google_calendar import event
 
         env = {**self.env, "NEURODAY_GOOGLE_CALENDAR_READ_APPROVED": "1",
                "NEURODAY_GOOGLE_TASKS_SYNC_APPROVED": "1", "NEURODAY_GOOGLE_TASKS_ACCOUNTS": "1",
                "NEURODAY_GOOGLE_TASKS_EMAIL": "tasks@example.test"}
         client = MagicMock()
-        client.get.return_value = {"accessRole": "owner", "items": [event("one")], "nextSyncToken": "first"}
         demo_workflows.prepare(self.workspace)
         neuroday_google_tasks.prepare(self.workspace)
         with patch.dict(os.environ, env, clear=True):
@@ -561,34 +561,56 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
             params, proof = self.begin(provider, identity_scope=scope)
             await self.integration.finish(proof, params["state"][0], "code")
 
-        tables = ("tasks", "schedule", "web_google_calendar_real_events", "web_google_task_source")
-
-        def rows():
+        def dump():
             with self.workspace.connect() as db:
-                return {table: db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] for table in tables}
+                return "\n".join(db.iterdump())
 
-        before = rows()
+        def closing(answer, *, reopen):
+            """Close access while Google is working, then let Google answer."""
+            def respond(*_args, **_kwargs):
+                self.workspace.close_access(1)
+                if reopen:
+                    self.workspace.open_access(1)
+                self.closed = dump()
+                if isinstance(answer, Exception):
+                    raise answer
+                return answer
+            return respond
 
-        def close_and_answer(*_args, **_kwargs):
-            self.workspace.close_access(1)
-            return client.get.return_value
+        events = {"accessRole": "owner", "items": [event("one")], "nextSyncToken": "first"}
+        for reopen in (True, False):
+            for answer in (events, {**events, "accessRole": "writer"}, ProviderError(401), ProviderError(503)):
+                with self.subTest("calendar", reopen=reopen, answer=str(answer)[:40]):
+                    self.workspace.open_access(1)
+                    self.google.scope = GOOGLE["google-calendar"][0] + " openid"
+                    client.get.side_effect = closing(answer, reopen=reopen)
+                    with self.assertRaises(Rejected):
+                        await self.integration.sync_google_calendar(1, None)
+                    self.assertEqual(dump(), self.closed)
+            for answer in ({"items": [{"id": "list"}]}, Rejected(409, "Revoked"), Rejected(502, "Outage")):
+                with self.subTest("tasks", reopen=reopen, answer=str(answer)):
+                    self.workspace.open_access(1)
+                    self.google.scope = GOOGLE[PROVIDER][0] + " openid email"
+                    respond = closing(answer, reopen=reopen)
 
-        self.google.scope = GOOGLE["google-calendar"][0] + " openid"
-        client.get.side_effect = close_and_answer
-        with self.assertRaises(Rejected):
-            await self.integration.sync_google_calendar(1, None)
+                    async def feed(endpoint, **_kwargs):
+                        if endpoint.endswith("/lists"):
+                            return respond()
+                        return {"items": [{"id": "item", "title": "Задача", "status": "needsAction",
+                                           "updated": "2026-12-01T10:00:00Z"}]}
+
+                    self.google.request = feed
+                    with self.assertRaises(Rejected):
+                        await self.integration.sync_google_tasks(1)
+                    self.assertEqual(dump(), self.closed)
+
+        # Access opened again after all that: the connection itself is intact.
         self.workspace.open_access(1)
-
-        async def feed(endpoint, **_kwargs):
-            self.workspace.close_access(1)
-            return {"items": [{"id": "list"}] if endpoint.endswith("/lists") else [
-                {"id": "item", "title": "Задача", "status": "needsAction", "updated": "2026-12-01T10:00:00Z"}]}
-
-        self.google.scope = GOOGLE[PROVIDER][0] + " openid email"
-        self.google.request = feed
-        with self.assertRaises(Rejected):
-            await self.integration.sync_google_tasks(1)
-        self.assertEqual(rows(), before)
+        self.google.scope = GOOGLE["google-calendar"][0] + " openid"
+        client.get.side_effect = None
+        client.get.return_value = events
+        self.assertEqual(await self.integration.sync_google_calendar(1, None), {"events": 1})
+        self.workspace.close_access(1)
 
         # The account is closed now: the loops do not even ask Google.
         self.google.calls.clear()

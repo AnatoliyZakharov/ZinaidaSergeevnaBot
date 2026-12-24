@@ -1,4 +1,5 @@
 """Rules of the Web core that hold without HTTP: accounts, access, sign-in, editing."""
+from contextlib import contextmanager
 from pathlib import Path
 import sqlite3
 import tempfile
@@ -10,6 +11,7 @@ import demo_core
 import demo_otp
 import demo_workflows
 from demo_core import RESERVED_ACCOUNTS, SCHEMA_ID, Rejected, Workspace
+from saas_demo import create_app
 
 
 class CoreCase(unittest.TestCase):
@@ -51,8 +53,11 @@ class WorkingDatabaseTests(CoreCase):
         first, second = self.account(), self.account("Пётр")
         self.assertEqual((first, second), (RESERVED_ACCOUNTS + 1, RESERVED_ACCOUNTS + 2))
         self.assertEqual(self.working.snapshot(first), {"tasks": [], "schedule": []})
-        for statement in ("INSERT INTO accounts VALUES (1, 'x')", "INSERT INTO accounts VALUES (1000, 'x')"):
-            with self.assertRaises(sqlite3.IntegrityError), self.working.connect(write=True) as db:
+        with self.working.connect(write=True) as db:
+            db.execute("INSERT INTO accounts VALUES (5000, 'x')")  # without a space nothing else holds its id
+        for statement in ("INSERT INTO accounts VALUES (1, 'x')", "INSERT INTO accounts VALUES (1000, 'x')",
+                          "UPDATE accounts SET id=1 WHERE id=5000"):
+            with self.assertRaisesRegex(sqlite3.IntegrityError, "reserved"), self.working.connect(write=True) as db:
                 db.execute(statement)
         self.working.require_private_preview()
 
@@ -64,6 +69,12 @@ class WorkingDatabaseTests(CoreCase):
         self.refused(403, self.fixture.require_private_preview)
         with self.assertRaises(sqlite3.IntegrityError), self.fixture.connect(write=True) as db:
             db.execute("INSERT INTO accounts VALUES (3, 'x')")
+
+    def test_the_application_brings_an_older_database_up_to_date(self):
+        with sqlite3.connect(self.fixture.path) as db:
+            db.execute("DROP TABLE web_closed_accounts")
+        create_app(self.fixture, "https://127.0.0.1", deliver_code=mock.Mock())
+        self.assertTrue(self.fixture.items(1, "tasks"))
 
     def test_synthetic_data_and_test_sign_in_are_refused(self):
         account = self.account()
@@ -122,6 +133,11 @@ class AccessTests(CoreCase):
         challenge = demo_otp.start(self.fixture, "anna@neuroday.test", lambda email, code: codes.append(code), b"key")
         self.fixture.close_access(1)
         self.refused(403, demo_otp.verify, self.fixture, "anna@neuroday.test", challenge, codes[0], b"key")
+        deliver = mock.Mock()
+        self.refused(403, demo_otp.start, self.fixture, "anna@neuroday.test", deliver, b"key")
+        deliver.assert_not_called()
+        self.fixture.open_access(1)
+        self.refused(403, demo_otp.verify, self.fixture, "anna@neuroday.test", challenge, codes[0], b"key")
         with self.fixture.connect() as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM sessions").fetchone()[0], 0)
 
@@ -135,19 +151,35 @@ class AccessTests(CoreCase):
         self.refused(401, self.fixture.session, phone)
         self.assertEqual(self.fixture.session(laptop)[0], 1)
 
-    def test_link_expires_while_the_database_is_busy(self):
-        link = self.fixture.start_link(1)
-        self.fixture.confirm_link(1, link["code"])
+    @contextmanager
+    def slow_lock(self, seconds):
+        """Every transaction starts only `seconds` after it was asked for."""
         clock = {"now": int(time.time())}
         original = Workspace.connect
 
         def busy(workspace, **options):
-            clock["now"] += demo_core.LINK_SECONDS + 1  # the lock arrives after the link has expired
+            clock["now"] += seconds
             return original(workspace, **options)
 
-        with mock.patch.object(demo_core.time, "time", lambda: clock["now"]), \
-                mock.patch.object(Workspace, "connect", busy):
+        with mock.patch.object(time, "time", lambda: clock["now"]), mock.patch.object(Workspace, "connect", busy):
+            yield clock
+
+    def test_link_expires_while_the_database_is_busy(self):
+        link = self.fixture.start_link(1)
+        self.fixture.confirm_link(1, link["code"])
+        with self.slow_lock(demo_core.LINK_SECONDS + 1):
             self.refused(403, self.fixture.finish_link, link["code"], link["browser_secret"])
+
+    def test_a_wait_for_the_lock_does_not_shorten_a_new_code_or_link(self):
+        with self.slow_lock(1000) as clock:
+            self.fixture.start_link(1)
+            linked = clock["now"]
+            demo_otp.start(self.fixture, "anna@neuroday.test", lambda *_: None, b"key")
+            coded = clock["now"]
+        with self.fixture.connect() as db:
+            self.assertEqual(db.execute("SELECT expires FROM links").fetchone()[0], linked + demo_core.LINK_SECONDS)
+            self.assertEqual(tuple(db.execute("SELECT requested, expires FROM demo_otp").fetchone()),
+                             (coded, coded + 300))
 
 
 class EditingTests(CoreCase):
@@ -160,7 +192,7 @@ class EditingTests(CoreCase):
         self.assertEqual(self.dump(self.fixture), before)
 
     def test_unknown_list_and_filter_types_are_client_errors(self):
-        for table, options in (("sessions", {}), ("tasks", {"query": None}), ("tasks", {"query": 1}),
+        for table, options in (("sessions", {}), ([], {}), (None, {}), ("tasks", {"query": None}), ("tasks", {"query": 1}),
                                ("tasks", {"status": None}), ("schedule", {"status": "В работе"})):
             with self.subTest(table=table, **options):
                 self.refused(400, lambda: self.fixture.items(1, table, **options))

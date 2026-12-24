@@ -114,6 +114,37 @@ class BackgroundSyncTest(unittest.IsolatedAsyncioTestCase):
             transport.assert_awaited_once()
 
 
+    async def test_closed_access_ends_a_running_import_even_if_opened_again(self):
+        from neuroday_daily_runner import sync_due
+
+        for reopen in (False, True):
+            with self.subTest(reopen=reopen), TemporaryDirectory() as directory:
+                workspace = Workspace(Path(directory) / "workspace.sqlite")
+                workspace.initialize(allow_fixtures=True)
+                prepare(workspace)
+                states = []
+
+                def job():
+                    with workspace.connect() as db:
+                        return tuple(db.execute("SELECT * FROM web_daily_jobs").fetchone())
+
+                async def answer_late(_dispatch, guard):
+                    workspace.close_access(1)
+                    if reopen:
+                        workspace.open_access(1)
+                    states.append(job())
+                    with workspace.connect() as db:
+                        guard(db)
+                    self.fail("the import went on")
+
+                clock = lambda: utc(7, 17)
+                self.assertEqual(await sync_due(workspace, 1, "mymeet", "Europe/Moscow",
+                                                transport=answer_late, clock=clock), "stale")
+                self.assertEqual(job(), states[0])
+                if reopen:  # the slot is taken over once its lease ends
+                    self.assertEqual(await sync_due(workspace, 1, "mymeet", "Europe/Moscow", clock=lambda: utc(7, 18),
+                                                    transport=AsyncMock(return_value=True)), "done")
+
     async def test_old_lease_cannot_pass_import_guard_after_restart(self):
         from neuroday_daily_runner import sync_due
 

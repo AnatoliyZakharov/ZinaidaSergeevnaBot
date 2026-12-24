@@ -48,11 +48,12 @@ def prepare_access(db):
         account INTEGER PRIMARY KEY REFERENCES accounts(id), closed_at INTEGER NOT NULL)""")
     if not is_fixture(db):
         # Whatever code adds an account, it cannot take the id of a synthetic one.
-        db.execute(f"""CREATE TRIGGER IF NOT EXISTS web_reserved_accounts AFTER INSERT ON accounts
-            WHEN NEW.id <= {RESERVED_ACCOUNTS}
-            BEGIN
-                SELECT RAISE(ABORT, 'this account id is reserved for synthetic data');
-            END""")
+        for event in ("INSERT", "UPDATE"):
+            db.execute(f"""CREATE TRIGGER IF NOT EXISTS web_reserved_accounts_{event.lower()} AFTER {event} ON accounts
+                WHEN NEW.id <= {RESERVED_ACCOUNTS}
+                BEGIN
+                    SELECT RAISE(ABORT, 'this account id is reserved for synthetic data');
+                END""")
 
 
 _ID_FLOOR_TABLES = ("tasks", "schedule")
@@ -245,12 +246,24 @@ class Workspace:
         return account
 
     @staticmethod
-    def end_sessions(db, account):
-        """Sign the account out everywhere, including sign-ins and Google connections in progress."""
+    def _end_everything(db, account):
+        """End the sessions of an account and whatever was started on its behalf.
+
+        A provider may answer a request long after this, even when access is open again. Every late write
+        compares the revision of its connection or the token of its job, so new values here refuse it."""
         db.execute("DELETE FROM sessions WHERE account=?", (account,))
         db.execute("DELETE FROM links WHERE account=?", (account,))
-        if db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='web_google_state'").fetchone():
-            db.execute("DELETE FROM web_google_state WHERE account=?", (account,))
+        # These tables belong to optional parts of the application.
+        tables = {row[0] for row in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
+        for table, statement in {
+            "web_google_state": "DELETE FROM web_google_state WHERE account=?",
+            "web_google_connections": "UPDATE web_google_connections SET revision=lower(hex(randomblob(16))) WHERE account=?",
+            "web_daily_jobs": "UPDATE web_daily_jobs SET token=lower(hex(randomblob(24))) "
+                              "WHERE account=? AND status='running'",
+            "demo_otp": "DELETE FROM demo_otp WHERE email IN (SELECT email FROM demo_otp_accounts WHERE account=?)",
+        }.items():
+            if table in tables:
+                db.execute(statement, (account,))
 
     def close_access(self, account):
         """Withdraw access at once: no session, no sign-in, no background sync. The data stays."""
@@ -258,7 +271,7 @@ class Workspace:
             prepare_access(db)
             self._require_account(db, account)
             db.execute("INSERT OR IGNORE INTO web_closed_accounts VALUES (?, ?)", (account, int(time.time())))
-            self.end_sessions(db, account)
+            self._end_everything(db, account)
 
     def open_access(self, account):
         """Allow sign-in again. Earlier sessions stay ended."""
@@ -333,9 +346,9 @@ class Workspace:
             db.execute("DELETE FROM sessions WHERE token=?", (digest(token),))
 
     def items(self, account, table, *, query="", status=""):
-        fields = TABLES.get(table)
-        if fields is None:
+        if not isinstance(table, str) or table not in TABLES:
             raise Rejected(400, "Недопустимый список.")
+        fields = TABLES[table]
         if (not isinstance(query, str) or len(query) > 160 or not isinstance(status, str)
                 or status and (table != "tasks" or status not in STATUSES)):
             raise Rejected(400, "Недопустимый фильтр.")

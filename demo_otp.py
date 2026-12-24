@@ -53,6 +53,9 @@ def start(workspace, value, deliver, key):
     with workspace.connect(write=True) as db:
         require_fixture(db)
         now = int(time.time())  # after the wait for the lock
+        known = db.execute("SELECT account FROM demo_otp_accounts WHERE email=?", (email,)).fetchone()
+        if known is not None:
+            workspace.actor(db, known["account"])  # no code for an account whose access is closed
         previous = db.execute("SELECT requested FROM demo_otp WHERE email=?", (email,)).fetchone()
         if previous is not None and now - previous["requested"] < 45:
             raise Rejected(429, "Запросить новый код можно через 45 секунд.")

@@ -13,6 +13,7 @@ from contextlib import closing
 from unittest import mock
 
 import neuroday_preferences
+import demo_otp
 from demo_core import Rejected, Workspace
 from staging import supervise
 from staging.backup import copy_workspace
@@ -154,6 +155,8 @@ class RestoreCheckTests(unittest.TestCase):
         self.original, self.restored = (Path(temporary.name) / name for name in ("live.sqlite", "restored.sqlite"))
         workspace = Workspace(self.original)
         workspace.initialize(allow_fixtures=True)
+        demo_otp.prepare(workspace)
+        demo_otp.start(workspace, "anna@neuroday.test", lambda *_: None, b"key")
         with workspace.connect(write=True) as db:
             self.token = workspace.issue_session(db, 1)
         copy_workspace(self.original, self.restored)
@@ -178,6 +181,10 @@ class RestoreCheckTests(unittest.TestCase):
         with Workspace(self.restored).connect(write=True) as db:
             Workspace.issue_session(db, 1)
         self.assertEqual(problems(self.original, self.restored), ["sessions: sign-in state is kept"])
+
+    def test_kept_sign_in_code_is_noticed(self):
+        demo_otp.start(Workspace(self.restored), "anna@neuroday.test", lambda *_: None, b"key")
+        self.assertEqual(problems(self.original, self.restored), ["demo_otp: sign-in state is kept"])
 
     def test_damage_is_noticed(self):
         with closing(sqlite3.connect(self.restored)) as db, db:

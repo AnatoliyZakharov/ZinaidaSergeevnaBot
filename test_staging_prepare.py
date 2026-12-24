@@ -137,6 +137,33 @@ class PrepareTests(unittest.TestCase):
         self.assertIn("neuroday_web.py", result.stderr)
         self.assertFalse((self.stand / "context").exists())
 
+    def test_failed_run_leaves_no_earlier_context(self):
+        self.prepared()
+        (self.stand / "data/workspace.sqlite").write_text("data")
+        (self.stand / "context/neuroday_planted.py").write_text("planted")
+        (self.repo / ".git/HEAD").write_text("ref: refs/heads/missing\n")
+        self.assertEqual(self.prepare(self.stand).returncode, 1)
+        self.assertEqual({path.name for path in self.stand.iterdir()}, {".env", "data", "tls", "mail"})
+        self.assertEqual((self.stand / "data/workspace.sqlite").read_text(), "data")
+
+    def test_documented_start_stops_after_a_failed_preparation(self):
+        text = (ROOT / "docs/NEURODAY_WEB.md").read_text(encoding="utf-8")
+        block, = [part.split("```")[0] for part in text.split("```bash\n")[1:] if "staging/prepare.py" in part.split("```")[0]]
+        tools = self.base / "tools"
+        tools.mkdir()
+        log = self.base / "log"
+        for name, code in (("python3", '[ "$STEP" != prepare ]'), ("docker", 'case " $* " in *" $STEP "*) exit 1;; esac')):
+            (tools / name).write_text(f'#!/bin/sh\necho "{name} ${{ZINA_RUNTIME-unset}} $*" >> "$LOG"\n{code}\n')
+            (tools / name).chmod(0o755)
+        for step, calls in (("prepare", 1), ("build", 2), ("run", 3), ("none", 4)):
+            log.unlink(missing_ok=True)
+            result = subprocess.run(["bash", "-c", block], cwd=self.base, capture_output=True, text=True, env={
+                **os.environ, "PATH": f"{tools}:{os.environ['PATH']}", "STEP": step, "LOG": str(log),
+                "ZINA_RUNTIME": "/another/stand"})
+            lines = log.read_text().splitlines()
+            self.assertEqual((len(lines), result.returncode == 0), (calls, step == "none"), lines)
+            self.assertTrue(all(line.startswith("docker unset ") for line in lines[1:]), lines)
+
     def test_committed_link_is_kept_as_a_link(self):
         (self.repo / "demo_web/link.js").symlink_to("app.js")
         self.commit()
@@ -275,6 +302,13 @@ class PrepareTests(unittest.TestCase):
                 with self.assertRaises(module.Refused):
                     module.open_own(name, folder, directory=directory)
 
+    def test_folder_of_another_user_in_the_path_is_refused(self):
+        module = self.module()
+        os.close(module.open_parent(str(self.work / "stand")))
+        with mock.patch.object(module.os, "getuid", return_value=os.getuid() + 1), \
+                self.assertRaisesRegex(module.Refused, "Other users can replace"):
+            module.open_parent(str(self.work / "stand"))
+
     def test_folder_open_to_a_shared_group_is_refused(self):
         module = self.module()
         shared = self.work / "shared"
@@ -285,10 +319,15 @@ class PrepareTests(unittest.TestCase):
         with mock.patch.object(module, "private_group", return_value=True):
             os.close(module.open_parent(str(shared / "stand")))
         user, group = mock.Mock(pw_gid=7, pw_name="anna"), mock.Mock(gr_name="anna", gr_mem=[])
+        others = [user, mock.Mock(pw_gid=9, pw_name="boris")]
         with mock.patch.object(module.pwd, "getpwuid", return_value=user), \
+                mock.patch.object(module.pwd, "getpwall", return_value=others), \
                 mock.patch.object(module.grp, "getgrgid", return_value=group):
             self.assertTrue(module.private_group(7))
             self.assertFalse(module.private_group(8))
+            others[1].pw_gid = 7  # the main group of another user: not listed as a member
+            self.assertFalse(module.private_group(7))
+            others.pop()
             group.gr_mem = ["boris"]
             self.assertFalse(module.private_group(7))
             group.gr_mem, group.gr_name = [], "staff"

@@ -51,7 +51,8 @@ def private_group(group):
         entry = grp.getgrgid(group)
     except KeyError:
         return False
-    return group == user.pw_gid and entry.gr_name == user.pw_name and set(entry.gr_mem) <= {user.pw_name}
+    members = {*entry.gr_mem, *(other.pw_name for other in pwd.getpwall() if other.pw_gid == group)}
+    return group == user.pw_gid and entry.gr_name == user.pw_name and members <= {user.pw_name}
 
 
 def open_parent(path):
@@ -199,9 +200,11 @@ def blob_id(path, like):
 
 def prepare_context(root):
     """Replace the build context with the files of the current commit and compare the result."""
+    os.fchdir(root)
+    if os.path.lexists("context"):  # first: after a failure there must be nothing to build from
+        shutil.rmtree("context")
     expected = committed_files()
     archive = git("archive", "--format=tar", "HEAD")
-    os.fchdir(root)
     temporary = f"context.{os.urandom(8).hex()}"
     os.mkdir(temporary, 0o700)
     try:
@@ -215,8 +218,6 @@ def prepare_context(root):
         if different:
             raise Refused(f"The build context differs from the commit: {sorted(different)[:5]}")
         os.chmod(temporary, 0o755)
-        if os.path.lexists("context"):
-            shutil.rmtree("context")
         os.rename(temporary, "context")
     finally:
         if os.path.lexists(temporary):
@@ -240,6 +241,7 @@ def main(arguments):
     write_settings(path, root)  # first: an interrupted run leaves a folder that can be prepared again
     prepare_folders(root)
     prepare_context(root)
+    print(f"Prepared: {path}")
 
 
 if __name__ == "__main__":

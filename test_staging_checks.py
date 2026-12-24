@@ -1,4 +1,5 @@
 """The checks of the stand must notice failures and leave no processes behind."""
+import importlib
 import os
 from pathlib import Path
 import signal
@@ -124,6 +125,26 @@ class BrowserCheckTests(unittest.TestCase):
                                     capture_output=True, text=True, env={**os.environ, **environment})
             self.assertEqual(result.returncode, 1)
             self.assertIn("run without -O", result.stderr)
+
+    def test_worker_runs_the_given_scenarios_itself_and_never_none(self):
+        # The unit tests run without Playwright.
+        with mock.patch.dict(sys.modules, {"playwright": mock.Mock(), "playwright.sync_api": mock.Mock()}):
+            sys.modules.pop("staging.check_browser", None)
+            check_browser = importlib.import_module("staging.check_browser")
+        with mock.patch.object(check_browser, "run_scenarios", return_value=0) as scenarios, \
+                mock.patch.object(check_browser.supervise, "run", return_value=0) as supervised:
+            for arguments, message in (([check_browser.WORKER], "No scenario"),
+                                       ([check_browser.WORKER, "nosuch"], "Unknown scenario")):
+                with mock.patch.object(sys, "argv", ["check_browser", *arguments]), \
+                        self.assertRaisesRegex(SystemExit, message):
+                    check_browser.main()
+            scenarios.assert_not_called()
+            with mock.patch.object(sys, "argv", ["check_browser", check_browser.WORKER, "timezone"]), \
+                    self.assertRaises(SystemExit) as finished:
+                check_browser.main()
+            self.assertEqual(finished.exception.code, 0)
+            scenarios.assert_called_once_with(["timezone"])
+            supervised.assert_not_called()
 
 
 class RestoreCheckTests(unittest.TestCase):

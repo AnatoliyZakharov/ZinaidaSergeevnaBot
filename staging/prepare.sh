@@ -8,15 +8,19 @@ umask 077
 root=${1-$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/runtime}
 [[ $root == /* ]] || { echo "Pass an absolute path." >&2; exit 1; }
 # Compose reads this path from .env and from "source:target": these characters would change its meaning.
-[[ $root != *[$'\n\r\t"$#:\\`\'']* ]] || { echo "Unsupported character in the path." >&2; exit 1; }
+[[ $root != *[$'\n\r\t"$#:\\`\'']* && $root != *" " ]] || { echo "Unsupported character in the path." >&2; exit 1; }
 for path in "$root" "$root"/{data,tls,mail,.env,tls/dev.key,tls/dev.crt}; do
   [[ ! -L $path ]] || { echo "Refusing symbolic link: $path" >&2; exit 1; }
 done
 # Only a new or empty folder, or one that this script prepared before: never someone else's .env.
 mark='# Neuroday Web synthetic stand'
-if [[ -e $root && ( ! -d $root || -n $(ls -A -- "$root") ) ]] && ! grep -qxF -- "$mark" "$root/.env" 2>/dev/null; then
-  echo "Not a stand folder, refusing to change it: $root" >&2
-  exit 1
+if [[ -e $root ]]; then
+  # An unreadable folder is not an empty one.
+  if [[ ! -d $root ]] || ! content=$(ls -A -- "$root") ||
+     { [[ -n $content ]] && ! grep -qxF -- "$mark" "$root/.env"; }; then
+    echo "Not a stand folder, refusing to change it: $root" >&2
+    exit 1
+  fi
 fi
 install -d -m 0700 "$root" "$root/data" "$root/tls" "$root/mail"
 printf '%s\nZINA_UID=%s\nZINA_GID=%s\nZINA_RUNTIME=%s\n' "$mark" "$(id -u)" "$(id -g)" "$root" > "$root/.env"

@@ -9,6 +9,8 @@ if (exec 3<>/dev/tcp/127.0.0.1/8443) 2>/dev/null; then
   echo "Port 8443 is busy: another stand is running." >&2
   exit 1
 fi
+# Bash 3.2 does not stop on a failed [[ ]] by itself.
+fail() { echo "FAIL: $1" >&2; exit 1; }
 root=
 project="neuroday-check-$$-$RANDOM"
 compose() { docker compose -f "$PWD/compose.yml" -p "$project" --env-file "$root/.env" "$@"; }
@@ -16,7 +18,7 @@ finish() {
   status=$?
   trap - EXIT
   trap '' INT TERM
-  if [[ -f $root/.env ]]; then
+  if [[ -n $root && -f $root/.env ]]; then
     [[ $status == 0 ]] || compose logs --no-color --tail 50 || true
     if ! compose down --timeout 5 --remove-orphans --rmi local; then
       echo "Cleanup failed: project $project, folder $root" >&2
@@ -31,7 +33,7 @@ trap finish EXIT
 # Inside staging on purpose: the build context check below must meet a real key.
 root=$(mktemp -d "$PWD/runtime-check.XXXXXXXX")
 ./prepare.sh "$root"
-compose config --format json | python3 -c '
+compose config --format json | python3 -I -c '
 import json, os, sys
 root = sys.argv[1]
 service = json.load(sys.stdin)["services"]["workspace"]
@@ -45,7 +47,7 @@ cp Dockerfile.dockerignore "$root/Dockerfile.dockerignore"
 docker build --quiet -f "$root/Dockerfile" --output "type=local,dest=$root/context" ..
 (cd "$root/context" && find . ! -type d | sed 's|^\./||' | LC_ALL=C sort) > "$root/context.txt"
 git -C .. ls-files | LC_ALL=C sort > "$root/tracked.txt"
-[[ -s $root/context.txt ]]
+[[ -s $root/context.txt ]] || fail "empty build context"
 extra=$(LC_ALL=C comm -23 "$root/context.txt" "$root/tracked.txt")
 [[ -z $extra ]] || { printf 'Not from the repository, but in the build context:\n%s\n' "$extra" >&2; exit 1; }
 
@@ -63,7 +65,7 @@ email=container@neuroday.test
 challenge=$(call -d "{\"email\":\"$email\"}" "$origin/api/email/code" | field challenge)
 code=$(cat "$root/mail/$email"-*.txt)
 linked=$(call -d "{\"email\":\"$email\",\"challenge\":\"$challenge\",\"code\":\"$code\"}" "$origin/api/email/verify" | field linked)
-[[ $linked == True ]]
+[[ $linked == True ]] || fail "sign-in"
 compose exec -T workspace python -m staging.backup backup /data/workspace.sqlite /data/copy.sqlite
 compose exec -T workspace python -m staging.backup restore /data/copy.sqlite /data/restored.sqlite
-[[ $(compose exec -T workspace id -u) == "$(id -u)" ]]
+[[ $(compose exec -T workspace id -u) == "$(id -u)" ]] || fail "unexpected user in the container"

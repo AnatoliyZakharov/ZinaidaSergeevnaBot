@@ -32,7 +32,7 @@ python -m saas_demo serve --db "$stand/workspace.sqlite" --cert "$stand/dev.crt"
 Откройте `https://127.0.0.1:8443/`, войдите как `anna@neuroday.test`, код возьмите из последнего файла в
 `$stand/mail`. Этому адресу доступны синтетические Google Calendar и Google Tasks.
 
-На Linux с Docker тот же стенд можно запустить в контейнере:
+На Linux с Docker стенд можно запустить в контейнере. Синтетических Google Calendar и Google Tasks в нём нет:
 
 ```bash
 staging/prepare.sh

@@ -87,11 +87,18 @@ class PrepareStandTests(unittest.TestCase):
             project = root / "project"
             project.mkdir(mode=0o755)
             (project / ".env").write_text("OWN=1\n")
+            unreadable = root / "unreadable"
+            unreadable.mkdir()
+            (unreadable / ".env").write_text("OWN=2\n")
+            unreadable.chmod(0o300)
             (root / "link").symlink_to(stand)
-            for refused in ((str(project),), (str(root / "link"),), ("",), ("relative",), (str(root / "a"), "b"),
-                            *((str(root / name),) for name in ("a:b", "a$b", "a #b", "a\nZINA_UID=0", "a'b", 'a"b'))):
+            for refused in ((str(project),), (str(unreadable),), (str(root / "link"),), ("",), ("relative",), (str(root / "a"), "b"),
+                            *((str(root / name),) for name in ("a:b", "a$b", "a #b", "a\nZINA_UID=0", "a'b", "a ", 'a"b'))):
                 self.assertEqual(self.prepare(*refused).returncode, 1, refused)
-            self.assertEqual({path.name for path in root.iterdir()}, {"new stand", "project", "link"})
+            self.assertEqual({path.name for path in root.iterdir()}, {"new stand", "project", "unreadable", "link"})
+            self.assertEqual(unreadable.stat().st_mode & 0o777, 0o300)
+            unreadable.chmod(0o700)
+            self.assertEqual((unreadable / ".env").read_text(), "OWN=2\n")
             self.assertEqual((project / ".env").read_text(), "OWN=1\n")
             self.assertEqual(project.stat().st_mode & 0o777, 0o755)
             self.assertEqual(sorted(path.name for path in project.iterdir()), [".env"])

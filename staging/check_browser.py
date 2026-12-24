@@ -2,6 +2,7 @@
 
 Every scenario starts its own local stand with a new fixture database.
 python -m staging.check_browser [scenario ...]; NEURODAY_BROWSER_CHANNEL=chrome uses the installed Chrome."""
+import faulthandler
 import os
 import re
 import socket
@@ -11,12 +12,10 @@ import sys
 import tempfile
 import time
 import traceback
-from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 import urllib.error
 import urllib.request
 from pathlib import Path
-from threading import Lock
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -930,11 +929,13 @@ def check_slow_scripts(browser, origin, mailbox):
     page.route("**/api/session", answer)
     page.add_init_script("window.MediaRecorder ||= class { static isTypeSupported() { return true; } };")
     for script in ("voice.js", "entry.js", "workflow.js"):
+        page.wait_for_load_state("networkidle")  # requests of the previous page do not count
         asked.clear()
         page.route("**/" + script, lambda route: held.append(route))
         page.reload(wait_until="commit")
         page.wait_for_timeout(500)
-        assert len(held) == 1 and not asked, f"session requested before {script} has loaded"
+        assert held, f"{script} was not requested"
+        assert not asked, f"session requested before {script} has loaded"
         held.pop().continue_()
         expect(page.locator("#workspace")).to_be_visible()
         expect(page.locator("#account-name")).to_have_text(session["name"])
@@ -1011,23 +1012,13 @@ def check_provider_workflows(browser, origin, _mailbox, session):
     expect(inbox.locator("article").filter(has_text="План на день · 07.12.2026")).to_have_count(0)
 
 
-used_ports = set()
-ports_lock = Lock()
-
-
 def free_port():
-    """Scenarios run in parallel: never hand out the same port twice."""
-    with ports_lock:
-        while True:
-            with socket.socket() as listener:
-                listener.bind(("127.0.0.1", 0))
-                port = listener.getsockname()[1]
-            if port not in used_ports:
-                used_ports.add(port)
-                return port
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        return listener.getsockname()[1]
 
 
-def run_synthetic(check_scenario, *, providers=False):
+def run_synthetic(browser, check_scenario, *, providers=False):
     repo = Path(__file__).resolve().parent.parent
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
@@ -1075,13 +1066,13 @@ def run_synthetic(check_scenario, *, providers=False):
                         time.sleep(0.05)
                 else:
                     raise RuntimeError("Synthetic server did not start")
-                with sync_playwright() as playwright:
-                    browser = playwright.chromium.launch(headless=True, channel=os.environ.get("NEURODAY_BROWSER_CHANNEL") or None)
-                    if providers:
-                        check_scenario(browser, origin, mailbox, fixture_session)
-                    else:
-                        check_scenario(browser, origin, mailbox)
+                if providers:
+                    check_scenario(browser, origin, mailbox, fixture_session)
+                else:
+                    check_scenario(browser, origin, mailbox)
             finally:
+                for context in browser.contexts:
+                    context.close()
                 server.terminate()
 
 
@@ -1101,22 +1092,24 @@ SCENARIOS = {
 
 def main():
     names = sys.argv[1:] or list(SCENARIOS)
-
-    def run(name):
-        start = time.monotonic()
-        try:
-            run_synthetic(SCENARIOS[name], providers=name == "providers")
-        except Exception as error:
-            return name, error, time.monotonic() - start
-        return name, None, time.monotonic() - start
-
+    # Not every Playwright call has a time limit: a hang must end as a visible failure.
+    faulthandler.dump_traceback_later(300, exit=True)
     failed = False
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        for name, error, seconds in pool.map(run, names):
-            print(f"{'FAIL' if error else 'PASS'} {name} ({seconds:.0f} s)", flush=True)
-            if error:
+    # One browser for all scenarios, a separate empty profile for each.
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(channel=os.environ.get("NEURODAY_BROWSER_CHANNEL") or None)
+        for name in names:
+            start = time.monotonic()
+            try:
+                run_synthetic(browser, SCENARIOS[name], providers=name == "providers")
+            except Exception:
                 failed = True
-                traceback.print_exception(error)
+                traceback.print_exc()
+                result = "FAIL"
+            else:
+                result = "PASS"
+            print(f"{result} {name} ({time.monotonic() - start:.0f} s)", flush=True)
+        browser.close()
     sys.exit(failed)
 
 

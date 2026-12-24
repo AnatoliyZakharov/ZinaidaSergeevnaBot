@@ -259,7 +259,7 @@ async def mutate(workspace, account, verified_subject, operation, *, transport, 
         with workspace.connect() as db:
             db.execute("BEGIN")
             recheck_mutation(db, workspace, account, operation, target, guard)
-    except Exception:
+    except BaseException:  # a cancelled request has not been sent either
         abandon_mutation(workspace, operation, target)
         raise
     if unchanged:
@@ -361,7 +361,7 @@ async def _fixture_task_mutation(workspace, account, subject, operation, transpo
         with workspace.connect() as db:
             db.execute("BEGIN")
             recheck_mutation(db, workspace, account, operation, target, guard)
-    except Exception:
+    except BaseException:  # a cancelled request has not been sent either
         abandon_mutation(workspace, operation, target)
         raise
     parameters = {}
@@ -425,7 +425,7 @@ async def mutate_fixture(workspace, account, verified_subject, payload, *, trans
         with workspace.connect() as db:
             db.execute("BEGIN")
             _fixture_list_current(db, workspace, account, operation, target, guard)
-    except Exception:
+    except BaseException:  # a cancelled request has not been sent either
         abandon_fixture_list(workspace, operation, target)
         raise
     try:

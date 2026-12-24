@@ -14,7 +14,7 @@ class TelegramIngestTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.workspace = Workspace(Path(temp.name) / "workspace.sqlite")
-        self.workspace.initialize()
+        self.workspace.initialize(allow_fixtures=True)
         demo_workflows.prepare(self.workspace)
         ingest.prepare(self.workspace)
         self.update = {"bot_id": 73, "bound_actor": 4301, "private_chat": 4301,

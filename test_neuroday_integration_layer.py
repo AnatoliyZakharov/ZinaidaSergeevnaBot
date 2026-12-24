@@ -77,7 +77,7 @@ class _WorkspaceCase(unittest.TestCase):
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.workspace = Workspace(Path(directory.name) / "workspace.sqlite")
-        self.workspace.initialize()
+        self.workspace.initialize(allow_fixtures=True)
         flow.prepare(self.workspace)
 
     def max_task_id(self):
@@ -306,7 +306,7 @@ class GoogleTasksConfirmedWriteTest(unittest.IsolatedAsyncioTestCase):
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.workspace = Workspace(Path(directory.name) / "workspace.sqlite")
-        self.workspace.initialize()
+        self.workspace.initialize(allow_fixtures=True)
         flow.prepare(self.workspace)
         neuroday_google_tasks.prepare(self.workspace)
         self.writer = FixtureWriter()
@@ -730,7 +730,7 @@ class IntegrationsHardeningTest(unittest.IsolatedAsyncioTestCase):
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         workspace = Workspace(Path(directory.name) / "workspace.sqlite")
-        workspace.initialize()
+        workspace.initialize(allow_fixtures=True)
         neuroday_calendar_projection.prepare(workspace)
         with workspace.connect(write=True) as db:
             for space in (1, 2):

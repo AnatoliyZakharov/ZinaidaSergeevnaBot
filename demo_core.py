@@ -1,11 +1,9 @@
 """Application commands for the isolated personal workspace prototype."""
 import hashlib
-import re
 import secrets
 import sqlite3
 import time
-from contextlib import contextmanager
-from datetime import datetime
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 from my_tasks import ST_CANCELLED, ST_DONE, ST_IN_WORK, ST_UNVERIFIED
@@ -19,6 +17,8 @@ SCHEMA_ID = 1514753601
 FIXTURE_SCHEMA_ID = 1514753602
 SESSION_SECONDS = 3600
 LINK_SECONDS = 300
+FIXTURE_ACCOUNTS = 2  # Анна and Борис
+RESERVED_ACCOUNTS = 1000  # ids up to this one never belong to a real account
 
 
 class Rejected(Exception):
@@ -31,6 +31,29 @@ def digest(secret):
     if not isinstance(secret, str) or not 1 <= len(secret) <= 128:
         raise Rejected(400, "Недопустимый код.")
     return hashlib.sha256(secret.encode()).hexdigest()
+
+
+def is_fixture(db):
+    return db.execute("PRAGMA application_id").fetchone()[0] == FIXTURE_SCHEMA_ID
+
+
+def require_fixture(db):
+    """Refuse synthetic data and test sign-in outside a database created for them."""
+    if not is_fixture(db):
+        raise Rejected(403, "Команда требует отдельную SQLite, созданную с --allow-fixtures.")
+
+
+def prepare_access(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS web_closed_accounts (
+        account INTEGER PRIMARY KEY REFERENCES accounts(id), closed_at INTEGER NOT NULL)""")
+    if not is_fixture(db):
+        # Whatever code adds an account, it cannot take the id of a synthetic one.
+        for event in ("INSERT", "UPDATE"):
+            db.execute(f"""CREATE TRIGGER IF NOT EXISTS web_reserved_accounts_{event.lower()} AFTER {event} ON accounts
+                WHEN NEW.id <= {RESERVED_ACCOUNTS}
+                BEGIN
+                    SELECT RAISE(ABORT, 'this account id is reserved for synthetic data');
+                END""")
 
 
 _ID_FLOOR_TABLES = ("tasks", "schedule")
@@ -126,15 +149,19 @@ class Workspace:
 
     def fixture_writes_enabled(self):
         with self.connect() as db:
-            return db.execute("PRAGMA application_id").fetchone()[0] == FIXTURE_SCHEMA_ID
+            return is_fixture(db)
 
     def require_fixture_writes(self):
-        if not self.fixture_writes_enabled():
-            raise Rejected(403, "Команда требует отдельную SQLite, созданную с --allow-fixtures.")
+        with self.connect() as db:
+            require_fixture(db)
 
     def require_private_preview(self):
         if self.fixture_writes_enabled():
             raise Rejected(403, "Базу синтетических фикстур нельзя использовать на закрытом стенде.")
+        with self.connect() as db:
+            # Databases created before the ids were reserved hold the synthetic accounts too.
+            if db.execute("SELECT 1 FROM accounts WHERE id <= ?", (RESERVED_ACCOUNTS,)).fetchone():
+                raise Rejected(403, "В базе есть синтетические аккаунты. Создайте новую базу.")
 
     def initialize(self, *, allow_fixtures=False):
         # Exclusive creation guards against invoking setup on legacy SQLite.
@@ -172,80 +199,99 @@ class Workspace:
                     UNIQUE(space, external_id)
                 );
             """)
-            for actor, name in [(1, "Анна"), (2, "Борис")]:
-                db.execute("INSERT INTO accounts VALUES (?, ?)", (actor, name))
-                db.execute("INSERT INTO spaces VALUES (?, ?)", (actor, actor))
-                for suffix, title in enumerate(("Сверить план недели", "Подготовить протокол",
-                                                "Ответить на письмо"), 1):
-                    db.execute("INSERT INTO tasks VALUES (?, ?, ?, ?, ?, 1)",
-                               (actor * 100 + suffix, actor, f"{title} · {name}", ST_IN_WORK,
-                                f"fixture:task:{suffix}"))
-                for suffix, title in enumerate(("Утреннее планирование", "Встреча по проекту"), 1):
-                    db.execute("INSERT INTO schedule VALUES (?, ?, ?, ?, ?, 1)",
-                               (actor * 100 + suffix, actor, f"{title} · {name}",
-                                f"2026-12-0{suffix + 2}T10:00", f"fixture:event:{suffix}"))
+            prepare_access(db)
+            if allow_fixtures:
+                self._add_fixtures(db)
             ensure_id_floor(db, fresh=True)
+
+    @staticmethod
+    def _add_fixtures(db):
+        for actor, name in [(1, "Анна"), (2, "Борис")]:
+            db.execute("INSERT INTO accounts VALUES (?, ?)", (actor, name))
+            db.execute("INSERT INTO spaces VALUES (?, ?)", (actor, actor))
+            for suffix, title in enumerate(("Сверить план недели", "Подготовить протокол",
+                                            "Ответить на письмо"), 1):
+                db.execute("INSERT INTO tasks VALUES (?, ?, ?, ?, ?, 1)",
+                           (actor * 100 + suffix, actor, f"{title} · {name}", ST_IN_WORK,
+                            f"fixture:task:{suffix}"))
+            for suffix, title in enumerate(("Утреннее планирование", "Встреча по проекту"), 1):
+                db.execute("INSERT INTO schedule VALUES (?, ?, ?, ?, ?, 1)",
+                           (actor * 100 + suffix, actor, f"{title} · {name}",
+                            f"2026-12-0{suffix + 2}T10:00", f"fixture:event:{suffix}"))
+
+    def system_scope(self):
+        """Authority for work without a session. A plain workspace needs none, GuardedWorkspace does."""
+        return nullcontext()
+
+    def prepare(self):
+        """Bring an existing database up to date before it is served."""
+        with self.connect(write=True) as db:
+            prepare_access(db)
+            ensure_id_floor(db)
 
     @staticmethod
     def actor(db, account):
         row = db.execute(
             "SELECT accounts.name, spaces.id AS space FROM accounts JOIN spaces "
-            "ON spaces.owner = accounts.id WHERE accounts.id = ?", (account,),
+            "ON spaces.owner = accounts.id WHERE accounts.id = ? "
+            "AND accounts.id NOT IN (SELECT account FROM web_closed_accounts)", (account,),
         ).fetchone()
         if row is None:
             raise Rejected(403, "Доступ к пространству закрыт.")
         return row
 
-    def prepare_email_auth(self):
-        with self.connect(write=True) as db:
-            db.execute("""
-                CREATE TABLE IF NOT EXISTS demo_email_credentials (
-                    email TEXT PRIMARY KEY,
-                    account INTEGER NOT NULL UNIQUE REFERENCES accounts(id),
-                    salt BLOB NOT NULL,
-                    verifier BLOB NOT NULL
-                )
-            """)
-            ensure_id_floor(db)
-
-    def email_auth(self, email, password, *, register=False, previous_token=None):
-        address = email.strip().lower() if isinstance(email, str) else ""
-        if not re.fullmatch(r"[a-z0-9][a-z0-9._+-]{0,62}@example[.]test", address):
-            raise Rejected(400, "Введите тестовый адрес вида anna@example.test.")
-        if not isinstance(password, str) or not 12 <= len(password) <= 128:
-            raise Rejected(400, "Пароль должен содержать от 12 до 128 символов.")
-
-        with self.connect(write=True) as db:
-            row = db.execute(
-                "SELECT account, salt, verifier FROM demo_email_credentials WHERE email = ?",
-                (address,),
-            ).fetchone()
-            salt = secrets.token_bytes(16) if row is None else row["salt"]
-            verifier = hashlib.scrypt(
-                password.encode(), salt=salt, n=2**15, r=8, p=1, maxmem=64 * 1024**2
-            )
-            if register:
-                if row is not None:
-                    raise Rejected(409, "Этот тестовый адрес уже зарегистрирован.")
-                name = address.split("@", 1)[0]
-                account = db.execute("INSERT INTO accounts (name) VALUES (?) RETURNING id",
-                                     (name,)).fetchone()[0]
-                space = db.execute("INSERT INTO spaces (owner) VALUES (?) RETURNING id",
-                                   (account,)).fetchone()[0]
-                db.execute("INSERT INTO demo_email_credentials VALUES (?, ?, ?, ?)",
-                           (address, account, salt, verifier))
-                db.execute("INSERT INTO tasks (id, space, title, status, external_id) VALUES (?, ?, ?, ?, ?)",
-                           (next_id(db, "tasks"), space, "Сверить план недели", ST_IN_WORK, "sample:task"))
-                db.execute("INSERT INTO schedule (id, space, title, starts_at, external_id) VALUES (?, ?, ?, ?, ?)",
-                           (next_id(db, "schedule"), space, "Утреннее планирование", "2026-12-03T10:00", "sample:event"))
-            else:
-                if row is None or not secrets.compare_digest(verifier, row["verifier"]):
-                    raise Rejected(401, "Адрес или пароль не подошёл.")
-                account = row["account"]
-            return self.issue_session(db, account, previous_token)
+    @staticmethod
+    def create_account(db, name):
+        """Add an account with its own empty space. A real one never gets the id of a synthetic one."""
+        lowest = FIXTURE_ACCOUNTS if is_fixture(db) else RESERVED_ACCOUNTS
+        account = max(lowest, db.execute("SELECT COALESCE(MAX(id), 0) FROM accounts").fetchone()[0]) + 1
+        db.execute("INSERT INTO accounts(id, name) VALUES (?, ?)", (account, name))
+        db.execute("INSERT INTO spaces(owner) VALUES (?)", (account,))
+        return account
 
     @staticmethod
-    def issue_session(db, account, previous_token=None):
+    def _end_everything(db, account):
+        """End the sessions of an account and whatever was started on its behalf.
+
+        A provider may answer a request long after this, even when access is open again. Every late write
+        compares the revision of its connection or the token of its job, so new values here refuse it."""
+        db.execute("DELETE FROM sessions WHERE account=?", (account,))
+        db.execute("DELETE FROM links WHERE account=?", (account,))
+        # These tables belong to optional parts of the application.
+        tables = {row[0] for row in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
+        for table, statement in {
+            "web_google_state": "DELETE FROM web_google_state WHERE account=?",
+            "web_google_connections": "UPDATE web_google_connections SET revision=lower(hex(randomblob(16))) WHERE account=?",
+            "web_daily_jobs": "UPDATE web_daily_jobs SET token=lower(hex(randomblob(24))) "
+                              "WHERE account=? AND status IN ('running','consumed')",
+            "demo_otp": "DELETE FROM demo_otp WHERE email IN (SELECT email FROM demo_otp_accounts WHERE account=?)",
+        }.items():
+            if table in tables:
+                db.execute(statement, (account,))
+
+    def close_access(self, account):
+        """Withdraw access at once: no session, no sign-in, no background sync. The data stays."""
+        with self.connect(write=True) as db:
+            prepare_access(db)
+            self._require_account(db, account)
+            db.execute("INSERT OR IGNORE INTO web_closed_accounts VALUES (?, ?)", (account, int(time.time())))
+            self._end_everything(db, account)
+
+    def open_access(self, account):
+        """Allow sign-in again. Earlier sessions stay ended."""
+        with self.connect(write=True) as db:
+            prepare_access(db)
+            self._require_account(db, account)
+            db.execute("DELETE FROM web_closed_accounts WHERE account=?", (account,))
+
+    @staticmethod
+    def _require_account(db, account):
+        if db.execute("SELECT 1 FROM accounts WHERE id=?", (account,)).fetchone() is None:
+            raise Rejected(404, "Аккаунт не найден.")
+
+    @classmethod
+    def issue_session(cls, db, account, previous_token=None):
+        cls.actor(db, account)
         token = secrets.token_urlsafe(32)
         csrf = secrets.token_urlsafe(32)
         now = int(time.time())
@@ -261,9 +307,10 @@ class Workspace:
             raise Rejected(400, "Выберите тестовый профиль.")
         code = secrets.token_urlsafe(18)
         browser = secrets.token_urlsafe(32)
-        now = int(time.time())
         with self.connect(write=True) as db:
+            require_fixture(db)
             self.actor(db, account)
+            now = int(time.time())  # after the wait for the lock
             db.execute("DELETE FROM links WHERE expires <= ?", (now,))
             db.execute("INSERT INTO links VALUES (?, ?, ?, ?, 0)",
                        (digest(code), digest(browser), account, now + LINK_SECONDS))
@@ -278,8 +325,8 @@ class Workspace:
                 raise Rejected(403, "Код недействителен для этого профиля.")
 
     def finish_link(self, code, browser, previous_token=None):
-        now = int(time.time())
         with self.connect(write=True) as db:
+            now = int(time.time())  # after the wait for the lock
             row = db.execute("DELETE FROM links WHERE code=? AND browser=? AND confirmed=1 "
                              "AND expires>? RETURNING account",
                              (digest(code), digest(browser), now)).fetchone()
@@ -303,8 +350,11 @@ class Workspace:
             db.execute("DELETE FROM sessions WHERE token=?", (digest(token),))
 
     def items(self, account, table, *, query="", status=""):
+        if not isinstance(table, str) or table not in TABLES:
+            raise Rejected(400, "Недопустимый список.")
         fields = TABLES[table]
-        if len(query) > 160 or status and (table != "tasks" or status not in STATUSES):
+        if (not isinstance(query, str) or len(query) > 160 or not isinstance(status, str)
+                or status and (table != "tasks" or status not in STATUSES)):
             raise Rejected(400, "Недопустимый фильтр.")
         with self.connect() as db:
             space = self.actor(db, account)["space"]
@@ -333,7 +383,9 @@ class Workspace:
         return self.snapshot(account)
 
     def edit(self, account, table, item_id, values):
-        """One application command used by HTTP and Telegram; never calls providers."""
+        """Edit a task. Meetings have rules of their own: see demo_workflows."""
+        if table != "tasks":
+            raise Rejected(400, "Редактируйте встречу через карточку календаря.")
         fields = TABLES[table]
         version = values.get("version")
         if type(version) is not int or not 1 <= version < 2**63 - 1:
@@ -348,22 +400,13 @@ class Workspace:
             updates["title"] = title.strip()
         if "status" in updates and updates["status"] not in STATUSES:
             raise Rejected(400, "Выберите допустимый статус.")
-        if "starts_at" in updates:
-            date = updates["starts_at"]
-            try:
-                if not isinstance(date, str) or datetime.fromisoformat(date).isoformat(
-                    timespec="minutes"
-                ) != date or len(date) != 16:
-                    raise ValueError
-            except ValueError:
-                raise Rejected(400, "Введите дату и время.") from None
         with self.connect(write=True) as db:
             space = self.actor(db, account)["space"]
             found = db.execute(f"SELECT * FROM {table} WHERE space=? AND id=?",
                                (space, item_id)).fetchone()
             if found is None:
                 raise Rejected(404, "Запись не найдена.")
-            if table == "tasks" and found["status"] == ST_UNVERIFIED:
+            if found["status"] == ST_UNVERIFIED:
                 raise Rejected(400, "Сначала подтвердите импортированную задачу.")
             if found["version"] != version:
                 raise Rejected(409, "Запись уже изменилась. Обновите список.")
@@ -374,7 +417,3 @@ class Workspace:
                 (*updates.values(), space, item_id, version),
             ).fetchone()
             return dict(row)
-
-    def run_background(self, account, item_id, version, status):
-        """Fixture-only job uses the principal bound by the caller and the same CAS."""
-        return self.edit(account, "tasks", item_id, {"version": version, "status": status})

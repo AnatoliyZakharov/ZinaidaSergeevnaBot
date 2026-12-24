@@ -14,7 +14,7 @@ class SharedCommandTests(unittest.IsolatedAsyncioTestCase):
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.workspace = Workspace(Path(directory.name) / "workspace.sqlite")
-        self.workspace.initialize()
+        self.workspace.initialize(allow_fixtures=True)
         demo_workflows.prepare(self.workspace)
         neuroday_preferences.prepare(self.workspace)
 
@@ -104,6 +104,12 @@ class SharedCommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["message"], "Встреч на 2027-03-28: 4.")
         self.assertEqual(calls, ["schedule"])
 
+    def unmarked(self):
+        workspace = Workspace(self.workspace.path.with_name("unmarked.sqlite"))
+        workspace.path.unlink(missing_ok=True)
+        workspace.initialize()
+        return workspace
+
     async def test_voice_recognition_requires_fixture_and_does_not_execute_transcript(self):
         from aiohttp.test_utils import TestClient, TestServer
         from saas_demo import COOKIE, create_app
@@ -118,7 +124,7 @@ class SharedCommandTests(unittest.IsolatedAsyncioTestCase):
             return "Добавь задачу: Голос"
 
         with self.assertRaises(Rejected):
-            create_app(self.workspace, origin, deliver_code=lambda email, code: None, voice_fixture=transcribe)
+            create_app(self.unmarked(), origin, deliver_code=lambda email, code: None, voice_fixture=transcribe)
         app = create_app(fixture, origin, deliver_code=lambda email, code: None, voice_fixture=transcribe)
         with fixture.connect(write=True) as db:
             session = fixture.issue_session(db, 1)
@@ -179,7 +185,7 @@ class SharedCommandTests(unittest.IsolatedAsyncioTestCase):
         fixture.initialize(allow_fixtures=True)
         origin = "https://127.0.0.1:8443"
         with self.assertRaises(Rejected):
-            create_app(self.workspace, origin, deliver_code=lambda email, code: None, admin_fixture_accounts={1})
+            create_app(self.unmarked(), origin, deliver_code=lambda email, code: None, admin_fixture_accounts={1})
         app = create_app(fixture, origin, deliver_code=lambda email, code: None, admin_fixture_accounts={1})
         with fixture.connect(write=True) as db:
             sessions = [fixture.issue_session(db, index) for index in (1, 2)]
@@ -201,7 +207,9 @@ class SharedCommandTests(unittest.IsolatedAsyncioTestCase):
                     point, = result["activity"]
                     self.assertEqual(point["accounts"], 1)
                     self.assertEqual(set(point), {"day", "accounts"})
-                    fixture.email_auth("registered@example.test", "synthetic-password", register=True)
+                    with fixture.connect(write=True) as db:
+                        db.execute("INSERT INTO demo_otp_accounts VALUES ('registered@neuroday.test', ?)",
+                                   (fixture.create_account(db, "registered"),))
                     updated = await client.get("/api/fixture/admin/analytics?days=7", headers=headers)
                     self.assertEqual((await updated.json())["registeredAccounts"], 1)
                     mutation = {**headers, "Origin": origin}
@@ -223,7 +231,7 @@ class SharedCommandTests(unittest.IsolatedAsyncioTestCase):
 
         origin = "https://127.0.0.1:8443"
         with self.assertRaises(Rejected):
-            create_app(self.workspace, origin, deliver_code=lambda email, code: None, reminder_fixture_accounts=(1,))
+            create_app(self.unmarked(), origin, deliver_code=lambda email, code: None, reminder_fixture_accounts=(1,))
         fixture = Workspace(self.workspace.path.with_name("reminders.sqlite"))
         fixture.initialize(allow_fixtures=True)
         app = create_app(fixture, origin, deliver_code=lambda email, code: None, reminder_fixture_accounts=(1,))

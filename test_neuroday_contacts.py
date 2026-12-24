@@ -11,7 +11,7 @@ class ContactsTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.workspace = Workspace(Path(temp.name) / "workspace.sqlite")
-        self.workspace.initialize()
+        self.workspace.initialize(allow_fixtures=True)
         contacts.prepare(self.workspace)
 
     def add(self, account=1, **values):

@@ -13,7 +13,7 @@ class GoogleTasksProjectionTests(unittest.TestCase):
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.workspace = Workspace(Path(directory.name) / "workspace.sqlite")
-        self.workspace.initialize()
+        self.workspace.initialize(allow_fixtures=True)
         flow.prepare(self.workspace)
         prepare(self.workspace)
         self.item = {"_listId": "test-list", "id": "test-task", "title": "Из источника",

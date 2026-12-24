@@ -13,6 +13,8 @@ if not __package__:
 
 from demo_core import Workspace
 
+SIGN_IN_TABLES = {"sessions", "links", "web_google_state", "demo_otp"}
+
 
 def _check_database(connection):
     if [row[0] for row in connection.execute("PRAGMA integrity_check")] != ["ok"]:
@@ -21,8 +23,8 @@ def _check_database(connection):
         raise ValueError("SQLite foreign key check failed.")
 
 
-def copy_workspace(source, destination, *, restore=False):
-    """Publish a checked, private copy without replacing any destination entry."""
+def copy_workspace(source, destination):
+    """Publish a checked, private copy without sign-in state and without replacing any destination entry."""
     destination = Path(destination).absolute()
     with Workspace(source).connect() as original:
         original.execute("PRAGMA query_only = ON")
@@ -37,20 +39,19 @@ def copy_workspace(source, destination, *, restore=False):
                 if snapshot.execute("PRAGMA journal_mode = DELETE").fetchone()[0] != "delete":
                     raise ValueError("Snapshot requires a standalone SQLite file.")
 
-            with Workspace(pending).connect(write=restore) as snapshot:
+            with Workspace(pending).connect(write=True) as snapshot:
                 _check_database(snapshot)
-                if restore:
-                    snapshot.execute("PRAGMA secure_delete = ON")
-                    snapshot.execute("DELETE FROM links")
-                    snapshot.execute("DELETE FROM sessions")
-                    if snapshot.execute(
-                        "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='web_preferences'"
-                    ).fetchone():
-                        snapshot.execute("UPDATE web_preferences SET device=NULL, device_until=0")
-                    if snapshot.execute(
-                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='web_google_state'"
-                    ).fetchone():
-                        snapshot.execute("DELETE FROM web_google_state")
+                snapshot.execute("PRAGMA secure_delete = ON")
+                tables = {row[0] for row in snapshot.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
+                for table in SIGN_IN_TABLES & tables:
+                    snapshot.execute(f"DELETE FROM {table}")
+                if "web_preferences" in tables:
+                    snapshot.execute("UPDATE web_preferences SET device=NULL, device_until=0")
+            with closing(sqlite3.connect(pending, isolation_level=None)) as snapshot:
+                # Free pages may still hold what the workspace deleted long ago.
+                snapshot.execute("PRAGMA temp_store = MEMORY")
+                snapshot.execute("VACUUM")
+                _check_database(snapshot)
 
             # The private temporary file and destination are on the same filesystem.
             # Publishing by hard link is atomic and refuses even a dangling symlink.
@@ -64,7 +65,7 @@ def main(argv=None):
     parser.add_argument("destination", type=Path)
     args = parser.parse_args(argv)
     try:
-        copy_workspace(args.source, args.destination, restore=args.action == "restore")
+        copy_workspace(args.source, args.destination)
     except (OSError, sqlite3.Error, ValueError) as error:
         parser.exit(1, f"Workspace copy refused ({type(error).__name__}).\n")
     print("Verified workspace copy created.")

@@ -13,6 +13,7 @@ import logging
 import os
 import re
 import secrets
+import sqlite3
 import tempfile
 import ssl
 import time
@@ -73,7 +74,7 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
     if (calendar_fixture is not None or voice_fixture is not None or admin_fixture_accounts or mymeet_fixture is not None or telemost_fixture is not None or reminder_fixture_accounts or tasks_fixture is not None) and not fixture_channels:
         raise Rejected(403, "Имитатор интеграций требует отдельную SQLite для фикстур.")
     # All migrations run here, before the first request or worker (they may move the id generation).
-    workspace.prepare_email_auth()
+    workspace.prepare()
     demo_otp.prepare(workspace)
     demo_workflows.prepare(workspace)
     production_calendar.prepare(workspace)
@@ -365,8 +366,6 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
         account, _, _ = authenticate(request, mutation=True)
         if request.query:
             raise Rejected(400, "Недопустимые параметры.")
-        if request.match_info["table"] == "schedule":
-            raise Rejected(400, "Редактируйте встречу через карточку календаря.")
         table, item_id = request.match_info["table"], int(request.match_info["id"])
         if table == "tasks":
             require_local_task(account, item_id)
@@ -1031,7 +1030,7 @@ def create_app(workspace, origin, *, deliver_code=None, private_preview=False, i
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("init", "serve", "google-tasks-fixture"):
+    for name in ("init", "serve", "google-tasks-fixture", "close-access", "open-access"):
         command = commands.add_parser(name)
         command.add_argument("--db", required=True)
         if name == "init":
@@ -1042,6 +1041,8 @@ def main():
             command.add_argument("--port", type=int, default=8443)
             command.add_argument("--test-mailbox", type=Path, required=True)
             command.add_argument("--synthetic-workflows", action="store_true")
+        if name in ("close-access", "open-access"):
+            command.add_argument("--account", type=int, required=True)
         if name == "google-tasks-fixture":
             command.add_argument("--actor", type=int, required=True, choices=[1, 2])
             command.add_argument("--fixture", type=Path, required=True)
@@ -1049,6 +1050,12 @@ def main():
     workspace = Workspace(args.db)
     if args.command == "init":
         workspace.initialize(allow_fixtures=args.allow_fixtures)
+    elif args.command in ("close-access", "open-access"):
+        try:
+            (workspace.close_access if args.command == "close-access" else workspace.open_access)(args.account)
+        except (Rejected, ValueError, sqlite3.Error) as exc:
+            parser.exit(1, (str(exc) if isinstance(exc, Rejected) else "Не удалось открыть базу.") + "\n")
+        print("Доступ закрыт, все сессии завершены." if args.command == "close-access" else "Вход снова разрешён.")
     elif args.command == "google-tasks-fixture":
         try:
             workspace.require_fixture_writes()
@@ -1061,6 +1068,7 @@ def main():
                     or fixture["data_class"] != "synthetic" or not isinstance(fixture["items"], list)
                     or not isinstance(fixture["subject"], str) or not fixture["subject"].startswith("synthetic-")):
                 raise ValueError
+            workspace.prepare()
             demo_workflows.prepare(workspace)
             neuroday_google_tasks.prepare(workspace)
             print(json.dumps(neuroday_google_tasks.project(workspace, args.actor, fixture["subject"], fixture["items"])))

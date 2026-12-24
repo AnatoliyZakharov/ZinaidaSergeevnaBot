@@ -51,7 +51,7 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.workspace = Workspace(Path(temp.name) / "fixture.sqlite")
-        self.workspace.initialize()
+        self.workspace.initialize(allow_fixtures=True)
         with self.workspace.connect(write=True) as db:
             self.session = self.workspace.issue_session(db, 1)
         self.env = {"NEURODAY_GOOGLE_OIDC_APPROVED": "1",
@@ -212,12 +212,11 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
         backup = self.workspace.path.with_name("backup.sqlite")
         restored = self.workspace.path.with_name("restored.sqlite")
         copy_workspace(self.workspace.path, backup)
-        copy_workspace(backup, restored, restore=True)
-        with Workspace(backup).connect() as db:
-            self.assertEqual(db.execute("SELECT COUNT(*) FROM web_google_state").fetchone()[0], 1)
-        with Workspace(restored).connect() as db:
-            self.assertEqual(db.execute("SELECT COUNT(*) FROM web_google_state").fetchone()[0], 0)
-            self.assertEqual(db.execute("SELECT COUNT(*) FROM sessions").fetchone()[0], 0)
+        copy_workspace(backup, restored)
+        for copy in (backup, restored):
+            with Workspace(copy).connect() as db:
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM web_google_state").fetchone()[0], 0)
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM sessions").fetchone()[0], 0)
         with patch.dict(os.environ, self.env, clear=True):
             copied = Integrations(Workspace(restored), ORIGIN, transport=self.google)
         self.assertEqual(copied.list(1), self.integration.list(1))
@@ -488,7 +487,7 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
         backup = self.workspace.path.with_name("calendar-backup.sqlite")
         restored = self.workspace.path.with_name("calendar-restored.sqlite")
         copy_workspace(self.workspace.path, backup)
-        copy_workspace(backup, restored, restore=True)
+        copy_workspace(backup, restored)
         with patch.dict(os.environ, env, clear=True):
             recovered = Integrations(Workspace(restored), ORIGIN, transport=self.google, calendar_only=True)
         self.assertEqual(recovered.calendar_items(1, "Europe/Saratov"), snapshot)
@@ -533,6 +532,106 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
         with patch.dict(os.environ, {**env, "NEURODAY_GOOGLE_CALENDAR_EMAIL": ""}, clear=True):
             disabled = Integrations(self.workspace, ORIGIN, transport=self.google, calendar_only=True)
         self.assertEqual(disabled.list(1)[0]["status"], "not_configured")
+
+    async def test_closed_access_drops_a_google_connection_in_progress(self):
+        params, proof = self.begin()
+        self.workspace.close_access(1)
+        with self.workspace.connect() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM web_google_state").fetchone()[0], 0)
+        with self.assertRaises(Rejected):
+            await self.integration.finish(proof, params["state"][0], "code")
+        self.assertEqual(self.google.calls, [])
+
+    async def test_closed_access_stops_background_sync_even_in_flight(self):
+        import demo_workflows
+        import neuroday_google_tasks
+        from neuroday_google_calendar import ProviderError
+        from test_neuroday_google_calendar import event
+
+        env = {**self.env, "NEURODAY_GOOGLE_CALENDAR_READ_APPROVED": "1",
+               "NEURODAY_GOOGLE_TASKS_SYNC_APPROVED": "1", "NEURODAY_GOOGLE_TASKS_ACCOUNTS": "1",
+               "NEURODAY_GOOGLE_TASKS_EMAIL": "tasks@example.test"}
+        client = MagicMock()
+        demo_workflows.prepare(self.workspace)
+        neuroday_google_tasks.prepare(self.workspace)
+        with patch.dict(os.environ, env, clear=True):
+            self.integration = Integrations(self.workspace, ORIGIN, transport=self.google, calendar_client=client)
+        for provider, scope in (("google-calendar", "openid"), (PROVIDER, "openid email")):
+            self.google.scope = GOOGLE[provider][0] + " " + scope
+            params, proof = self.begin(provider, identity_scope=scope)
+            await self.integration.finish(proof, params["state"][0], "code")
+
+        def dump():
+            with self.workspace.connect() as db:
+                return "\n".join(db.iterdump())
+
+        def closing(answer, *, reopen):
+            """Close access while Google is working, then let Google answer."""
+            def respond(*_args, **_kwargs):
+                self.workspace.close_access(1)
+                if reopen:
+                    self.workspace.open_access(1)
+                self.closed = dump()
+                if isinstance(answer, Exception):
+                    raise answer
+                return answer
+            return respond
+
+        events = {"accessRole": "owner", "items": [event("one")], "nextSyncToken": "first"}
+        for reopen in (True, False):
+            for answer in (events, {**events, "accessRole": "writer"}, ProviderError(401), ProviderError(503)):
+                with self.subTest("calendar", reopen=reopen, answer=str(answer)[:40]):
+                    self.workspace.open_access(1)
+                    self.google.scope = GOOGLE["google-calendar"][0] + " openid"
+                    client.get.side_effect = closing(answer, reopen=reopen)
+                    with self.assertRaises(Rejected):
+                        await self.integration.sync_google_calendar(1, None)
+                    self.assertEqual(dump(), self.closed)
+            for answer in ({"items": [{"id": "list"}]}, Rejected(409, "Revoked"), Rejected(502, "Outage")):
+                with self.subTest("tasks", reopen=reopen, answer=str(answer)):
+                    self.workspace.open_access(1)
+                    self.google.scope = GOOGLE[PROVIDER][0] + " openid email"
+                    respond = closing(answer, reopen=reopen)
+
+                    async def feed(endpoint, **_kwargs):
+                        if endpoint.endswith("/lists"):
+                            return respond()
+                        return {"items": [{"id": "item", "title": "Задача", "status": "needsAction",
+                                           "updated": "2026-12-01T10:00:00Z"}]}
+
+                    self.google.request = feed
+                    with self.assertRaises(Rejected):
+                        await self.integration.sync_google_tasks(1)
+                    self.assertEqual(dump(), self.closed)
+
+        # Access opened again after all that: the connection itself is intact.
+        self.workspace.open_access(1)
+        self.google.scope = GOOGLE["google-calendar"][0] + " openid"
+        client.get.side_effect = None
+        client.get.return_value = events
+        self.assertEqual(await self.integration.sync_google_calendar(1, None), {"events": 1})
+        self.google.scope = GOOGLE[PROVIDER][0] + " openid email"
+
+        async def tasks(endpoint, **_kwargs):
+            return {"items": [{"id": "list", "title": "Список"}] if endpoint.endswith("/lists") else []}
+
+        self.google.request = tasks
+        await self.integration.sync_google_tasks(1)
+        self.workspace.close_access(1)
+
+        # The account is closed now: the loops do not even ask Google.
+        self.google.calls.clear()
+        client.get.reset_mock()
+        with patch("neuroday_integrations.asyncio.sleep", AsyncMock(side_effect=asyncio.CancelledError)):
+            for loop in (self.integration.run_google_calendar_sync, self.integration.run_google_tasks_sync):
+                with self.assertRaises(asyncio.CancelledError):
+                    await loop()
+        for sync in (self.integration.sync_google_calendar(1, None), self.integration.sync_google_tasks(1)):
+            with self.assertRaises(Rejected):
+                await sync
+        self.assertIsNone(self.integration._active_calendar(1))  # MYmeet runs only while this is set
+        self.assertEqual(self.google.calls, [])
+        client.get.assert_not_called()
 
     async def test_calendar_provider_outage_and_revocation_have_distinct_statuses(self):
         from neuroday_google_calendar import ProviderError

@@ -3,7 +3,7 @@ from datetime import date, datetime, timedelta, timezone
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
-from demo_core import Rejected, STATUSES, ensure_id_floor, next_id
+from demo_core import Rejected, STATUSES, ensure_id_floor, next_id, require_fixture
 from my_tasks import ST_DONE, ST_IN_WORK, ST_UNVERIFIED
 
 
@@ -338,7 +338,9 @@ def task(workspace, account, action, data, *, receipt=None, guard=None):
         title = text(data.get("title"), required=True)
         assigner = text(data.get("assigner", detail["assigner"] if detail else ""), required=action == "verify")
         assignee = text(data["assignee"]) if "assignee" in data else None
-        due = data.get("due", "")
+        # Without the field the stored date stays; only an explicit "" (or no_due) clears it.
+        kept = "" if detail is None or action == "verify" and data.get("no_due") is True else detail["due"]
+        due = data.get("due", kept)
         if due:
             parsed_date(due)
         elif action == "verify" and data.get("no_due") is not True:
@@ -375,6 +377,7 @@ def seed(workspace, account, *, now=None):
     """Populate only the opt-in synthetic workspace, once per immutable fixture key."""
     now = now or datetime.now()
     with workspace.connect(write=True) as db:
+        require_fixture(db)
         space = workspace.actor(db, account)["space"]
         created = db.execute("INSERT OR IGNORE INTO demo_fixtures_seeded VALUES (?)", (account,))
         if created.rowcount != 1:

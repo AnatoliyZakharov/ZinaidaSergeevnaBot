@@ -331,8 +331,10 @@ def recheck_mutation(db, workspace, account, operation, target, guard):
 
 
 def abandon_mutation(workspace, operation, target):
-    """Release a claim only if no write was sent or a verified CAS refused it."""
-    with workspace.connect(write=True) as db:
+    """Release a claim only if no write was sent or a verified CAS refused it.
+
+    The session may have ended meanwhile. The claim must still go: it would block the next write."""
+    with workspace.system_scope(), workspace.connect(write=True) as db:
         db.execute("""DELETE FROM web_google_task_receipts WHERE space=? AND request_id=?
             AND intent=? AND binding=? AND task IS NULL""",
             (target["space"], operation["request_id"], target["intent"], target["binding"]))
@@ -380,7 +382,7 @@ def claim_fixture_list(workspace, account, subject, operation, *, guard):
 
 
 def abandon_fixture_list(workspace, operation, target):
-    with workspace.connect(write=True) as db:
+    with workspace.system_scope(), workspace.connect(write=True) as db:
         db.execute("""DELETE FROM web_google_task_fixture_list_receipts WHERE space=? AND request_id=?
             AND intent=? AND binding=? AND result_id IS NULL""",
             (target["space"], operation["request_id"], target["intent"], target["binding"]))

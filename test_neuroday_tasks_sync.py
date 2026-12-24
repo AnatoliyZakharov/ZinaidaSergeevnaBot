@@ -1,5 +1,7 @@
+import asyncio
 import tempfile
 import unittest
+from unittest.mock import AsyncMock
 from pathlib import Path
 from uuid import uuid4
 
@@ -7,6 +9,7 @@ import demo_workflows
 import neuroday_google_tasks
 
 from demo_core import Rejected, Workspace
+from neuroday_web_guard import GuardedWorkspace
 from neuroday_tasks_sync import BASE, complete_snapshot, mutate, write_statuses
 
 
@@ -85,8 +88,6 @@ class GoogleTasksSyncTests(unittest.IsolatedAsyncioTestCase):
         ]), "fixture"), [])
 
     async def test_stale_second_status_change_prevents_first_write(self):
-        from unittest.mock import AsyncMock
-
         writer = AsyncMock()
         writer.subject.return_value = "verified"
         with self.assertRaises(Rejected):
@@ -121,7 +122,7 @@ class GoogleTasksMutationTests(unittest.IsolatedAsyncioTestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.workspace = Workspace(Path(directory.name) / "workspace.sqlite")
-        self.workspace.initialize()
+        self.workspace.initialize(allow_fixtures=True)
         demo_workflows.prepare(self.workspace)
         neuroday_google_tasks.prepare(self.workspace)
         self.writer = FixtureWriter()
@@ -238,6 +239,55 @@ class GoogleTasksMutationTests(unittest.IsolatedAsyncioTestCase):
             await self.action(request, guard=revoked)
         self.assertEqual(self.writer.writes, [])
 
+    def rename(self):
+        return {"action": "patch", "requestId": str(uuid4()), "id": self.local_id, "version": 1,
+                "title": "Новое название"}
+
+    async def test_access_closed_before_sending_does_not_block_later_writes(self):
+        guarded = GuardedWorkspace(self.workspace)
+        request, opened = self.writer.request, self.workspace
+
+        def signed_in():
+            with opened.connect(write=True) as db:
+                token = opened.issue_session(db, 1)
+            guarded.authorize_session(token, 1, None, writable=True)
+
+        async def closing(endpoint, *, token):
+            opened.close_access(1)
+            return await request(endpoint, token=token)
+
+        with guarded.request_scope():
+            signed_in()
+            self.writer.request = closing
+            self.workspace = guarded
+            with self.assertRaises(Rejected) as error:
+                await self.action(self.rename())
+            self.assertEqual((error.exception.status, self.writer.writes), (401, []))
+            opened.open_access(1)
+            self.writer.request = request
+            signed_in()
+            await self.action(self.rename())
+        self.assertEqual(len(self.writer.writes), 1)
+
+    async def test_request_cancelled_before_sending_does_not_block_later_writes(self):
+        request = self.writer.request
+        self.writer.request = AsyncMock(side_effect=asyncio.CancelledError)
+        with self.assertRaises(asyncio.CancelledError):
+            await self.action(self.rename())
+        self.assertEqual(self.writer.writes, [])
+        self.writer.request = request
+        await self.action(self.rename())
+        self.assertEqual(len(self.writer.writes), 1)
+
+    async def test_request_cancelled_while_sending_stays_blocked(self):
+        self.writer.failure = asyncio.CancelledError()
+        with self.assertRaises(asyncio.CancelledError):
+            await self.action(self.rename())
+        self.writer.failure = None
+        with self.assertRaisesRegex(Rejected, "Повторная отправка заблокирована"):
+            await self.action(self.rename())
+        self.assertEqual(len(self.writer.writes), 1)
+
 
 class FixtureOrganizationTransport:
     fixture_operations = True
@@ -339,6 +389,46 @@ class GoogleTasksFixtureOrganizationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.transport.writes), 2)
         self.assertIn({"id": "new-list", "title": "Уточнённый список", "revision": '"renamed"'},
                       self.view()["lists"])
+
+    async def test_operations_cancelled_before_sending_do_not_block_later_ones(self):
+        request = self.transport.request
+        for action, bits in (("rename_list", {"listId": "one", "revision": '"list-one"', "title": "Новое имя"}),
+                             ("move", {"id": self.task_id, "version": 1, "listId": "two", "parentId": None})):
+            with self.subTest(action):
+                self.transport.writes.clear()
+                self.transport.request = AsyncMock(side_effect=asyncio.CancelledError)
+                with self.assertRaises(asyncio.CancelledError):
+                    await self.action(action, **bits)
+                self.assertEqual(self.transport.writes, [])
+                self.transport.request = request
+                await self.action(action, **bits)
+                self.assertEqual(len(self.transport.writes), 1)
+
+    async def test_access_closed_before_a_rename_does_not_block_later_ones(self):
+        opened, request = self.workspace, self.transport.request
+        self.workspace = guarded = GuardedWorkspace(opened)
+        rename = {"listId": "one", "revision": '"list-one"', "title": "Новое имя"}
+
+        def signed_in():
+            with opened.connect(write=True) as db:
+                token = opened.issue_session(db, 1)
+            guarded.authorize_session(token, 1, None, writable=True)
+
+        async def closing(endpoint, *, token):
+            opened.close_access(1)
+            return await request(endpoint, token=token)
+
+        with guarded.request_scope():
+            signed_in()
+            self.transport.request = closing
+            with self.assertRaises(Rejected) as error:
+                await self.action("rename_list", **rename)
+            self.assertEqual((error.exception.status, self.transport.writes), (401, []))
+            opened.open_access(1)
+            self.transport.request = request
+            signed_in()
+            await self.action("rename_list", **rename)
+        self.assertEqual(len(self.transport.writes), 1)
 
     async def test_cross_list_move_uses_one_post_keeps_local_id_and_supports_replay(self):
         request_id = str(uuid4())

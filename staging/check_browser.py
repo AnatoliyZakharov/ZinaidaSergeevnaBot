@@ -1121,13 +1121,15 @@ def run_scenarios(names):
 
 
 def main():
-    names = sys.argv[1:]
-    if names[:1] == [WORKER]:
-        sys.exit(run_scenarios(names[1:]))
-    names = names or list(SCENARIOS)
+    worker = sys.argv[1:2] == [WORKER]
+    names = sys.argv[2:] if worker else sys.argv[1:] or list(SCENARIOS)
+    if not names:
+        sys.exit("No scenario to run.")
     unknown = [name for name in names if name not in SCENARIOS]
     if unknown:
         sys.exit(f"Unknown scenario: {', '.join(unknown)}")
+    if worker:
+        sys.exit(run_scenarios(names))
     # Not every Playwright call has a time limit. The browser and the stand are stopped together with the worker.
     sys.exit(supervise.run([sys.executable, "-m", "staging.check_browser", WORKER, *names], LIMIT,
                            cwd=Path(__file__).resolve().parent.parent))

@@ -7,17 +7,23 @@ import sqlite3
 import sys
 
 SIGN_IN_STATE = {"sessions", "links", "web_google_state"}
-DEVICE_COLUMNS = {"web_preferences": {"device", "device_until"}}
+# A restore also forgets the device: these columns are cleared, the rest of the row stays.
+CLEARED = {"web_preferences": {"device": None, "device_until": 0}}
 
 
 def quoted(name):
     return '"' + name.replace('"', '""') + '"'
 
 
+def connect(path):
+    # Not mode=ro: SQLite 3.43 then skips the CHECK constraints in integrity_check and answers "ok".
+    # Nothing here writes, and a missing file is still an error.
+    return sqlite3.connect(f"file:{path}?mode=rw", uri=True)
+
+
 def problems(original, restored):
     found = []
-    with closing(sqlite3.connect(f"file:{original}?mode=ro", uri=True)) as first, \
-            closing(sqlite3.connect(f"file:{restored}?mode=ro", uri=True)) as second:
+    with closing(connect(original)) as first, closing(connect(restored)) as second:
         if second.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
             found.append("integrity check failed")
         if second.execute("PRAGMA foreign_key_check").fetchall():
@@ -31,7 +37,11 @@ def problems(original, restored):
                     found.append(f"{table}: sign-in state is kept")
                 continue
             columns = [row[1] for row in first.execute(f"PRAGMA table_info({quoted(table)})")
-                       if row[1] not in DEVICE_COLUMNS.get(table, ())]
+                       if row[1] not in CLEARED.get(table, ())]
+            for column, value in CLEARED.get(table, {}).items():
+                if second.execute(f"SELECT count(*) FROM {quoted(table)} WHERE {quoted(column)} IS NOT ?",
+                                  (value,)).fetchone()[0]:
+                    found.append(f"{table}: {column} is kept")
             query = f"SELECT {', '.join(map(quoted, columns))} FROM {quoted(table)}"
             if sorted(map(repr, first.execute(query))) != sorted(map(repr, second.execute(query))):
                 found.append(f"{table}: rows differ")

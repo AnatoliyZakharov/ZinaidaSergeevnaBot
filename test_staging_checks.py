@@ -9,7 +9,9 @@ import tempfile
 import time
 import unittest
 from contextlib import closing
+from unittest import mock
 
+import neuroday_preferences
 from demo_core import Rejected, Workspace
 from staging import supervise
 from staging.backup import copy_workspace
@@ -70,6 +72,50 @@ class SuperviseTests(unittest.TestCase):
         self.assertEqual(parent.wait(timeout=20), 128 + signal.SIGTERM)
         self.check_stopped()
 
+    def test_reused_process_ids_are_not_touched(self):
+        """Our worker 21 and helper 22 end; the system gives id 21 to a stranger with a child 23."""
+        ours = {21: (1, "10:00"), 22: (21, "10:01")}
+        for reused in ({21: (1, "10:05"), 23: (21, "10:06")}, {21: (1, "10:05"), 22: (21, "10:06")}):
+            states = [ours, ours, ours, ours]  # found; checked before the signals
+            sent = []
+            child = mock.Mock(pid=21)
+
+            def snapshot():
+                return states.pop(0) if states else reused
+
+            with mock.patch.object(supervise, "snapshot", snapshot), \
+                    mock.patch.object(os, "pidfd_open", side_effect=lambda pid: os.open(os.devnull, os.O_RDONLY),
+                                      create=True), \
+                    mock.patch.object(signal, "pidfd_send_signal", side_effect=lambda fd, number: sent.append(number),
+                                      create=True):
+                supervise.stop_tree(child, grace=0.3)
+            self.assertEqual(sent, [signal.SIGTERM, signal.SIGTERM])
+
+    def test_reused_id_between_the_list_and_the_signal_is_not_touched(self):
+        states = [{21: (1, "10:00")}, {21: (1, "10:05")}]
+        with mock.patch.object(supervise, "snapshot", lambda: states.pop(0)), \
+                mock.patch.object(os, "pidfd_open", side_effect=lambda pid: os.open(os.devnull, os.O_RDONLY),
+                                  create=True), \
+                mock.patch.object(signal, "pidfd_send_signal", create=True) as by_descriptor, \
+                mock.patch.object(os, "kill") as by_id:
+            supervise.send({21: "10:00"}, signal.SIGKILL)
+        by_descriptor.assert_not_called()
+        by_id.assert_not_called()
+
+    def test_refused_signal_does_not_stop_the_cleanup(self):
+        running = {21: (1, "10:00"), 22: (1, "10:01")}
+        with mock.patch.object(supervise, "snapshot", lambda: running), \
+                mock.patch.object(os, "pidfd_open", side_effect=lambda pid: os.open(os.devnull, os.O_RDONLY),
+                                  create=True), \
+                mock.patch.object(signal, "pidfd_send_signal", side_effect=[PermissionError, None], create=True) as send:
+            supervise.send({21: "10:00", 22: "10:01"}, signal.SIGKILL)
+        self.assertEqual(send.call_count, 2)
+
+    def test_late_helpers_are_found(self):
+        known = {21: "10:00"}
+        supervise.extend(known, {21: (1, "10:00"), 24: (21, "10:02"), 25: (24, "10:03"), 30: (1, "09:00")})
+        self.assertEqual(set(known), {21, 24, 25})
+
 
 class BrowserCheckTests(unittest.TestCase):
     def test_scenarios_refuse_to_run_without_assert(self):
@@ -111,6 +157,44 @@ class RestoreCheckTests(unittest.TestCase):
         self.restored.unlink()
         copy_workspace(self.original, self.restored)
         self.assertEqual(problems(self.original, self.restored), ["sessions: sign-in state is kept"])
+
+    def test_damage_is_noticed(self):
+        with closing(sqlite3.connect(self.restored)) as db, db:
+            db.execute("PRAGMA foreign_keys = OFF")
+            db.execute("UPDATE tasks SET space=999 WHERE id=(SELECT min(id) FROM tasks)")
+        self.assertIn("foreign key check failed", problems(self.original, self.restored))
+        with closing(sqlite3.connect(self.restored)) as db, db:
+            db.execute("CREATE TABLE extra (id INTEGER)")
+        self.assertIn("schema differs", problems(self.original, self.restored))
+        with closing(sqlite3.connect(self.restored)) as db, db:
+            # A row that breaks its own table: the file opens, only the integrity check sees it.
+            db.execute("CREATE TABLE numbers (value INTEGER CHECK (value > 1))")
+            db.execute("PRAGMA ignore_check_constraints = ON")
+            db.execute("INSERT INTO numbers VALUES (1)")
+        self.assertIn("integrity check failed", problems(self.original, self.restored))
+
+    def test_original_without_tasks_proves_nothing(self):
+        self.change(self.original, "DELETE FROM tasks")
+        self.assertIn("the original has no tasks, nothing is proved", problems(self.original, self.restored))
+
+    def test_kept_device_is_noticed(self):
+        for path in (self.original, self.restored):
+            neuroday_preferences.prepare(Workspace(path))
+        with closing(sqlite3.connect(self.restored)) as db, db:
+            columns = [row[1] for row in db.execute("PRAGMA table_info(web_preferences)")]
+            required = [row[1] for row in db.execute("PRAGMA table_info(web_preferences)")
+                        if row[3] and row[4] is None and row[1] not in ("account", "device", "device_until")]
+        self.assertIn("device", columns)
+        for path, device, until in ((self.original, "tablet", 99), (self.restored, "tablet", 99)):
+            with closing(sqlite3.connect(path)) as db, db:
+                db.execute("DELETE FROM web_preferences")
+                names = ["account", "device", "device_until", *required]
+                db.execute(f"INSERT INTO web_preferences ({', '.join(names)}) VALUES ({', '.join('?' * len(names))})",
+                           (1, device, until, *("" for _ in required)))
+        self.assertEqual(problems(self.original, self.restored),
+                         ["web_preferences: device is kept", "web_preferences: device_until is kept"])
+        self.change(self.restored, "UPDATE web_preferences SET device=NULL, device_until=0")
+        self.assertEqual(problems(self.original, self.restored), [])
 
     def test_empty_original_proves_nothing(self):
         self.change(self.original, "DELETE FROM sessions")

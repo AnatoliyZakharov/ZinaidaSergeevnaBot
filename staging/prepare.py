@@ -9,7 +9,10 @@ context: the files of the current commit. Uncommitted files never reach Docker.
 Everything is checked before the first change. Files are opened relative to already checked
 folders and without following links, so another file cannot be put in their place.
 """
+import grp
+import hashlib
 import os
+import pwd
 import shutil
 import stat
 import subprocess
@@ -41,6 +44,16 @@ def check_path(path):
         raise Refused("Unsupported character in the path.")
 
 
+def private_group(group):
+    """Many Linux systems give a user a group of their own and make folders writable for it."""
+    user = pwd.getpwuid(os.getuid())
+    try:
+        entry = grp.getgrgid(group)
+    except KeyError:
+        return False
+    return group == user.pw_gid and entry.gr_name == user.pw_name and set(entry.gr_mem) <= {user.pw_name}
+
+
 def open_parent(path):
     """Walk from / to the parent folder. A link on the way is refused, not followed."""
     parent = os.open("/", O_PARENT)
@@ -52,9 +65,11 @@ def open_parent(path):
         finally:
             os.close(parent)
         parent = child
+        # Compose opens the path again later: nobody else may be able to put another folder in its place.
         info = os.fstat(parent)
-        if info.st_mode & stat.S_IWOTH and not info.st_mode & stat.S_ISVTX:
-            raise Refused(f"Anyone can replace files in this part of the path: {name}")
+        others = info.st_mode & stat.S_IWOTH or info.st_mode & stat.S_IWGRP and not private_group(info.st_gid)
+        if info.st_uid not in (0, os.getuid()) or others and not info.st_mode & stat.S_ISVTX:
+            raise Refused(f"Other users can replace files in this part of the path: {name}")
     return parent
 
 
@@ -168,7 +183,18 @@ def git(*arguments, **options):
 def committed_files():
     if os.path.realpath(git("rev-parse", "--show-toplevel").decode().strip()) != REPO:
         raise Refused("staging/prepare.py is not in its own repository.")
-    return {name for name in git("ls-tree", "-r", "-z", "--name-only", "HEAD").decode().split("\0") if name}
+    rows = (row.split("\t", 1) for row in git("ls-tree", "-r", "-z", "HEAD").decode().split("\0") if row)
+    return {name: description.split()[2] for description, name in rows}
+
+
+def blob_id(path, like):
+    """The id git gives to this content: it proves that the file is the committed one."""
+    if os.path.islink(path):
+        content = os.fsencode(os.readlink(path))
+    else:
+        with open(path, "rb") as file:
+            content = file.read()
+    return hashlib.new("sha1" if len(like) == 40 else "sha256", b"blob %d\0" % len(content) + content).hexdigest()
 
 
 def prepare_context(root):
@@ -181,11 +207,13 @@ def prepare_context(root):
     try:
         # The files of the image must be readable for the user of the container.
         subprocess.run(["tar", "-xf", "-", "-C", temporary], input=archive, check=True, umask=0o022)
-        found = {os.path.relpath(os.path.join(folder, name), temporary)
+        names = {os.path.relpath(os.path.join(folder, name), temporary)
                  for folder, folders, files in os.walk(temporary)
                  for name in files + [item for item in folders if os.path.islink(os.path.join(folder, item))]}
-        if found != expected:
-            raise Refused(f"The build context differs from the commit: {sorted(found ^ expected)[:5]}")
+        different = names ^ expected.keys() or {
+            name for name in names if blob_id(os.path.join(temporary, name), expected[name]) != expected[name]}
+        if different:
+            raise Refused(f"The build context differs from the commit: {sorted(different)[:5]}")
         os.chmod(temporary, 0o755)
         if os.path.lexists("context"):
             shutil.rmtree("context")

@@ -1,4 +1,5 @@
 """staging/prepare.py must not touch files of others and must give Docker only committed files."""
+import importlib.util
 import os
 from pathlib import Path
 import shutil
@@ -6,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent
 COMMITTED = {"staging/prepare.py", "neuroday_web.py", "demo_web/app.js", "demo_web/assets/icon.svg"}
@@ -125,6 +127,23 @@ class PrepareTests(unittest.TestCase):
         self.assertIn("differs from the commit", result.stderr)
         self.assertFalse((self.stand / "context").exists())
 
+    def test_changed_content_is_refused(self):
+        (self.repo / "neuroday_web.py").write_text("$Format:%H$\n")
+        self.commit()
+        (self.repo / ".git/info").mkdir(exist_ok=True)
+        (self.repo / ".git/info/attributes").write_text("neuroday_web.py export-subst\n")
+        result = self.prepare(self.stand)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("neuroday_web.py", result.stderr)
+        self.assertFalse((self.stand / "context").exists())
+
+    def test_committed_link_is_kept_as_a_link(self):
+        (self.repo / "demo_web/link.js").symlink_to("app.js")
+        self.commit()
+        self.prepared()
+        self.assertTrue((self.stand / "context/demo_web/link.js").is_symlink())
+        self.assertEqual(self.context(), COMMITTED | {"demo_web/link.js"})
+
     def test_foreign_folders_are_refused(self):
         own = self.work / "project"
         own.mkdir(mode=0o755)
@@ -217,6 +236,63 @@ class PrepareTests(unittest.TestCase):
         shared.mkdir()
         shared.chmod(0o777)
         self.refused(shared / "stand")
+        shared.chmod(0o1777)  # like /tmp: only the owner can rename an entry
+        self.prepared(shared / "stand")
+
+    def module(self):
+        spec = importlib.util.spec_from_file_location("prepare", ROOT / "staging/prepare.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    def test_settings_are_replaced_and_never_written_in_place(self):
+        self.prepared()
+        settings = self.stand / ".env"
+        with settings.open("a") as file:
+            file.write("# previous\n")
+        previous = settings.read_text()
+        with settings.open() as reader:
+            self.prepared()
+            self.assertEqual(reader.read(), previous)
+        self.assertNotIn("# previous", settings.read_text())
+        module, current = self.module(), settings.read_text()
+        folder = os.open(self.stand, os.O_RDONLY)
+        try:
+            with mock.patch.object(module.os, "replace", side_effect=OSError), self.assertRaises(OSError):
+                module.write_settings("/other", folder)
+        finally:
+            os.close(folder)
+        self.assertEqual(settings.read_text(), current)
+        self.assertEqual([path.name for path in self.stand.glob(".env*")], [".env"])
+
+    def test_entries_of_another_user_are_refused(self):
+        self.prepared()
+        module = self.module()
+        folder = os.open(self.stand, os.O_RDONLY)
+        self.addCleanup(os.close, folder)
+        with mock.patch.object(module.os, "getuid", return_value=os.getuid() + 1):
+            for name, directory in ((".env", False), ("data", True)):
+                with self.assertRaises(module.Refused):
+                    module.open_own(name, folder, directory=directory)
+
+    def test_folder_open_to_a_shared_group_is_refused(self):
+        module = self.module()
+        shared = self.work / "shared"
+        shared.mkdir()
+        shared.chmod(0o775)
+        with mock.patch.object(module, "private_group", return_value=False), self.assertRaises(module.Refused):
+            module.open_parent(str(shared / "stand"))
+        with mock.patch.object(module, "private_group", return_value=True):
+            os.close(module.open_parent(str(shared / "stand")))
+        user, group = mock.Mock(pw_gid=7, pw_name="anna"), mock.Mock(gr_name="anna", gr_mem=[])
+        with mock.patch.object(module.pwd, "getpwuid", return_value=user), \
+                mock.patch.object(module.grp, "getgrgid", return_value=group):
+            self.assertTrue(module.private_group(7))
+            self.assertFalse(module.private_group(8))
+            group.gr_mem = ["boris"]
+            self.assertFalse(module.private_group(7))
+            group.gr_mem, group.gr_name = [], "staff"
+            self.assertFalse(module.private_group(7))
 
     def test_unclear_paths_are_refused(self):
         self.prepared()

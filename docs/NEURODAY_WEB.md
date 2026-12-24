@@ -36,7 +36,7 @@ python -m saas_demo serve --db "$stand/workspace.sqlite" --cert "$stand/dev.crt"
 
 ```bash
 python3 staging/prepare.py
-compose="docker compose -f staging/compose.yml --env-file staging/runtime/.env"
+compose="env -u ZINA_RUNTIME -u ZINA_UID -u ZINA_GID docker compose -f staging/compose.yml --env-file staging/runtime/.env"
 $compose build
 $compose run --rm --no-deps workspace python -m saas_demo init --db /data/workspace.sqlite --allow-fixtures
 $compose up -d --no-build --wait

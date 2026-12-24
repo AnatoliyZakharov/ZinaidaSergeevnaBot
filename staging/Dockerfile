@@ -1,5 +1,6 @@
 # Isolated Neuroday Web stand on synthetic data. Not the bot image and not a production image.
-FROM python:3.11.18-slim-bookworm
+# The digest fixes the exact image. Update it together with the tag.
+FROM python:3.11.18-slim-bookworm@sha256:239247b4474bd06f64928957080b8b3f0e6b889288c1d1c9cbe77ad489628254
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir $(grep -E '^(aiohttp|cryptography)==' requirements.txt)

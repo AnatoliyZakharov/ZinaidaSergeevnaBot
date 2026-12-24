@@ -1,6 +1,7 @@
 # Only what staging/Dockerfile copies: no databases, keys, worktrees or git history.
 # Never re-include a whole folder: that also lets in every file inside it.
-# check_container.sh compares the real build context with the repository.
+# The masks also match uncommitted files. They are kept out earlier: compose.yml builds from
+# the files of the commit exported by prepare.py, never from the checkout.
 **
 !requirements.txt
 !saas_demo.py

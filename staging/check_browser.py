@@ -17,7 +17,15 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from playwright.sync_api import expect, sync_playwright
+if not __debug__:
+    sys.exit("The scenarios check with assert: run without -O and PYTHONOPTIMIZE.")
+
+from playwright.sync_api import expect, sync_playwright  # noqa: E402
+
+from staging import supervise  # noqa: E402
+
+LIMIT = 300  # seconds for all scenarios together
+WORKER = "--worker"
 
 
 def capture_timezone(page, name, selector=None):
@@ -1093,10 +1101,8 @@ SCENARIOS = {
 }
 
 
-def main():
-    names = sys.argv[1:] or list(SCENARIOS)
-    # Not every Playwright call has a time limit: a hang must end as a visible failure.
-    faulthandler.dump_traceback_later(300, exit=True)
+def run_scenarios(names):
+    faulthandler.dump_traceback_later(LIMIT - 10)  # show where it hangs before supervise stops it
     failed = False
     # One browser for all scenarios, a separate empty profile for each.
     with sync_playwright() as playwright:
@@ -1113,7 +1119,20 @@ def main():
                 result = "PASS"
             print(f"{result} {name} ({time.monotonic() - start:.0f} s)", flush=True)
         browser.close()
-    sys.exit(failed)
+    return failed
+
+
+def main():
+    names = sys.argv[1:]
+    if names[:1] == [WORKER]:
+        sys.exit(run_scenarios(names[1:]))
+    names = names or list(SCENARIOS)
+    unknown = [name for name in names if name not in SCENARIOS]
+    if unknown:
+        sys.exit(f"Unknown scenario: {', '.join(unknown)}")
+    # Not every Playwright call has a time limit. The browser and the stand are stopped together with the worker.
+    sys.exit(supervise.run([sys.executable, "-m", "staging.check_browser", WORKER, *names], LIMIT,
+                           cwd=Path(__file__).resolve().parent.parent))
 
 
 if __name__ == "__main__":

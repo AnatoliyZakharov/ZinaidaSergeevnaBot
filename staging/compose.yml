@@ -2,10 +2,11 @@
 services:
   workspace:
     build:
-      context: ..
+      # Files of the commit, exported by prepare.py: the checkout itself is never sent to Docker.
+      context: "${ZINA_RUNTIME:?Run staging/prepare.py first}/context"
       dockerfile: staging/Dockerfile
     network_mode: host
-    user: "${ZINA_UID:?Run staging/prepare.sh first}:${ZINA_GID:?Run staging/prepare.sh first}"
+    user: "${ZINA_UID:?Run staging/prepare.py first}:${ZINA_GID:?Run staging/prepare.py first}"
     init: true
     read_only: true
     cap_drop: [ALL]
@@ -17,9 +18,9 @@ services:
     pids_limit: 64
     restart: "no"
     volumes:
-      - ${ZINA_RUNTIME:?Run staging/prepare.sh first}/data:/data
-      - ${ZINA_RUNTIME:?Run staging/prepare.sh first}/tls:/tls:ro
-      - ${ZINA_RUNTIME:?Run staging/prepare.sh first}/mail:/mail
+      - ${ZINA_RUNTIME:?Run staging/prepare.py first}/data:/data
+      - ${ZINA_RUNTIME:?Run staging/prepare.py first}/tls:/tls:ro
+      - ${ZINA_RUNTIME:?Run staging/prepare.py first}/mail:/mail
     healthcheck:
       test:
         - CMD

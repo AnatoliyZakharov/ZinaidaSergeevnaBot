@@ -35,12 +35,17 @@ python -m saas_demo serve --db "$stand/workspace.sqlite" --cert "$stand/dev.crt"
 На Linux с Docker стенд можно запустить в контейнере. Синтетических Google Calendar и Google Tasks в нём нет:
 
 ```bash
-staging/prepare.sh
+python3 staging/prepare.py
 compose="docker compose -f staging/compose.yml --env-file staging/runtime/.env"
 $compose build
 $compose run --rm --no-deps workspace python -m saas_demo init --db /data/workspace.sqlite --allow-fixtures
 $compose up -d --no-build --wait
 ```
+
+`prepare.py` выгружает файлы текущего коммита в `staging/runtime/context`, и Docker получает только их.
+Незакоммиченные правки в образ не попадут: сделайте коммит и повторите `prepare.py` и сборку. Повторный запуск
+сохраняет данные и сертификат. Сертификат действует 30 дней; чтобы получить новый, переместите папку
+`staging/runtime/tls` в другое место. Папки, которые скрипт не создавал, он не изменяет.
 
 Коды входа появятся в `staging/runtime/mail`. Остановить стенд: `$compose down`, данные останутся в `staging/runtime`.
 
@@ -53,7 +58,8 @@ $compose up -d --no-build --wait
 | Контейнер (Linux, Docker) | `bash staging/check_container.sh` | Web container |
 
 Для браузерных сценариев нужен `playwright==1.56.0`. С `NEURODAY_BROWSER_CHANNEL=chrome` используется уже
-установленный Chrome, Chromium скачивать не нужно. Каждый сценарий поднимает свой стенд
+установленный Chrome, Chromium скачивать не нужно. Через 5 минут зависший прогон
+останавливается вместе с браузером и стендом. Каждый сценарий поднимает свой стенд
 с новой базой на синтетических данных.
 
 ## Резервная копия

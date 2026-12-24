@@ -1,0 +1,121 @@
+"""The checks of the stand must notice failures and leave no processes behind."""
+import os
+from pathlib import Path
+import signal
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from contextlib import closing
+
+from demo_core import Rejected, Workspace
+from staging import supervise
+from staging.backup import copy_workspace
+from staging.check_restore import problems
+
+ROOT = Path(__file__).resolve().parent
+
+# A worker with a helper in a session of its own, like a browser. Both ignore polite requests.
+STUBBORN = """
+import os, signal, subprocess, sys, time
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+if sys.argv[1:]:
+    helper = subprocess.Popen([sys.executable, "-c", "import signal, time\\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\\n"
+                               "print('ready', flush=True)\\ntime.sleep(60)"], start_new_session=True, stdout=subprocess.PIPE)
+    helper.stdout.readline()
+    open(sys.argv[1] + ".new", "w").write(f"{os.getpid()} {helper.pid}")
+    os.rename(sys.argv[1] + ".new", sys.argv[1])
+time.sleep(60)
+"""
+
+
+def running(pid):
+    state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+    return bool(state) and not state.startswith("Z")
+
+
+class SuperviseTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.pids = Path(temporary.name) / "pids"
+
+    def check_stopped(self):
+        pids = [int(pid) for pid in self.pids.read_text().split()]
+        self.assertEqual(len(pids), 2)
+        self.assertEqual([pid for pid in pids if running(pid)], [])
+
+    def test_exit_code_is_passed_on(self):
+        for code in (0, 1, 7):
+            self.assertEqual(supervise.run([sys.executable, "-c", f"raise SystemExit({code})"], 30), code)
+
+    def test_time_limit_stops_the_whole_tree(self):
+        real, supervise.stop_tree = supervise.stop_tree, lambda child: real(child, grace=0.5)
+        self.addCleanup(setattr, supervise, "stop_tree", real)
+        self.assertEqual(supervise.run([sys.executable, "-c", STUBBORN, str(self.pids)], 3), supervise.TIMED_OUT)
+        self.check_stopped()
+
+    def test_interrupted_supervisor_stops_the_whole_tree(self):
+        code = ("import sys\nfrom staging import supervise\nreal = supervise.stop_tree\n"
+                "supervise.stop_tree = lambda child: real(child, grace=0.5)\nsupervise.run(sys.argv[1:], 60)")
+        parent = subprocess.Popen([sys.executable, "-c", code, sys.executable, "-c", STUBBORN, str(self.pids)], cwd=ROOT)
+        self.addCleanup(parent.kill)
+        for _ in range(200):
+            if self.pids.exists():
+                break
+            time.sleep(0.05)
+        parent.send_signal(signal.SIGTERM)
+        self.assertEqual(parent.wait(timeout=20), 128 + signal.SIGTERM)
+        self.check_stopped()
+
+
+class BrowserCheckTests(unittest.TestCase):
+    def test_scenarios_refuse_to_run_without_assert(self):
+        for command, environment in ((["-O"], {}), ([], {"PYTHONOPTIMIZE": "1"})):
+            result = subprocess.run([sys.executable, *command, "-m", "staging.check_browser", "timezone"], cwd=ROOT,
+                                    capture_output=True, text=True, env={**os.environ, **environment})
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("run without -O", result.stderr)
+
+
+class RestoreCheckTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.original, self.restored = (Path(temporary.name) / name for name in ("live.sqlite", "restored.sqlite"))
+        workspace = Workspace(self.original)
+        workspace.initialize(allow_fixtures=True)
+        with workspace.connect(write=True) as db:
+            self.token = workspace.issue_session(db, 1)
+        copy_workspace(self.original, self.restored, restore=True)
+
+    def change(self, path, statement):
+        with closing(sqlite3.connect(path)) as db, db:
+            self.assertGreater(db.execute(statement).rowcount, 0)
+
+    def test_restored_copy_passes_and_old_session_is_gone(self):
+        self.assertEqual(problems(self.original, self.restored), [])
+        self.assertTrue(Workspace(self.original).session(self.token))
+        with self.assertRaises(Rejected):
+            Workspace(self.restored).session(self.token)
+
+    def test_lost_or_changed_rows_are_noticed(self):
+        self.change(self.restored, "UPDATE tasks SET title='other' WHERE id=(SELECT min(id) FROM tasks)")
+        self.assertEqual(problems(self.original, self.restored), ["tasks: rows differ"])
+        self.change(self.restored, "DELETE FROM schedule")
+        self.assertIn("schedule: rows differ", problems(self.original, self.restored))
+
+    def test_kept_session_is_noticed(self):
+        self.restored.unlink()
+        copy_workspace(self.original, self.restored)
+        self.assertEqual(problems(self.original, self.restored), ["sessions: sign-in state is kept"])
+
+    def test_empty_original_proves_nothing(self):
+        self.change(self.original, "DELETE FROM sessions")
+        self.assertIn("the original has no session, nothing is proved", problems(self.original, self.restored))
+
+
+if __name__ == "__main__":
+    unittest.main()

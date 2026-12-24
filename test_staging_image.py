@@ -3,6 +3,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parent
@@ -65,6 +66,35 @@ class StagingImageTests(unittest.TestCase):
     def test_bot_image_has_no_web_modules(self):
         web = copied("staging/Dockerfile") - {"requirements.txt", "my_tasks.py", "mymeet_payload.py"}
         self.assertFalse(web & copied("Dockerfile"))
+
+
+class PrepareStandTests(unittest.TestCase):
+    def prepare(self, *arguments):
+        return subprocess.run(["bash", str(ROOT / "staging/prepare.sh"), *arguments], capture_output=True, text=True)
+
+    def test_only_own_folder_is_prepared(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            stand = root / "new stand"
+            for _ in range(2):  # a prepared folder may be prepared again, the key stays
+                self.assertEqual(self.prepare(str(stand)).returncode, 0)
+                key = (stand / "tls/dev.key").read_bytes()
+            self.assertEqual(self.prepare(str(stand)).returncode, 0)
+            self.assertEqual((stand / "tls/dev.key").read_bytes(), key)
+            self.assertEqual(stand.stat().st_mode & 0o777, 0o700)
+            self.assertEqual((stand / ".env").stat().st_mode & 0o777, 0o600)
+
+            project = root / "project"
+            project.mkdir(mode=0o755)
+            (project / ".env").write_text("OWN=1\n")
+            (root / "link").symlink_to(stand)
+            for refused in ((str(project),), (str(root / "link"),), ("",), ("relative",), (str(root / "a"), "b"),
+                            *((str(root / name),) for name in ("a:b", "a$b", "a #b", "a\nZINA_UID=0", "a'b", 'a"b'))):
+                self.assertEqual(self.prepare(*refused).returncode, 1, refused)
+            self.assertEqual({path.name for path in root.iterdir()}, {"new stand", "project", "link"})
+            self.assertEqual((project / ".env").read_text(), "OWN=1\n")
+            self.assertEqual(project.stat().st_mode & 0o777, 0o755)
+            self.assertEqual(sorted(path.name for path in project.iterdir()), [".env"])
 
 
 if __name__ == "__main__":

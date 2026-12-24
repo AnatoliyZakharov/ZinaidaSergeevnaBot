@@ -4,13 +4,22 @@
 set -euo pipefail
 umask 077
 [[ $(id -u) != 0 ]] || { echo "Run without sudo, as an ordinary user." >&2; exit 1; }
-root=${1:-$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/runtime}
+(($# <= 1)) || { echo "Pass one folder at most." >&2; exit 1; }
+root=${1-$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/runtime}
 [[ $root == /* ]] || { echo "Pass an absolute path." >&2; exit 1; }
+# Compose reads this path from .env and from "source:target": these characters would change its meaning.
+[[ $root != *[$'\n\r\t"$#:\\`\'']* ]] || { echo "Unsupported character in the path." >&2; exit 1; }
 for path in "$root" "$root"/{data,tls,mail,.env,tls/dev.key,tls/dev.crt}; do
   [[ ! -L $path ]] || { echo "Refusing symbolic link: $path" >&2; exit 1; }
 done
+# Only a new or empty folder, or one that this script prepared before: never someone else's .env.
+mark='# Neuroday Web synthetic stand'
+if [[ -e $root && ( ! -d $root || -n $(ls -A -- "$root") ) ]] && ! grep -qxF -- "$mark" "$root/.env" 2>/dev/null; then
+  echo "Not a stand folder, refusing to change it: $root" >&2
+  exit 1
+fi
 install -d -m 0700 "$root" "$root/data" "$root/tls" "$root/mail"
-printf 'ZINA_UID=%s\nZINA_GID=%s\nZINA_RUNTIME=%s\n' "$(id -u)" "$(id -g)" "$root" > "$root/.env"
+printf '%s\nZINA_UID=%s\nZINA_GID=%s\nZINA_RUNTIME=%s\n' "$mark" "$(id -u)" "$(id -g)" "$root" > "$root/.env"
 if [[ ! -e $root/tls/dev.key && ! -e $root/tls/dev.crt ]]; then
   openssl req -x509 -newkey rsa:2048 -nodes -days 30 \
     -keyout "$root/tls/dev.key" -out "$root/tls/dev.crt" \

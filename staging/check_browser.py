@@ -932,7 +932,8 @@ def check_slow_scripts(browser, origin, mailbox):
         page.wait_for_load_state("networkidle")  # requests of the previous page do not count
         asked.clear()
         page.route("**/" + script, lambda route: held.append(route))
-        page.reload(wait_until="commit")
+        with page.expect_request("**/" + script):
+            page.reload(wait_until="commit")
         page.wait_for_timeout(500)
         assert held, f"{script} was not requested"
         assert not asked, f"session requested before {script} has loaded"
@@ -1008,7 +1009,7 @@ def check_provider_workflows(browser, origin, _mailbox, session):
     expect(child).to_have_count(0)
     rows = page.request.get(origin + "/api/workspace").json()["tasks"]
     assert next(item for item in rows if item["title"] == "Дочерняя задача")["status"] == "Отменено"
-    page.reload()
+    page.reload(wait_until="networkidle")  # the inbox has been read again
     expect(inbox.locator("article").filter(has_text="План на день · 07.12.2026")).to_have_count(0)
 
 
@@ -1071,9 +1072,11 @@ def run_synthetic(browser, check_scenario, *, providers=False):
                 else:
                     check_scenario(browser, origin, mailbox)
             finally:
-                for context in browser.contexts:
-                    context.close()
-                server.terminate()
+                try:
+                    for context in browser.contexts:
+                        context.close()
+                finally:
+                    server.terminate()
 
 
 SCENARIOS = {

@@ -3,17 +3,19 @@
 # Needs Docker with Compose on Linux. Uses its own project name and folder: other stands are not touched.
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
+# Exported variables win over --env-file: the caller's own stand must not get in.
+unset ZINA_UID ZINA_GID ZINA_RUNTIME "${!COMPOSE_@}"
 if (exec 3<>/dev/tcp/127.0.0.1/8443) 2>/dev/null; then
   echo "Port 8443 is busy: another stand is running." >&2
   exit 1
 fi
-# Inside staging on purpose: the build context check below must meet a real key.
-root=$(mktemp -d "$PWD/runtime-check.XXXXXXXX")
-project="neuroday-$(basename "$root" | tr -cd '[:alnum:]' | tr '[:upper:]' '[:lower:]')"
-compose() { docker compose -p "$project" --env-file "$root/.env" "$@"; }
+root=
+project="neuroday-check-$$-$RANDOM"
+compose() { docker compose -f "$PWD/compose.yml" -p "$project" --env-file "$root/.env" "$@"; }
 finish() {
   status=$?
   trap - EXIT
+  trap '' INT TERM
   if [[ -f $root/.env ]]; then
     [[ $status == 0 ]] || compose logs --no-color --tail 50 || true
     if ! compose down --timeout 5 --remove-orphans --rmi local; then
@@ -21,17 +23,27 @@ finish() {
       exit 1
     fi
   fi
-  rm -rf -- "$root"
+  [[ -z $root ]] || rm -rf -- "$root"
+  [[ $status != 0 ]] || echo "PASS container: build context, health, sign-in, backup and restore, cleanup"
   exit "$status"
 }
 trap finish EXIT
+# Inside staging on purpose: the build context check below must meet a real key.
+root=$(mktemp -d "$PWD/runtime-check.XXXXXXXX")
 ./prepare.sh "$root"
+compose config --format json | python3 -c '
+import json, os, sys
+root = sys.argv[1]
+service = json.load(sys.stdin)["services"]["workspace"]
+assert service["user"] == f"{os.getuid()}:{os.getgid()}", "unexpected user"
+assert {item["source"] for item in service["volumes"]} == {f"{root}/{name}" for name in ("data", "tls", "mail")}, "unexpected mounts"
+' "$root"
 
 # The real build context may hold only files of the repository.
 printf 'FROM scratch\nCOPY . /\n' > "$root/Dockerfile"
 cp Dockerfile.dockerignore "$root/Dockerfile.dockerignore"
 docker build --quiet -f "$root/Dockerfile" --output "type=local,dest=$root/context" ..
-(cd "$root/context" && find . -type f | sed 's|^\./||' | LC_ALL=C sort) > "$root/context.txt"
+(cd "$root/context" && find . ! -type d | sed 's|^\./||' | LC_ALL=C sort) > "$root/context.txt"
 git -C .. ls-files | LC_ALL=C sort > "$root/tracked.txt"
 [[ -s $root/context.txt ]]
 extra=$(LC_ALL=C comm -23 "$root/context.txt" "$root/tracked.txt")
@@ -55,4 +67,3 @@ linked=$(call -d "{\"email\":\"$email\",\"challenge\":\"$challenge\",\"code\":\"
 compose exec -T workspace python -m staging.backup backup /data/workspace.sqlite /data/copy.sqlite
 compose exec -T workspace python -m staging.backup restore /data/copy.sqlite /data/restored.sqlite
 [[ $(compose exec -T workspace id -u) == "$(id -u)" ]]
-echo "PASS container: build context, health, sign-in, backup and restore"

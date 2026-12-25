@@ -905,6 +905,44 @@ def check_session_change(browser, origin, mailbox):
     expect(page.locator("#account")).to_be_hidden()
     expect(page.locator("#notice")).to_be_hidden()
 
+    # A request still running at the logout fails first: the user left on purpose, nothing to warn about.
+    # If the logout itself fails, the page must still notice that its session is gone.
+    for email, logout_works in (("leaver@neuroday.test", True), ("stuck@neuroday.test", False)):
+        code = request_code(page, origin, mailbox, email)
+        assert page.request.post(origin + "/api/email/verify", headers={"Origin": origin}, data=code).status == 200
+        page.reload()
+        page.get_by_role("button", name="Выбрать внешность").click()
+        page.get_by_role("button", name="Продолжить").click()
+        page.get_by_role("button", name="Готово").click()
+        expect(page.locator("#workspace-heading")).to_have_text("Мой день")
+        running, leaving = [], []
+        page.route("**/api/contacts*", lambda route: running.append(route))
+        page.route("**/api/logout", lambda route: leaving.append(route))
+        with page.expect_request("**/api/contacts*"):
+            page.locator("#contacts-tab").click()
+        with page.expect_request("**/api/logout"):
+            page.locator("#logout").click()
+        page.wait_for_timeout(100)
+        answer = leaving[0].fetch()
+        assert answer.status == 200
+        with page.expect_response("**/api/contacts*") as late:
+            running[0].continue_()
+        assert late.value.status == 401
+        page.wait_for_timeout(100)
+        if logout_works:
+            leaving[0].fulfill(response=answer)
+        else:
+            leaving[0].abort()
+        expect(page.locator("#landing")).to_be_visible()
+        if logout_works:
+            expect(page.locator("#notice")).to_be_hidden()
+        else:
+            expect(page.locator("#notice")).to_contain_text(notice)
+        page.unroute("**/api/contacts*")
+        page.unroute("**/api/logout")
+        page.reload()
+        expect(page.locator("#landing")).to_be_visible()
+
     # Another tab signs in after this page got its code accepted, but before it read the session.
     held = []
     page.get_by_role("button", name="Начать работу").click()

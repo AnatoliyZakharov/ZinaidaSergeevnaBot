@@ -7,6 +7,8 @@ const state = {
   dayVersion: 0,
   editing: null,
   loadVersion: 0,
+  leaving: false,
+  sessionLost: false,
 };
 
 function showNotice(message, target = byId("notice")) {
@@ -17,6 +19,11 @@ function showNotice(message, target = byId("notice")) {
 // Data of one session is spread over lists, dialogs and hidden sections. Loading the page
 // again is the only cleanup that cannot miss any of it when the session ends or changes.
 function restartPage(ended) {
+  if (ended && state.leaving) {
+    // The user is signing out: requests still running may fail first. The answer to the logout decides.
+    state.sessionLost = true;
+    return new Promise(() => {});
+  }
   document.body.hidden = true;
   try {
     if (ended) sessionStorage.setItem("neuroday-session-ended", "1");
@@ -42,6 +49,7 @@ async function request(path, { method = "GET", data, csrf = false, calendarView,
     cache: "no-store",
     body: data === undefined ? undefined : JSON.stringify(data),
   });
+  if (response.status === 401 && path === "/api/logout") state.leaving = false; // another session had ended
   if (response.status === 401 && state.csrf) return restartPage(true);
   const result = await response.json().catch(() => ({}));
   if (!response.ok) {
@@ -1041,10 +1049,14 @@ async function saveEdit(event) {
 async function logout() {
   const button = byId("logout");
   button.disabled = true;
+  state.leaving = true;
+  state.sessionLost = false;
   try {
     await request("/api/logout", { method: "POST", csrf: true });
     await restartPage(false);
   } catch {
+    state.leaving = false;
+    if (state.sessionLost) return restartPage(true);
     showNotice("Не удалось выйти. Попробуйте ещё раз.");
   } finally {
     button.disabled = false;

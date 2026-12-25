@@ -189,7 +189,9 @@ class SharedCommandTests(unittest.IsolatedAsyncioTestCase):
             db.executemany("INSERT INTO demo_email_credentials VALUES (?,?,X'00',X'00')",
                            (("a@neuroday.test", 1), ("b@neuroday.test", 2)))
             db.execute("INSERT INTO demo_otp_accounts VALUES ('b@neuroday.test', 2)")  # both ways: one account
-        for accounts, expected in ((None, 2), ({1}, 1)):
+            newer = fixture.create_account(db, "newer")
+            db.execute("INSERT INTO demo_otp_accounts VALUES ('c@neuroday.test', ?)", (newer,))
+        for accounts, expected in ((None, 3), ({1}, 1), ({newer}, 1)):
             self.assertEqual(neuroday_analytics.report(fixture, 7, accounts=accounts)["registeredAccounts"], expected)
 
     async def test_admin_fixture_analytics_exposes_aggregate_only(self):

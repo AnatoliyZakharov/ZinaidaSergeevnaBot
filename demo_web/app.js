@@ -8,7 +8,6 @@ const state = {
   editing: null,
   loadVersion: 0,
   leaving: false,
-  sessionLost: false,
 };
 
 function showNotice(message, target = byId("notice")) {
@@ -19,14 +18,9 @@ function showNotice(message, target = byId("notice")) {
 // Data of one session is spread over lists, dialogs and hidden sections. Loading the page
 // again is the only cleanup that cannot miss any of it when the session ends or changes.
 function restartPage(ended) {
-  if (ended && state.leaving) {
-    // The user is signing out: requests still running may fail first. The answer to the logout decides.
-    state.sessionLost = true;
-    return new Promise(() => {});
-  }
   document.body.hidden = true;
   try {
-    if (ended) sessionStorage.setItem("neuroday-session-ended", "1");
+    if (ended) sessionStorage.setItem("neuroday-session-ended", state.leaving ? "leaving" : "1");
   } catch { /* storage may be blocked: only the notice is lost */ }
   location.reload();
   return new Promise(() => {}); // nothing after this may touch the old page
@@ -49,7 +43,6 @@ async function request(path, { method = "GET", data, csrf = false, calendarView,
     cache: "no-store",
     body: data === undefined ? undefined : JSON.stringify(data),
   });
-  if (response.status === 401 && path === "/api/logout") state.leaving = false; // another session had ended
   if (response.status === 401 && state.csrf) return restartPage(true);
   const result = await response.json().catch(() => ({}));
   if (!response.ok) {
@@ -1050,13 +1043,11 @@ async function logout() {
   const button = byId("logout");
   button.disabled = true;
   state.leaving = true;
-  state.sessionLost = false;
   try {
     await request("/api/logout", { method: "POST", csrf: true });
     await restartPage(false);
   } catch {
     state.leaving = false;
-    if (state.sessionLost) return restartPage(true);
     showNotice("Не удалось выйти. Попробуйте ещё раз.");
   } finally {
     button.disabled = false;
@@ -1081,10 +1072,14 @@ byId("cancel-edit").addEventListener("click", () => byId("editor").close());
 byId("editor").addEventListener("close", () => { state.editing = null; });
 // Deferred scripts run one by one: start only when voice.js, entry.js and the rest are ready.
 document.addEventListener("DOMContentLoaded", () => {
-  request("/api/session").then(showSession).then(() => {
+  request("/api/session").then(async (session) => {
+    await showSession(session);
     try {
-      if (!sessionStorage.getItem("neuroday-session-ended")) return;
+      const ended = sessionStorage.getItem("neuroday-session-ended");
+      if (!ended) return;
       sessionStorage.removeItem("neuroday-session-ended");
+      // A request still running at the logout may fail before the logout is answered: the user did leave.
+      if (ended === "leaving" && !session.linked) return;
     } catch { return; }
     showNotice("Прежняя сессия завершена. Проверьте, под каким аккаунтом вы вошли.");
   }).catch(() => {

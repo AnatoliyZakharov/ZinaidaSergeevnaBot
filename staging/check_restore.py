@@ -29,6 +29,10 @@ def problems(original, restored):
             found.append("integrity check failed")
         if second.execute("PRAGMA foreign_key_check").fetchall():
             found.append("foreign key check failed")
+        # The application reads the kind of the database from these marks.
+        for mark in ("application_id", "user_version"):
+            if len({db.execute(f"PRAGMA {mark}").fetchone()[0] for db in (first, second)}) != 1:
+                found.append(f"{mark} differs")
         schema = "SELECT type, name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name"
         if first.execute(schema).fetchall() != second.execute(schema).fetchall():
             return found + ["schema differs"]

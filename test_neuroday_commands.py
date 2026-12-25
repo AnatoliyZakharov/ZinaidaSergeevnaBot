@@ -176,6 +176,22 @@ class SharedCommandTests(unittest.IsolatedAsyncioTestCase):
                     self.assertTrue(projected[0]["read_only"])
                     self.assertTrue(projected[0]["canonical_start"].endswith("+00:00"))
 
+    def test_accounts_of_the_removed_password_sign_in_still_count(self):
+        import demo_otp
+        import neuroday_analytics
+
+        fixture = self.workspace
+        demo_otp.prepare(fixture)
+        neuroday_analytics.prepare(fixture)
+        with fixture.connect(write=True) as db:
+            db.execute("""CREATE TABLE demo_email_credentials (email TEXT PRIMARY KEY,
+                account INTEGER NOT NULL UNIQUE REFERENCES accounts(id), salt BLOB NOT NULL, verifier BLOB NOT NULL)""")
+            db.executemany("INSERT INTO demo_email_credentials VALUES (?,?,X'00',X'00')",
+                           (("a@neuroday.test", 1), ("b@neuroday.test", 2)))
+            db.execute("INSERT INTO demo_otp_accounts VALUES ('b@neuroday.test', 2)")  # both ways: one account
+        for accounts, expected in ((None, 2), ({1}, 1)):
+            self.assertEqual(neuroday_analytics.report(fixture, 7, accounts=accounts)["registeredAccounts"], expected)
+
     async def test_admin_fixture_analytics_exposes_aggregate_only(self):
         from aiohttp.test_utils import TestClient, TestServer
         from neuroday_analytics import record

@@ -201,6 +201,16 @@ class RestoreCheckTests(unittest.TestCase):
             db.execute("INSERT INTO numbers VALUES (1)")
         self.assertIn("integrity check failed", problems(self.original, self.restored))
 
+    def test_changed_format_mark_is_noticed(self):
+        for mark in ("application_id", "user_version"):
+            with self.subTest(mark):
+                with closing(sqlite3.connect(self.original)) as db:
+                    kept = db.execute(f"PRAGMA {mark}").fetchone()[0]
+                for value, expected in ((kept + 1, [f"{mark} differs"]), (kept, [])):
+                    with closing(sqlite3.connect(self.restored)) as db:
+                        db.execute(f"PRAGMA {mark} = {value}")
+                    self.assertEqual(problems(self.original, self.restored), expected)
+
     def test_original_without_tasks_proves_nothing(self):
         self.change(self.original, "DELETE FROM tasks")
         self.assertIn("the original has no tasks, nothing is proved", problems(self.original, self.restored))

@@ -404,6 +404,32 @@ class GoogleTasksFixtureOrganizationTests(unittest.IsolatedAsyncioTestCase):
                 await self.action(action, **bits)
                 self.assertEqual(len(self.transport.writes), 1)
 
+    def test_only_the_own_unfinished_claim_is_released(self):
+        """No session is checked there: the conditions of the DELETE alone protect every other claim."""
+        own = {"space": 1, "request_id": "own", "intent": "intent", "binding": "binding"}
+        for table, result, finished, release in (
+                ("web_google_task_receipts", "task", self.task_id, neuroday_google_tasks.abandon_mutation),
+                ("web_google_task_fixture_list_receipts", "result_id", "list", neuroday_google_tasks.abandon_fixture_list)):
+            def left():
+                with self.workspace.connect() as db:
+                    return db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+
+            def abandon(claim):
+                release(self.workspace, {"request_id": claim["request_id"]}, claim)
+
+            with self.workspace.connect(write=True) as db:
+                db.execute(f"INSERT INTO {table}(space,request_id,intent,binding,target) VALUES (1,'own','intent','binding','x')")
+            for field, other in (("space", 2), ("request_id", "x"), ("intent", "x"), ("binding", "x")):
+                with self.subTest(table, field=field):
+                    abandon({**own, field: other})
+                    self.assertEqual(left(), 1)
+            for value, expected in ((finished, 1), (None, 0)):
+                with self.subTest(table, result=value):
+                    with self.workspace.connect(write=True) as db:
+                        db.execute(f"UPDATE {table} SET {result}=?", (value,))
+                    abandon(own)
+                    self.assertEqual(left(), expected)
+
     async def test_access_closed_before_a_rename_does_not_block_later_ones(self):
         opened, request = self.workspace, self.transport.request
         self.workspace = guarded = GuardedWorkspace(opened)

@@ -393,7 +393,7 @@ def check_workspace_tools(page, origin):
     expect(cards.first.locator("h4")).to_have_text("Автоматическое добавление Телемоста")
     expect(cards.last.locator("h4")).to_have_text("Персональная память")
     expect(help_dialog.locator(".skill-card img")).to_have_count(19)
-    page.wait_for_function("[...document.querySelectorAll('.skill-card img')].every(image => image.complete)")
+    wait_until(page, "[...document.querySelectorAll('.skill-card img')].every(image => image.complete)")
     assert all(card["loaded"] and card["width"] == 28 for card in help_dialog.locator(".skill-card img").evaluate_all(
         """images => images.map(image => ({loaded: image.complete && image.naturalWidth > 0,
                                          width: image.getBoundingClientRect().width}))"""
@@ -873,6 +873,14 @@ def request_code(page, origin, mailbox, email):
             "code": next(mailbox.glob(email + "-*.txt")).read_text().strip()}
 
 
+def wait_until(page, expression):
+    """page.wait_for_function() polls with eval(), which the policy of the page forbids."""
+    deadline = time.monotonic() + 10
+    while not page.evaluate(expression):
+        assert time.monotonic() < deadline, expression
+        page.wait_for_timeout(50)
+
+
 def check_session_change(browser, origin, mailbox):
     """The account changes in another tab: the open page must not keep or mix its data."""
     notice = "Прежняя сессия завершена"
@@ -904,6 +912,48 @@ def check_session_change(browser, origin, mailbox):
     expect(page.locator("#landing")).to_be_visible()
     expect(page.locator("#account")).to_be_hidden()
     expect(page.locator("#notice")).to_be_hidden()
+
+    # A request still running at the logout fails before the logout is answered. The page must hide its data
+    # at once, and warn only if somebody else is signed in now: otherwise the user simply left.
+    for number, next_email in enumerate(("", "successor@neuroday.test")):
+        code = request_code(page, origin, mailbox, f"leaver{number}@neuroday.test")
+        assert page.request.post(origin + "/api/email/verify", headers={"Origin": origin}, data=code).status == 200
+        page.reload()
+        page.get_by_role("button", name="Выбрать внешность").click()
+        page.get_by_role("button", name="Продолжить").click()
+        page.get_by_role("button", name="Готово").click()
+        expect(page.locator("#workspace-heading")).to_have_text("Мой день")
+        # Held inside the page: a reload drops it, and the browser itself handles the cookies.
+        page.evaluate("""() => {
+            const send = window.fetch;
+            window.fetch = async (path, options) => {
+                if (path.startsWith("/api/contacts")) await new Promise((go) => { window.release = go; });
+                const response = await send(path, options);
+                if (path !== "/api/logout") return response;
+                window.loggedOut = response.status;
+                return new Promise(() => {});  // the page never gets the answer
+            };
+        }""")
+        page.locator("#contacts-tab").click()
+        wait_until(page, "Boolean(window.release)")
+        page.locator("#logout").click()
+        wait_until(page, "window.loggedOut === 200")
+        if next_email:
+            code = request_code(page, origin, mailbox, next_email)
+            assert page.request.post(origin + "/api/email/verify", headers={"Origin": origin}, data=code).status == 200
+        with page.expect_event("load"):
+            page.evaluate("() => { window.release(); }")
+        expect(page.locator("#account-name" if next_email else "#landing")).to_be_visible()
+        wait_until(page, "sessionStorage.getItem('neuroday-session-ended') === null")
+        if next_email:
+            expect(page.locator("#account-name")).to_have_text("successor")
+            expect(page.locator("#notice")).to_contain_text(notice)
+        else:
+            expect(page.locator("#notice")).to_be_hidden()
+    assert page.request.post(origin + "/api/logout", headers={
+        "Origin": origin, "X-CSRF-Token": page.request.get(origin + "/api/session").json()["csrf"]}).status == 200
+    page.reload()
+    expect(page.locator("#landing")).to_be_visible()
 
     # Another tab signs in after this page got its code accepted, but before it read the session.
     held = []

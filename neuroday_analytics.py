@@ -49,7 +49,11 @@ def report(workspace, days, *, now=None, accounts=None):
     clause = " AND account IN (" + ",".join("?" for _ in filters) + ")" if filters else ""
     with workspace.connect() as db:
         db.execute("BEGIN")
-        total = db.execute("SELECT COUNT(*) FROM demo_otp_accounts WHERE 1=1" + clause, filters).fetchone()[0]
+        registered = "SELECT account FROM demo_otp_accounts"
+        # Password sign-in is gone, but an older fixture database still holds the accounts it registered.
+        if db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='demo_email_credentials'").fetchone():
+            registered += " UNION SELECT account FROM demo_email_credentials"
+        total = db.execute(f"SELECT COUNT(*) FROM ({registered}) WHERE 1=1" + clause, filters).fetchone()[0]
         counts = dict(db.execute("""SELECT event,COUNT(DISTINCT account) FROM web_fixture_activity
             WHERE day BETWEEN ? AND ?""" + clause + " GROUP BY event", (since, today.isoformat(), *filters)))
         activity = [dict(row) for row in db.execute("""SELECT day,COUNT(*) AS accounts

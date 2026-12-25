@@ -7,6 +7,7 @@ const state = {
   dayVersion: 0,
   editing: null,
   loadVersion: 0,
+  leaving: false,
 };
 
 function showNotice(message, target = byId("notice")) {
@@ -19,7 +20,7 @@ function showNotice(message, target = byId("notice")) {
 function restartPage(ended) {
   document.body.hidden = true;
   try {
-    if (ended) sessionStorage.setItem("neuroday-session-ended", "1");
+    if (ended) sessionStorage.setItem("neuroday-session-ended", state.leaving ? "leaving" : "1");
   } catch { /* storage may be blocked: only the notice is lost */ }
   location.reload();
   return new Promise(() => {}); // nothing after this may touch the old page
@@ -1041,10 +1042,12 @@ async function saveEdit(event) {
 async function logout() {
   const button = byId("logout");
   button.disabled = true;
+  state.leaving = true;
   try {
     await request("/api/logout", { method: "POST", csrf: true });
     await restartPage(false);
   } catch {
+    state.leaving = false;
     showNotice("Не удалось выйти. Попробуйте ещё раз.");
   } finally {
     button.disabled = false;
@@ -1069,10 +1072,14 @@ byId("cancel-edit").addEventListener("click", () => byId("editor").close());
 byId("editor").addEventListener("close", () => { state.editing = null; });
 // Deferred scripts run one by one: start only when voice.js, entry.js and the rest are ready.
 document.addEventListener("DOMContentLoaded", () => {
-  request("/api/session").then(showSession).then(() => {
+  request("/api/session").then(async (session) => {
+    await showSession(session);
     try {
-      if (!sessionStorage.getItem("neuroday-session-ended")) return;
+      const ended = sessionStorage.getItem("neuroday-session-ended");
+      if (!ended) return;
       sessionStorage.removeItem("neuroday-session-ended");
+      // A request still running at the logout may fail before the logout is answered: the user did leave.
+      if (ended === "leaving" && !session.linked) return;
     } catch { return; }
     showNotice("Прежняя сессия завершена. Проверьте, под каким аккаунтом вы вошли.");
   }).catch(() => {
